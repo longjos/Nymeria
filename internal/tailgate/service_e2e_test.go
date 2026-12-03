@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +178,44 @@ func TestServiceRevokedIsAWarningAndRetries(t *testing.T) {
 	waitFor(t, "slow retry", func() bool { l, _ := st.LoadTailgateLink(); return l.SeqOut > seq })
 	if s := svc.State(); s.Link.State != tailgate.LinkRevoked {
 		t.Errorf("state %s after retry against a revoked link", s.Link.State)
+	}
+}
+
+// Live S4e: a Tailgate-side DELETE left nothing in Nymeria's log, so an
+// admin had no record of why the link went quiet. The first unsigned 410
+// is logged once (with the retry interval); the slow retries are not.
+func TestServiceRevokedIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	var mu sync.Mutex
+	var lines []string
+	svc, st, _ := linkedService(t, f, false, func(c *tailgate.ServiceConfig) {
+		c.Logf = func(format string, args ...any) {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}
+	})
+	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+	f.Revoke()
+	waitFor(t, "revoked", stateIs(svc, tailgate.LinkRevoked))
+	l, _ := st.LoadTailgateLink()
+	seq := l.SeqOut
+	// at least two more slow retries
+	waitFor(t, "slow retries", func() bool { l, _ := st.LoadTailgateLink(); return l.SeqOut >= seq+2 })
+	mu.Lock()
+	defer mu.Unlock()
+	n := 0
+	for _, line := range lines {
+		if strings.Contains(line, "doesn't know this link") {
+			n++
+			if !strings.Contains(line, "retrying every 50ms") {
+				t.Errorf("revoked line without the retry interval: %q", line)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("revoked logged %d times, want 1: %q", n, lines)
 	}
 }
 
@@ -527,5 +567,45 @@ func TestServiceStreamPingFollowsTLSMove(t *testing.T) {
 	}
 	if !last.TLS || last.Target != "/api/v1/app/stream?ping=1" {
 		t.Errorf("last stream %+v, want TLS with ping=1 (requests %+v)", last, f.Requests())
+	}
+}
+
+// S4e review: once revoked, the slow retries were silent and a restored
+// link left no trace in the log; a non-410 error between 410s also
+// re-logged the revoked line. A hello after a revoke is logged once as the
+// link answering again, and only then can the revoked line appear again.
+func TestServiceRevokedThenRestoredIsLogged(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	var mu sync.Mutex
+	var lines []string
+	svc, _, _ := linkedService(t, f, false, func(c *tailgate.ServiceConfig) {
+		c.Logf = func(format string, args ...any) {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}
+	})
+	count := func(sub string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, line := range lines {
+			if strings.Contains(line, sub) {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+	for round := 1; round <= 2; round++ {
+		f.Revoke()
+		waitFor(t, "revoked", stateIs(svc, tailgate.LinkRevoked))
+		f.Restore()
+		waitFor(t, "hello again", stateIs(svc, tailgate.LinkOK))
+		waitFor(t, "answered again logged", func() bool { return count("link answered again") == round })
+		if n := count("doesn't know this link"); n != round {
+			t.Errorf("round %d: revoked logged %d times, want %d", round, n, round)
+		}
 	}
 }

@@ -141,31 +141,32 @@ type Fake struct {
 	hostKey ed25519.PrivateKey
 	pin     []byte
 
-	mu          sync.Mutex
-	code        string
-	codeLive    bool
-	tries       int
-	salt        []byte
-	sessions    map[string]*pairSession
-	lastSession *pairSession
-	links       map[string]*link
-	snap        tailgate.Snapshot
-	streams     map[string]*stream
-	dialFunc    DialFunc
-	dialRefs    map[string]dialAnswer
-	dialPending map[string]bool         // link/ref being answered → a repeat gets 429
-	dialRang    map[string][]time.Time  // link → accepted dials (the 6/min rate)
-	inFlight    map[string]inFlightDial // from → its dial, until the final callfrom
-	dials       []tailgate.DialRequest
-	reqs        []Request
-	hang        bool
-	hangCh      chan struct{}
-	forgeNext   bool
-	skipNext    bool
-	repeatNext  bool
-	rateLimit   time.Duration
-	onRequest   func(Request)
-	streamCount int
+	mu           sync.Mutex
+	code         string
+	codeLive     bool
+	tries        int
+	salt         []byte
+	sessions     map[string]*pairSession
+	lastSession  *pairSession
+	links        map[string]*link
+	revokedLinks map[string]*link // what Revoke removed, for Restore
+	snap         tailgate.Snapshot
+	streams      map[string]*stream
+	dialFunc     DialFunc
+	dialRefs     map[string]dialAnswer
+	dialPending  map[string]bool         // link/ref being answered → a repeat gets 429
+	dialRang     map[string][]time.Time  // link → accepted dials (the 6/min rate)
+	inFlight     map[string]inFlightDial // from → its dial, until the final callfrom
+	dials        []tailgate.DialRequest
+	reqs         []Request
+	hang         bool
+	hangCh       chan struct{}
+	forgeNext    bool
+	skipNext     bool
+	repeatNext   bool
+	rateLimit    time.Duration
+	onRequest    func(Request)
+	streamCount  int
 }
 
 // New starts a fake node on two loopback listeners and closes it when the
@@ -446,8 +447,25 @@ func (f *Fake) DialFunc(fn DialFunc) { f.mu.Lock(); f.dialFunc = fn; f.mu.Unlock
 func (f *Fake) Revoke() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.revokedLinks == nil {
+		f.revokedLinks = map[string]*link{}
+	}
+	for k, l := range f.links {
+		f.revokedLinks[k] = l
+	}
 	f.links = map[string]*link{}
 	f.closeStreamsLocked()
+}
+
+// Restore brings back the links Revoke removed (an admin restored the app
+// on Tailgate).
+func (f *Fake) Restore() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k, l := range f.revokedLinks {
+		f.links[k] = l
+	}
+	f.revokedLinks = nil
 }
 
 // SetHostAllowsPlain flips Tailgate's plain switch on every link; a

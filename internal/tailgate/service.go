@@ -39,6 +39,8 @@ type ServiceConfig struct {
 	RevokedRetry time.Duration
 	// StreamIdle overrides StreamIdleTimeout (tests).
 	StreamIdle func(pingMs int) time.Duration
+	// Logf writes the service's log lines (default log.Printf).
+	Logf func(format string, args ...any)
 }
 
 // ErrNotLinked: there is no stored link to use.
@@ -87,6 +89,8 @@ type Service struct {
 	wg       sync.WaitGroup
 	started  bool
 	stopped  bool // Stop ran: no new previews or background work
+	// revokedLogged: the 410 line was logged and no hello has come since.
+	revokedLogged bool
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -108,6 +112,9 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 	if cfg.RevokedRetry <= 0 {
 		cfg.RevokedRetry = 30 * time.Second
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = log.Printf
 	}
 	s := &Service{cfg: cfg, refs: map[string]DialRef{}, previews: map[string]*preview{}, done: make(chan struct{})}
 	s.events = newEmitter(eventBuffer, func() Event {
@@ -144,7 +151,7 @@ func (s *Service) Reload() error {
 	s.stopLoop()
 	l, err := s.cfg.Store.LoadTailgateLink()
 	if err != nil {
-		log.Printf("tailgate: load link: %v", err)
+		s.cfg.Logf("tailgate: load link: %v", err)
 	}
 	s.mirror.SetLinkInfo(LinkInfoFromStore(l))
 	s.mu.Lock()
@@ -155,7 +162,7 @@ func (s *Service) Reload() error {
 	}
 	c, cerr := s.newClient(l)
 	if cerr != nil {
-		log.Printf("tailgate: client: %v", cerr)
+		s.cfg.Logf("tailgate: client: %v", cerr)
 		return cerr
 	}
 	s.client = c
@@ -184,6 +191,7 @@ func (s *Service) startLoopLocked(c *Client) {
 	if s.loop != nil {
 		s.loop.cancel() // a racing Reload: never two streams
 	}
+	s.revokedLogged = false // a new loop is a new link run
 	lctx, lcancel := context.WithCancel(s.root)
 	h := &loopHandle{cancel: lcancel, done: make(chan struct{})}
 	s.loop = h
@@ -209,7 +217,7 @@ func (s *Service) stopLoop() {
 	select {
 	case <-h.done:
 	case <-time.After(2 * time.Second):
-		log.Printf("tailgate: stream loop did not stop in time")
+		s.cfg.Logf("tailgate: stream loop did not stop in time")
 	}
 }
 
@@ -246,7 +254,7 @@ func (s *Service) Stop() {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		log.Printf("tailgate: stop timed out waiting for the stream")
+		s.cfg.Logf("tailgate: stop timed out waiting for the stream")
 	}
 }
 
@@ -401,7 +409,7 @@ func (s *Service) noteClientErr(err error) {
 func (s *Service) stopForPin() {
 	s.mirror.Stop(StopCertChanged)
 	if err := s.cfg.Store.SetTailgateLinkStopReason(StopCertChanged); err != nil {
-		log.Printf("tailgate: save stop reason: %v", err)
+		s.cfg.Logf("tailgate: save stop reason: %v", err)
 	}
 	s.mu.Lock()
 	if s.link != nil {
@@ -420,6 +428,10 @@ func (s *Service) onHello(epoch int) {
 	var lost []CallFromMsg
 	var users []string
 	s.mu.Lock()
+	if s.revokedLogged {
+		s.revokedLogged = false
+		s.cfg.Logf("tailgate: link answered again")
+	}
 	for ref, d := range s.refs {
 		if !d.lost && d.epoch >= 1 && d.epoch < epoch {
 			lost = append(lost, CallFromMsg{Ref: ref, State: CallLost, NetID: d.NetID, AssociationID: d.AssociationID,
@@ -507,7 +519,7 @@ func (s *Service) onLinkFlags(l SnapLink) {
 		return
 	}
 	if err := s.cfg.Store.UpdateTailgateLinkFlags(l.Scopes, l.HostAllowsPlain, l.AppAllowsPlain); err != nil {
-		log.Printf("tailgate: save link flags: %v", err)
+		s.cfg.Logf("tailgate: save link flags: %v", err)
 	}
 }
 
@@ -553,7 +565,8 @@ func (s *Service) tickLoop(ctx context.Context) {
 
 // streamLoop runs the source until ctx ends, reconnecting with backoff.
 // A pin mismatch stops the link (no retries); an unsigned 410 marks it
-// revoked and retries slowly; a 429 waits at least Retry-After.
+// revoked and retries slowly (logged once until a hello, which onHello logs
+// as the link answering again); a 429 waits at least Retry-After.
 func (s *Service) streamLoop(ctx context.Context, src Source) {
 	attempt := 0
 	for {
@@ -569,19 +582,25 @@ func (s *Service) streamLoop(ctx context.Context, src Source) {
 		attempt++
 		switch {
 		case errors.Is(err, ErrPinMismatch):
-			log.Printf("tailgate: Tailgate's certificate changed; link stopped")
+			s.cfg.Logf("tailgate: Tailgate's certificate changed; link stopped")
 			s.stopForPin()
 			return
 		case errors.Is(err, ErrUnlinked):
 			s.mirror.Revoke()
 			wait = s.cfg.RevokedRetry
+			s.mu.Lock()
+			if !s.revokedLogged {
+				s.revokedLogged = true
+				s.cfg.Logf("tailgate: Tailgate doesn't know this link any more (410); retrying every %s", wait)
+			}
+			s.mu.Unlock()
 		}
 		var ae *APIError
 		if errors.As(err, &ae) && ae.RetryAfter > wait {
 			wait = ae.RetryAfter
 		}
 		if err != nil && !errors.Is(err, ErrUnlinked) {
-			log.Printf("tailgate: stream ended: %v", err)
+			s.cfg.Logf("tailgate: stream ended: %v", err)
 		}
 		t := time.NewTimer(wait)
 		select {
