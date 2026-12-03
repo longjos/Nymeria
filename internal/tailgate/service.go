@@ -263,12 +263,20 @@ func (s *Service) Linked() bool {
 // who placed the call. A dial placed while the stream is reconnecting
 // belongs to the next stream, so that stream's hello doesn't lose it.
 func (s *Service) TrackDial(ref string, d DialRef) {
+	s.trackDial(ref, d)
+}
+
+// trackDial is TrackDial that also reports whether the ref was already
+// tracked: an earlier send whose outcome is unknown (or accepted).
+func (s *Service) trackDial(ref string, d DialRef) (existed bool) {
 	epoch := s.mirror.DialEpoch()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, existed = s.refs[ref]
 	d.at = s.cfg.Clock()
 	d.epoch = epoch
 	s.refs[ref] = d
+	return existed
 }
 
 func (s *Service) forgetDial(ref string) {
@@ -293,7 +301,8 @@ func NewDialRef() string {
 // an error; *APIError carries Tailgate's sentence. Any other failure
 // (timeout, unreachable, unverifiable answer) leaves the outcome unknown,
 // so the ref is kept (until dialRefTTL) for progress that may still come;
-// retrying with the same ref is safe (apps.md §8).
+// retrying with the same ref is safe (apps.md §8): an error answer to the
+// retry leaves the earlier send's tracking in place.
 func (s *Service) Dial(ctx context.Context, req DialRequest, meta DialRef) (*DialResponse, error) {
 	s.mu.Lock()
 	c := s.client
@@ -304,12 +313,16 @@ func (s *Service) Dial(ctx context.Context, req DialRequest, meta DialRef) (*Dia
 	if req.Ref == "" {
 		req.Ref = NewDialRef()
 	}
-	s.TrackDial(req.Ref, meta) // before sending: progress may beat the answer
+	earlier := s.trackDial(req.Ref, meta) // before sending: progress may beat the answer
 	resp, err := c.Dial(ctx, req)
 	if err != nil {
 		var ae *APIError
-		if errors.As(err, &ae) {
-			s.forgetDial(req.Ref) // an error answer: nothing was dialled
+		if errors.As(err, &ae) && !earlier {
+			// An error answer: nothing was dialled for this ref. When an
+			// earlier send of the ref is still tracked, the refusal (e.g.
+			// 429 "still being answered") is about this retry only; the
+			// earlier dial may still ring, so its tracking stays.
+			s.forgetDial(req.Ref)
 		}
 		s.noteClientErr(err)
 		return nil, err

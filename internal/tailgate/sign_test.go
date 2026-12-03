@@ -3,6 +3,7 @@ package tailgate
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -212,6 +213,56 @@ func TestParseFrameLineRejectsJunk(t *testing.T) {
 	} {
 		if _, err := ParseFrameLine([]byte(l)); err == nil {
 			t.Errorf("frame line %q accepted", l)
+		}
+	}
+}
+
+// TestVectorResponseBodiesAreRawTailgateOutput: at bebb90f the response
+// bodies are Tailgate's own bytes, one JSON value plus "\n", and the MAC
+// covers that newline (apps.md §1). Error bodies name their fields.
+func TestVectorResponseBodiesAreRawTailgateOutput(t *testing.T) {
+	v := loadSignVectors(t)
+	key := unhex(t, v.LinkKey)
+	byName := map[string]ErrorBody{}
+	for _, r := range v.Responses {
+		if r.Body == "" {
+			continue // stream open, unlink 204
+		}
+		if !strings.HasSuffix(r.Body, "}\n") {
+			t.Errorf("%s: body %q does not end with a newline", r.Name, r.Body)
+			continue
+		}
+		trimmed := []byte(strings.TrimSuffix(r.Body, "\n"))
+		if err := VerifyResponse(key, r.Status, unhex(t, r.ReqMAC), trimmed, r.Header); err == nil {
+			t.Errorf("%s: MAC verified without the trailing newline", r.Name)
+		}
+		if r.Status >= 400 {
+			var eb ErrorBody
+			if err := json.Unmarshal([]byte(r.Body), &eb); err != nil {
+				t.Fatalf("%s: %v", r.Name, err)
+			}
+			byName[r.Name] = eb
+		}
+	}
+	checks := []struct {
+		name string
+		ok   func(ErrorBody) bool
+	}{
+		{"dial busy", func(e ErrorBody) bool { return e.Field == "from" && e.Error == "2101 is on a call." }},
+		{"no dial scope", func(e ErrorBody) bool { return e.Field == "scopes" && e.Error == "This app link can't place calls." }},
+		{"stale seq", func(e ErrorBody) bool { return e.Error == "stale seq" && e.SeqIn == 1041 && e.Field == "" }},
+		{"encrypted link on the plain port", func(e ErrorBody) bool {
+			return e.AppTLSPort == 8471 && e.Error == "this link is encrypted"
+		}},
+	}
+	for _, c := range checks {
+		eb, ok := byName[c.name]
+		if !ok {
+			t.Errorf("vector response %q missing", c.name)
+			continue
+		}
+		if !c.ok(eb) {
+			t.Errorf("%s: error body %+v", c.name, eb)
 		}
 	}
 }

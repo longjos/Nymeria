@@ -155,10 +155,25 @@ func TestPairingErrorMapping(t *testing.T) {
 				t.Errorf("err = %v", err)
 			}
 		}},
-		{"confirm facts", "confirm", 400, `{"error":"name is too long","field":"facts"}`, "", func(t *testing.T, err error) {
+		{"confirm facts", "confirm", 400, `{"error":"The app sent a value this node can't use (name: 1 to 64 printable characters).","field":"facts"}` + "\n", "", func(t *testing.T, err error) {
+			// Costs no try but Tailgate drops the session: a pairing failure
+			// whose sentence is Tailgate's (apps.md §3.3, bebb90f).
 			var ae *APIError
-			if !errors.As(err, &ae) || ae.Field != "facts" {
+			if !errors.Is(err, ErrPairingFailed) || !errors.As(err, &ae) || ae.Field != "facts" || ae.Status != 400 ||
+				ae.Message != "The app sent a value this node can't use (name: 1 to 64 printable characters)." {
 				t.Errorf("err = %v", err)
+			}
+		}},
+		{"hello 413", "hello", 413, `{"error":"request too large"}` + "\n", "", func(t *testing.T, err error) {
+			var ae *APIError
+			if !errors.Is(err, ErrRequestTooLarge) || !errors.As(err, &ae) || ae.Status != 413 {
+				t.Errorf("err = %v", err)
+			}
+		}},
+		{"hello 429 pairing attempts", "hello", 429, `{"error":"too many pairing attempts; try again shortly"}` + "\n", "9", func(t *testing.T, err error) {
+			var ae *APIError
+			if !errors.As(err, &ae) || ae.Status != 429 || ae.RetryAfter != 9*time.Second || ae.Message != "too many pairing attempts; try again shortly" {
+				t.Errorf("err = %#v", err)
 			}
 		}},
 		{"hello not json error", "hello", 500, `<html>boom</html>`, "", func(t *testing.T, err error) {

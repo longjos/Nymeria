@@ -241,9 +241,13 @@ func TestClientPlainLinkMovesToTLSOn426(t *testing.T) {
 	if len(reqs) != 2 || reqs[0].Status != 426 || reqs[0].TLS || !reqs[1].TLS || reqs[1].Status != 200 {
 		t.Errorf("requests = %+v", reqs)
 	}
-	// A 426 uses up its seq (apps.md, bebb90f): the TLS resend is fresh.
-	if len(reqs) == 2 && reqs[1].Seq <= reqs[0].Seq {
-		t.Errorf("TLS resend reused seq %d after 426 at %d", reqs[1].Seq, reqs[0].Seq)
+	// A 426 uses up its seq (apps.md §4, §5.3 at bebb90f): the TLS resend
+	// carries the next seq, and that is what Nymeria has on disk.
+	if len(reqs) == 2 && reqs[1].Seq != reqs[0].Seq+1 {
+		t.Errorf("TLS resend seq %d after 426 at %d, want %d", reqs[1].Seq, reqs[0].Seq, reqs[0].Seq+1)
+	}
+	if len(reqs) == 2 && storedSeq(t, st) != reqs[1].Seq {
+		t.Errorf("seq_out = %d, want %d", storedSeq(t, st), reqs[1].Seq)
 	}
 	if c.Plain() {
 		t.Error("client still plain after 426")
@@ -290,6 +294,7 @@ func TestClientRateLimitRetryAfter(t *testing.T) {
 func TestClientDialUnlinkTransport(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{HostAllowsPlain: true})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
 	c, st, id := pairedClient(t, f, false)
 	ctx := context.Background()
 
@@ -303,13 +308,14 @@ func TestClientDialUnlinkTransport(t *testing.T) {
 		t.Errorf("repeat dial = %+v, %v", resp2, err)
 	}
 
+	// 2101 is in flight until its final callfrom; ring from 2102.
 	f.DialFunc(func(tailgate.DialRequest) (int, any) {
-		return 409, map[string]string{"error": "2101 is on a call."}
+		return 409, map[string]string{"error": "2102 is on a call.", "field": "from"}
 	})
-	req.Ref = "n-busy"
+	req.Ref, req.From = "n-busy", "2102"
 	_, err = c.Dial(ctx, req)
 	var ae *tailgate.APIError
-	if !errors.As(err, &ae) || ae.Status != 409 || ae.Message != "2101 is on a call." {
+	if !errors.As(err, &ae) || ae.Status != 409 || ae.Message != "2102 is on a call." || ae.Field != "from" {
 		t.Errorf("busy dial err = %v", err)
 	}
 	// A refused ref is not kept (apps.md §8.1): once the phone is free the
@@ -416,5 +422,111 @@ func TestClientStreamOpenRejectsBadHeaderMAC(t *testing.T) {
 		if _, err := c.OpenStream(context.Background(), 5); !errors.Is(err, tailgate.ErrBadResponseMAC) {
 			t.Errorf("%s stream answer: err %v", name, err)
 		}
+	}
+}
+
+// TestClient426ReusedSeqIsStale: the fake treats a resend of the 426's seq
+// on TLS as a replay (409 stale), so the client must never do it. A fresh
+// client on the same link proves the seq the 426 used is gone.
+func TestClient426ReusedSeqIsStale(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{HostAllowsPlain: true})
+	c, _, id := pairedClient(t, f, true)
+	f.SetHostAllowsPlain(false)
+	if _, err := c.Snapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.SeqIn(pubOf(id)); got != f.Requests()[1].Seq {
+		t.Errorf("Tailgate seq_in = %d after the TLS resend", got)
+	}
+	for _, r := range f.Requests() {
+		if r.Status == 409 {
+			t.Errorf("client reused a seq: %+v", f.Requests())
+		}
+	}
+}
+
+// TestClientDialBusyIsNotStaleSeq: a dial 409 names field "from" (the
+// phone is busy); it is not a stale seq, so there is no resync and retry.
+func TestClientDialBusyIsNotStaleSeq(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	srv, hits := stubServer(t, 409, "{\"error\":\"2101 is on a call.\",\"field\":\"from\"}\n", signStub)
+	c := tailgate.NewClient(plainLink(t, st, srv, 1), appKey(3), st, http.DefaultClient)
+	_, err := c.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "M"}, Ref: "r1"})
+	var ae *tailgate.APIError
+	if !errors.As(err, &ae) || ae.Status != 409 || ae.Field != "from" || ae.Message != "2101 is on a call." || !ae.Signed {
+		t.Errorf("err = %v", err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("%d requests, want 1: a busy 409 is not retried", n)
+	}
+}
+
+// TestClientSignedErrorAnswers: every signed error a dial can get keeps
+// Tailgate's status, field and sentence (apps.md §8.1).
+func TestClientSignedErrorAnswers(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		status int
+		body   string
+		field  string
+		msg    string
+		kind   error
+	}{
+		{403, `{"error":"This app link can't place calls.","field":"scopes"}`, "scopes", "This app link can't place calls.", nil},
+		{422, `{"error":"2101 isn't registered: its phone is off or out of range.","field":"from"}`, "from", "2101 isn't registered: its phone is off or out of range.", nil},
+		{500, `{"error":"Tailgate couldn't place the call."}`, "", "Tailgate couldn't place the call.", nil},
+		{503, `{"error":"The phone system is offline: use the radio net."}`, "", "The phone system is offline: use the radio net.", nil},
+		{413, `{"error":"request too large"}`, "", "request too large", tailgate.ErrRequestTooLarge},
+		{410, `{"error":"unknown link"}`, "", "unknown link", tailgate.ErrUnlinked}, // link removed mid-request (§5.3 row 4)
+	}
+	st := newStore(t)
+	for _, tc := range cases {
+		srv, hits := stubServer(t, tc.status, tc.body+"\n", signStub)
+		c := tailgate.NewClient(plainLink(t, st, srv, 1), appKey(3), st, http.DefaultClient)
+		_, err := c.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "M"}, Ref: "r1"})
+		var ae *tailgate.APIError
+		if !errors.As(err, &ae) || ae.Status != tc.status || ae.Field != tc.field || ae.Message != tc.msg || !ae.Signed {
+			t.Errorf("%d: err = %v (%+v)", tc.status, err, ae)
+		}
+		if tc.kind != nil && !errors.Is(err, tc.kind) {
+			t.Errorf("%d: err = %v, want %v", tc.status, err, tc.kind)
+		}
+		if hits.Load() != 1 {
+			t.Errorf("%d: %d requests, want 1", tc.status, hits.Load())
+		}
+	}
+}
+
+// TestClientUnsigned413: a body over 16 KiB is refused before the MAC is
+// checked, so the 413 is unsigned. It is a typed error, not a bad MAC.
+func TestClientUnsigned413(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	srv, _ := stubServer(t, 413, "{\"error\":\"request too large\"}\n", nil)
+	c := tailgate.NewClient(plainLink(t, st, srv, 1), appKey(3), st, http.DefaultClient)
+	_, err := c.Snapshot(context.Background())
+	var ae *tailgate.APIError
+	if !errors.Is(err, tailgate.ErrRequestTooLarge) || errors.Is(err, tailgate.ErrBadResponseMAC) || !errors.As(err, &ae) || ae.Status != 413 || ae.Signed {
+		t.Errorf("err = %v, want unsigned ErrRequestTooLarge", err)
+	}
+}
+
+// TestClientStaleSeqNeedsNoField: a 409 with a field is never a stale seq,
+// even if it carries a seq_in.
+func TestClientStaleSeqNeedsNoField(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	srv, hits := stubServer(t, 409, "{\"error\":\"2101 is on a call.\",\"field\":\"from\",\"seq_in\":9}\n", signStub)
+	c := tailgate.NewClient(plainLink(t, st, srv, 1), appKey(3), st, http.DefaultClient)
+	if _, err := c.Snapshot(context.Background()); err == nil {
+		t.Fatal("want an error")
+	}
+	if hits.Load() != 1 {
+		t.Errorf("%d requests, want 1", hits.Load())
+	}
+	if got := storedSeq(t, st); got != 1 {
+		t.Errorf("seq_out = %d, want 1 (no resync)", got)
 	}
 }

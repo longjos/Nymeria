@@ -122,6 +122,11 @@ type pushed struct {
 	data  []byte
 }
 
+type inFlightDial struct {
+	ref   string
+	until time.Time
+}
+
 type dialAnswer struct {
 	status int
 	body   []byte
@@ -148,6 +153,9 @@ type Fake struct {
 	streams     map[string]*stream
 	dialFunc    DialFunc
 	dialRefs    map[string]dialAnswer
+	dialPending map[string]bool         // link/ref being answered → a repeat gets 429
+	dialRang    map[string][]time.Time  // link → accepted dials (the 6/min rate)
+	inFlight    map[string]inFlightDial // from → its dial, until the final callfrom
 	dials       []tailgate.DialRequest
 	reqs        []Request
 	hang        bool
@@ -200,17 +208,20 @@ func New(t testing.TB, opts Options) *Fake {
 		}
 	}
 	f := &Fake{
-		opts:     opts,
-		hostKey:  ed25519.NewKeyFromSeed(seed),
-		code:     opts.Code,
-		codeLive: true,
-		salt:     opts.Salt,
-		sessions: map[string]*pairSession{},
-		links:    map[string]*link{},
-		streams:  map[string]*stream{},
-		dialRefs: map[string]dialAnswer{},
-		hangCh:   make(chan struct{}),
-		snap:     emptySnapshot(opts.Name, opts.Prefix),
+		opts:        opts,
+		hostKey:     ed25519.NewKeyFromSeed(seed),
+		code:        opts.Code,
+		codeLive:    true,
+		salt:        opts.Salt,
+		sessions:    map[string]*pairSession{},
+		links:       map[string]*link{},
+		streams:     map[string]*stream{},
+		dialRefs:    map[string]dialAnswer{},
+		dialPending: map[string]bool{},
+		dialRang:    map[string][]time.Time{},
+		inFlight:    map[string]inFlightDial{},
+		hangCh:      make(chan struct{}),
+		snap:        emptySnapshot(opts.Name, opts.Prefix),
 	}
 	if f.salt == nil {
 		f.salt = randBytes(t, 16)
@@ -521,7 +532,7 @@ func normalize(s tailgate.Snapshot) tailgate.Snapshot {
 func (f *Fake) SetRoles(roles []tailgate.SnapRole) {
 	f.mu.Lock()
 	f.snap.Roles = append([]tailgate.SnapRole{}, roles...)
-	data := mustJSON(map[string]any{"roles": f.snap.Roles})
+	data := frameJSON(map[string]any{"roles": f.snap.Roles})
 	f.mu.Unlock()
 	f.PushFrame(tailgate.TopicRoles, data)
 }
@@ -541,14 +552,14 @@ func (f *Fake) SetPresence(changed []tailgate.SnapPresence) {
 		}
 	}
 	f.mu.Unlock()
-	f.PushFrame(tailgate.TopicPresence, mustJSON(map[string]any{"presence": changed}))
+	f.PushFrame(tailgate.TopicPresence, frameJSON(map[string]any{"presence": changed}))
 }
 
 // SetCalls replaces the calls and pushes a calls frame.
 func (f *Fake) SetCalls(calls []tailgate.SnapCall) {
 	f.mu.Lock()
 	f.snap.Calls = append([]tailgate.SnapCall{}, calls...)
-	data := mustJSON(map[string]any{"calls": f.snap.Calls})
+	data := frameJSON(map[string]any{"calls": f.snap.Calls})
 	f.mu.Unlock()
 	f.PushFrame(tailgate.TopicCalls, data)
 }
@@ -557,13 +568,53 @@ func (f *Fake) SetCalls(calls []tailgate.SnapCall) {
 func (f *Fake) SetPhones(phones []tailgate.SnapPhone) {
 	f.mu.Lock()
 	f.snap.Phones = append([]tailgate.SnapPhone{}, phones...)
-	data := mustJSON(map[string]any{"phones": f.snap.Phones})
+	data := frameJSON(map[string]any{"phones": f.snap.Phones})
 	f.mu.Unlock()
 	f.PushFrame(tailgate.TopicPhones, data)
 }
 
-// PushCallFrom sends dial progress on the streams.
-func (f *Fake) PushCallFrom(c tailgate.CallFrom) { f.PushFrame(tailgate.TopicCallFrom, mustJSON(c)) }
+// PushCallFrom sends dial progress on the streams. A final state
+// (bridged, no_answer, failed) ends the dial: its from may dial again.
+func (f *Fake) PushCallFrom(c tailgate.CallFrom) {
+	if c.State == tailgate.CallBridged || c.State == tailgate.CallNoAnswer || c.State == tailgate.CallFailed {
+		f.mu.Lock()
+		for from, fl := range f.inFlight {
+			if fl.ref == c.Ref {
+				delete(f.inFlight, from)
+			}
+		}
+		f.mu.Unlock()
+	}
+	f.PushFrame(tailgate.TopicCallFrom, frameJSON(c))
+}
+
+// DialableSnapshot is a board a dial can succeed on: an active event with
+// roles 1000 (NET CTRL) and 1012 (SAG 2, held on 2109), phones 2101–2103
+// enabled and online, the phone system up.
+func DialableSnapshot() tailgate.Snapshot {
+	return tailgate.Snapshot{
+		Node:  &tailgate.SnapNode{Name: "tg-ride", Prefix: "445", PbxUp: true, StartedAt: 1764740000},
+		Event: &tailgate.SnapEvent{ID: 3, Name: "Spring Ride 2026", Short: "SPRING RIDE", Active: true, Day: 1, Days: 2},
+		Roles: []tailgate.SnapRole{
+			{ID: 1, Number: "1000", Name: "NET CTRL", Kind: "net_control"},
+			{ID: 12, Number: "1012", Name: "SAG 2", Kind: "sag", Lane: "SAG",
+				Holder: &tailgate.SnapHolder{Kind: tailgate.HolderExtension, Extension: "2109", Operator: "Rosa Diaz", Callsign: "KF4XYZ", Licensed: true, Since: 1764760000},
+				Next:   "NET CTRL 1000"},
+		},
+		Presence: []tailgate.SnapPresence{
+			{Number: "2101", State: "online", LastSeen: 1764770700, Since: 1764760100},
+			{Number: "2102", State: "online", LastSeen: 1764770700, Since: 1764760100},
+			{Number: "2103", State: "online", LastSeen: 1764770700, Since: 1764760100},
+			{Number: "2109", State: "online", LastSeen: 1764770700, Since: 1764760100},
+		},
+		Calls: []tailgate.SnapCall{},
+		Phones: []tailgate.SnapPhone{
+			{Number: "2101", Name: "Maria's desk", OperatorCallsign: "KD4VVC", Enabled: true},
+			{Number: "2102", Name: "NCS 2", Enabled: true},
+			{Number: "2103", Name: "NCS 3", Enabled: true},
+		},
+	}
+}
 
 // PushFrame queues a frame on every open stream. data is compact JSON.
 // A stream whose queue is full (64) is closed, as Tailgate does.
@@ -589,7 +640,7 @@ func (f *Fake) pushPerLink(topic string) {
 		if l == nil {
 			continue
 		}
-		data := mustJSON(map[string]any{"link": f.snapLink(l)})
+		data := frameJSON(map[string]any{"link": f.snapLink(l)})
 		select {
 		case s.ch <- pushed{topic: topic, data: data}:
 		default:
@@ -599,7 +650,9 @@ func (f *Fake) pushPerLink(topic string) {
 	}
 }
 
-func mustJSON(v any) []byte {
+// frameJSON is compact JSON without a newline: a frame's data (embedded in
+// the SSE line) and the hello snapshot.
+func frameJSON(v any) []byte {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -608,6 +661,10 @@ func mustJSON(v any) []byte {
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n")
 }
+
+// answerJSON is an HTTP answer as Tailgate writes it: one JSON value and
+// "\n" (apps.md §1). A response MAC covers the newline.
+func answerJSON(v any) []byte { return append(frameJSON(v), '\n') }
 
 func (f *Fake) snapLink(l *link) *tailgate.SnapLink {
 	tr := tailgate.TransportTLS
@@ -648,7 +705,7 @@ func errBody(msg string, extra ...any) []byte {
 	for i := 0; i+1 < len(extra); i += 2 {
 		m[extra[i].(string)] = extra[i+1]
 	}
-	return mustJSON(m)
+	return answerJSON(m)
 }
 
 func (f *Fake) factsPorts() (int, int) {
@@ -667,7 +724,7 @@ func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	open := f.codeLive
 	f.mu.Unlock()
-	writeJSON(w, 200, mustJSON(map[string]any{
+	writeJSON(w, 200, answerJSON(map[string]any{
 		"name": f.opts.Name, "prefix": f.opts.Prefix, "sip_port": 5062, "iax_port": 4579, "api_port": api,
 		"version": f.opts.Version, "fingerprint": tailgate.Fingerprint(f.HostIDPub()),
 		"pairing": []int{1}, "pairing_open": false, "apps": []int{1}, "app_tls_port": tlsPort, "apps_open": open,
@@ -681,7 +738,7 @@ func (f *Fake) hostFacts() []byte {
 	scopes := append([]string{}, f.opts.Scopes...)
 	plain := f.opts.HostAllowsPlain
 	f.mu.Unlock()
-	return mustJSON(struct {
+	return frameJSON(struct {
 		Kind       string   `json:"kind"`
 		Name       string   `json:"name"`
 		IDPub      string   `json:"id_pub"`
@@ -913,10 +970,8 @@ func (sc *signedCall) json(status int, body []byte) {
 func (f *Fake) signed(isTLS bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 16<<10+1))
-		if err != nil || len(body) > 16<<10 {
-			writeJSON(w, 413, errBody("request too large"))
-			return
-		}
+		tooLarge := err != nil || len(body) > 16<<10
+		// 0. cross-origin POSTs: the client never sends Origin (not modelled).
 		// 1. header present and parses.
 		hdr := r.Header.Get(tailgate.HeaderRequest)
 		h, err := tailgate.ParseRequestHeader(hdr)
@@ -932,14 +987,19 @@ func (f *Fake) signed(isTLS bool) http.Handler {
 			writeJSON(w, 410, errBody("unknown link"))
 			return
 		}
-		// 3. mac verifies.
+		// 3. a body over 16 KiB, then the mac (both unsigned).
+		if tooLarge {
+			writeJSON(w, 413, errBody("request too large"))
+			return
+		}
 		if _, err := tailgate.VerifyRequest(l.linkKey, r.Method, r.URL.RequestURI(), body, hdr); err != nil {
 			writeJSON(w, 401, errBody("bad signature"))
 			return
 		}
 		sc := &signedCall{w: w, r: r, l: l, reqMAC: h.MAC, body: body, isTLS: isTLS}
 		f.mu.Lock()
-		// 4. seq > seq_in.
+		// 4. seq > seq_in (before the transport: a replay is stale on
+		// either port).
 		if h.Seq <= l.seqIn {
 			seqIn := l.seqIn
 			f.reqs = append(f.reqs, Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 409})
@@ -949,7 +1009,8 @@ func (f *Fake) signed(isTLS bool) http.Handler {
 		}
 		// 5. seq accepted and stored (a 426 below uses it up too).
 		l.seqIn = h.Seq
-		// 6. the transport is allowed.
+		// 6. the transport is allowed. The 426 is signed and its seq is
+		// used up: the app resends on TLS with a fresh one.
 		if !isTLS && !(l.hostPlain && l.appPlain) {
 			f.reqs = append(f.reqs, Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 426})
 			f.mu.Unlock()
@@ -1012,7 +1073,7 @@ func (f *Fake) route(sc *signedCall, retry time.Duration) int {
 		f.mu.Lock()
 		snap := f.snapshotForLocked(sc.l)
 		f.mu.Unlock()
-		sc.json(200, mustJSON(snap))
+		sc.json(200, answerJSON(snap))
 		return 200
 	case r.Method == http.MethodGet && path == "/api/v1/app/stream":
 		if !hasScope(sc.l, "read") {
@@ -1041,7 +1102,7 @@ func (f *Fake) route(sc *signedCall, retry time.Duration) int {
 			}
 		}
 		f.mu.Unlock()
-		sc.json(200, mustJSON(tailgate.TransportResponse{Transport: sl.Transport, HostAllowsPlain: sl.HostAllowsPlain, AppAllowsPlain: sl.AppAllowsPlain}))
+		sc.json(200, answerJSON(tailgate.TransportResponse{Transport: sl.Transport, HostAllowsPlain: sl.HostAllowsPlain, AppAllowsPlain: sl.AppAllowsPlain}))
 		return 200
 	case r.Method == http.MethodPost && path == "/api/v1/app/unlink":
 		f.mu.Lock()
@@ -1059,7 +1120,7 @@ func (f *Fake) route(sc *signedCall, retry time.Duration) int {
 	return 404
 }
 
-var reRef = func(s string) bool {
+func validRef(s string) bool {
 	if len(s) < 1 || len(s) > 32 {
 		return false
 	}
@@ -1071,31 +1132,175 @@ var reRef = func(s string) bool {
 	return true
 }
 
+func validBy(b tailgate.DialBy) (msg string, ok bool) {
+	n := 0
+	for _, c := range b.Name {
+		if c < 0x20 || c == 0x7f {
+			return "by.name: 1 to 64 printable characters", false
+		}
+		n++
+	}
+	if n < 1 || n > 64 {
+		return "by.name: 1 to 64 printable characters", false
+	}
+	if len(b.Callsign) > 12 {
+		return "by.callsign: up to 12 of A-Z 0-9 /", false
+	}
+	for _, c := range b.Callsign {
+		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '/') {
+			return "by.callsign: up to 12 of A-Z 0-9 /", false
+		}
+	}
+	return "", true
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// dialLimit is Tailgate's per-link dial rate: dials that rang, per minute.
+const dialLimit = 6
+
+const tooManyCalls = "Too many calls from this app; try again in a minute."
+
+// retryAfterSecs is a Retry-After value of at least 1 s.
+func retryAfterSecs(d time.Duration) string {
+	n := int((d + time.Second - 1) / time.Second)
+	if n < 1 {
+		n = 1
+	}
+	return strconv.Itoa(n)
+}
+
+// serveDial is POST /api/v1/app/dial in Tailgate's check order (apps.md
+// §8.1): ref, a repeated ref, by, from, to, the phone system, from's
+// presence, the per-link rate, a dial in progress from from, then the
+// dial itself (from busy → 409, else DialFunc, else 202).
 func (f *Fake) serveDial(sc *signedCall) int {
 	if !hasScope(sc.l, "dial") {
 		sc.json(403, errBody("This app link can't place calls.", "field", "scopes"))
 		return 403
 	}
+	refuse := func(status int, msg string, extra ...any) int {
+		sc.json(status, errBody(msg, extra...))
+		return status
+	}
 	var req tailgate.DialRequest
 	if json.Unmarshal(sc.body, &req) != nil {
-		sc.json(400, errBody("not a dial request", "field", "to"))
-		return 400
+		return refuse(400, "invalid JSON")
 	}
-	if !reRef(req.Ref) {
-		sc.json(400, errBody("ref must be 1-32 of A-Z a-z 0-9 _ -", "field", "ref"))
-		return 400
+	if !validRef(req.Ref) {
+		return refuse(400, "ref: 1 to 32 of A-Z a-z 0-9 _ -", "field", "ref")
+	}
+	linkID := hex.EncodeToString(sc.l.idPub)
+	key := linkID + "/" + req.Ref
+	now := f.opts.Now()
+
+	f.mu.Lock()
+	if a, ok := f.dialRefs[key]; ok && now.Sub(a.at) < 2*time.Minute {
+		f.mu.Unlock()
+		sc.json(a.status, a.body) // an accepted ref: the first answer again; dials nothing
+		return a.status
+	}
+	if f.dialPending[key] {
+		f.mu.Unlock()
+		sc.w.Header().Set("Retry-After", "1")
+		return refuse(429, tooManyCalls)
+	}
+	f.dialPending[key] = true
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(f.dialPending, key)
+		f.mu.Unlock()
+	}()
+
+	if msg, ok := validBy(req.By); !ok {
+		return refuse(400, msg, "field", "by")
+	}
+
+	f.mu.Lock()
+	snap := f.snap
+	phoneOK := false
+	for _, p := range snap.Phones {
+		if p.Number == req.From && p.Enabled {
+			phoneOK = true
+		}
+	}
+	roleOK := false
+	if snap.Event != nil && snap.Event.Active {
+		for _, r := range snap.Roles {
+			if r.Number == req.To {
+				roleOK = true
+			}
+		}
+	}
+	pbxUp := snap.Node != nil && snap.Node.PbxUp
+	offline := false
+	for _, p := range snap.Presence {
+		if p.Number == req.From && p.State == "offline" {
+			offline = true
+		}
+	}
+	busy := false
+	for _, c := range snap.Calls {
+		for _, p := range c.Parties {
+			if p.Number == req.From {
+				busy = true
+			}
+		}
+	}
+	// Dials that rang in the last minute on this link.
+	var rang []time.Time
+	for _, at := range f.dialRang[linkID] {
+		if now.Sub(at) < time.Minute {
+			rang = append(rang, at)
+		}
+	}
+	f.dialRang[linkID] = rang
+	fl, inFlight := f.inFlight[req.From]
+	if inFlight && !now.Before(fl.until) {
+		delete(f.inFlight, req.From) // Tailgate gave up on it: no_answer
+		inFlight = false
+	}
+	f.mu.Unlock()
+
+	switch {
+	case !allDigits(req.From):
+		return refuse(400, "That isn't a phone on this node.", "field", "from")
+	case !phoneOK:
+		return refuse(400, req.From+" isn't a phone on this node.", "field", "from")
+	case !roleOK:
+		return refuse(400, "Only role numbers can be called from an app.", "field", "to")
+	case !pbxUp:
+		return refuse(503, "The phone system is offline: use the radio net.")
+	case offline:
+		return refuse(422, req.From+" isn't registered: its phone is off or out of range.", "field", "from")
+	case len(rang) >= dialLimit:
+		sc.w.Header().Set("Retry-After", retryAfterSecs(rang[0].Add(time.Minute).Sub(now)))
+		return refuse(429, tooManyCalls)
+	case inFlight:
+		sc.w.Header().Set("Retry-After", retryAfterSecs(fl.until.Sub(now)))
+		return refuse(429, tooManyCalls)
+	}
+
+	// The dial itself: a phone on a call is busy; DialFunc scripts the
+	// rest (Dials records what reached the phone system).
+	if busy {
+		return refuse(409, req.From+" is on a call.", "field", "from")
 	}
 	f.mu.Lock()
 	f.dials = append(f.dials, req)
-	key := hex.EncodeToString(sc.l.idPub) + "/" + req.Ref
-	if a, ok := f.dialRefs[key]; ok && f.opts.Now().Sub(a.at) < 2*time.Minute {
-		f.mu.Unlock()
-		sc.json(a.status, a.body) // the first answer again; dials nothing
-		return a.status
-	}
 	fn := f.dialFunc
 	f.mu.Unlock()
-
 	status, body := 0, any(nil)
 	if fn != nil {
 		status, body = fn(req)
@@ -1103,12 +1308,19 @@ func (f *Fake) serveDial(sc *signedCall) int {
 	if status == 0 {
 		status, body = 202, tailgate.DialResponse{Ref: req.Ref, RingTimeout: 30}
 	}
-	b := mustJSON(body)
+	b := answerJSON(body)
 	if status == 202 {
-		// Only an accepted ref is kept (apps.md §8.1); a refused ref may
-		// be retried and is dialled again.
+		// Only an accepted ref is kept (2 min) and counts toward the rate;
+		// from stays in flight until its final callfrom, or until Tailgate
+		// gives up 15 s after ring_timeout.
+		ring := 30
+		if dr, ok := body.(tailgate.DialResponse); ok && dr.RingTimeout > 0 {
+			ring = dr.RingTimeout
+		}
 		f.mu.Lock()
-		f.dialRefs[key] = dialAnswer{status: status, body: b, at: f.opts.Now()}
+		f.dialRefs[key] = dialAnswer{status: status, body: b, at: now}
+		f.dialRang[linkID] = append(f.dialRang[linkID], now)
+		f.inFlight[req.From] = inFlightDial{ref: req.Ref, until: now.Add(time.Duration(ring)*time.Second + 15*time.Second)}
 		f.mu.Unlock()
 	}
 	sc.json(status, b)
@@ -1172,7 +1384,7 @@ func (f *Fake) serveStream(sc *signedCall) {
 		}
 		return true
 	}
-	hello := mustJSON(struct {
+	hello := frameJSON(struct {
 		Node     string            `json:"node"`
 		PingMs   int               `json:"ping_ms"`
 		Snapshot tailgate.Snapshot `json:"snapshot"`
@@ -1193,7 +1405,7 @@ func (f *Fake) serveStream(sc *signedCall) {
 				return
 			}
 		case <-tick.C:
-			if !write(tailgate.TopicPing, mustJSON(tailgate.Ping{AsOf: f.opts.Now().Unix()})) {
+			if !write(tailgate.TopicPing, frameJSON(tailgate.Ping{AsOf: f.opts.Now().Unix()})) {
 				return
 			}
 		}

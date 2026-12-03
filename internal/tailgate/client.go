@@ -200,6 +200,13 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, for
 // retries the contract asks for (a signed 409 stale seq → resync and retry
 // once; a signed 426 on the plain port → move to TLS and retry once). With
 // stream set, a verified 200 is returned with its body unread.
+//
+// Tailgate's ladder (apps.md §5.3, bebb90f): header 401 → unknown key 410
+// → MAC 401 / body 413 / bad-signature 429 (all unsigned) → seq 409 stale
+// (signed) → seq stored → transport 426 (signed; the seq is used up) →
+// link rate 429 → scope 403. Every resend goes through send, which
+// reserves a fresh seq, so the TLS resend after a 426 never replays the
+// seq the 426 consumed.
 func (c *Client) exchange(ctx context.Context, method, path string, body []byte, stream, forceTLS bool) (*http.Response, []byte, []byte, error) {
 	retriedSeq, retriedTLS := false, false
 	for {
@@ -223,14 +230,18 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 		}
 		status := resp.StatusCode
 
-		// Only 401, 410 and 429 may come unsigned (Tailgate checks the MAC
-		// after them). Never act on anything else that isn't signed, and
-		// let an unsigned 429 only make Nymeria wait (capped).
-		if hdr == "" && (status == http.StatusUnauthorized || status == http.StatusGone || status == http.StatusTooManyRequests) {
+		// Only 401, 410, 413 and 429 may come unsigned (Tailgate answers
+		// them before or at the MAC check). Never act on anything else that
+		// isn't signed, and let an unsigned 429 only make Nymeria wait
+		// (capped).
+		if hdr == "" && (status == http.StatusUnauthorized || status == http.StatusGone ||
+			status == http.StatusRequestEntityTooLarge || status == http.StatusTooManyRequests) {
 			e := decodeAPIError(resp, b)
 			switch status {
 			case http.StatusGone:
 				e.kind = ErrUnlinked
+			case http.StatusRequestEntityTooLarge:
+				e.kind = ErrRequestTooLarge
 			case http.StatusTooManyRequests:
 				e.kind = ErrThrottled
 				e.Message = ""
@@ -250,7 +261,9 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 		e.Signed = true
 		switch status {
 		case http.StatusConflict:
-			if e.Message == "stale seq" || e.SeqIn > 0 {
+			// Only the seq rule's 409 is a stale seq; a dial's 409 names
+			// field "from" (the phone is busy) and is never retried.
+			if e.Field == "" && (e.Message == "stale seq" || e.SeqIn > 0) {
 				if retriedSeq {
 					return nil, nil, nil, e
 				}
@@ -270,7 +283,9 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 			e.kind = ErrEncryptedOnly
 			e.Message = encryptedOnlyCopy
 		case http.StatusGone:
-			e.kind = ErrUnlinked
+			e.kind = ErrUnlinked // the link was removed mid-request (§5.3 row 4)
+		case http.StatusRequestEntityTooLarge:
+			e.kind = ErrRequestTooLarge
 		case http.StatusUnauthorized:
 			e.kind = ErrUnauthorized
 		case http.StatusTooManyRequests:
@@ -314,8 +329,10 @@ func (c *Client) Snapshot(ctx context.Context) (*Snapshot, error) {
 }
 
 // Dial is POST /api/v1/app/dial (scope dial): ring req.From, then the role
-// req.To. Retrying with the same Ref is safe (Tailgate answers the first
-// result again and dials nothing).
+// req.To. Tailgate replays only an accepted (202) Ref, for 2 minutes:
+// retrying an accepted Ref is safe (the first answer again, nothing
+// dialled). A refused Ref is not kept, so sending it again dials for real;
+// a repeat while the first is still being answered gets 429 (apps.md §8.1).
 func (c *Client) Dial(ctx context.Context, req DialRequest) (*DialResponse, error) {
 	body, err := marshalNoEscape(req)
 	if err != nil {

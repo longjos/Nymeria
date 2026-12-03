@@ -368,6 +368,8 @@ func TestMirrorVectorStream(t *testing.T) {
 	m, _, log := newTestMirror(t)
 	var cf []CallFrom
 	m.SetCallFromHandler(func(c CallFrom) { cf = append(cf, c) })
+	var flags []SnapLink
+	m.SetLinkFlagsHandler(func(l SnapLink) { flags = append(flags, l) })
 	for _, f := range loadVectorFrames(t) {
 		if err := m.ApplyFrame(f.Topic, f.Data); err != nil {
 			t.Fatalf("frame %d %s: %v", f.Seq, f.Topic, err)
@@ -385,6 +387,15 @@ func TestMirrorVectorStream(t *testing.T) {
 	}
 	if got := log.types(); len(got) != 2 || got[0] != EventSnapshot || got[1] != EventPresence {
 		t.Errorf("events = %v", got)
+	}
+	// The bebb90f hello snapshot carries the link (apps.md §7.1).
+	if len(flags) != 1 || flags[0].Label != "NYMERIA-NCS" || flags[0].Transport != TransportTLS ||
+		len(flags[0].Scopes) != 2 || flags[0].Scopes[0] != "read" || flags[0].Scopes[1] != "dial" ||
+		flags[0].HostAllowsPlain || flags[0].AppAllowsPlain {
+		t.Errorf("link flags handler got %+v, want the vector hello's link once", flags)
+	}
+	if len(st.Link.Scopes) != 2 || st.Link.Scopes[1] != "dial" || st.Link.HostAllowsPlain || st.Link.AppAllowsPlain {
+		t.Errorf("link view = %+v", st.Link)
 	}
 }
 

@@ -671,7 +671,8 @@ func (p *Paired) Link(address, host, pairedBy string, at time.Time) store.Tailga
 }
 
 // postPairing POSTs a pairing body and returns a 200 answer's bytes, or an
-// *APIError (404 unwraps to ErrCodeClosed), ErrUnreachable or ErrTooLarge.
+// *APIError (404 unwraps to ErrCodeClosed, 413 to ErrRequestTooLarge, 400
+// field facts to ErrPairingFailed), ErrUnreachable or ErrTooLarge.
 func postPairing(ctx context.Context, hc *http.Client, url string, body []byte) ([]byte, error) {
 	if len(body) > maxBody {
 		return nil, errors.New("tailgate: request body too large")
@@ -695,8 +696,15 @@ func postPairing(ctx context.Context, hc *http.Client, url string, body []byte) 
 		return b, nil
 	}
 	apiErr := decodeAPIError(resp, b)
-	if resp.StatusCode == http.StatusNotFound {
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
 		apiErr.kind = ErrCodeClosed
+	case resp.StatusCode == http.StatusRequestEntityTooLarge:
+		apiErr.kind = ErrRequestTooLarge
+	case resp.StatusCode == http.StatusBadRequest && apiErr.Field == "facts":
+		// Tailgate can't use a value in facts_A: no try is spent but the
+		// session is dropped (apps.md §3.3). Message is its sentence.
+		apiErr.kind = ErrPairingFailed
 	}
 	return nil, apiErr
 }

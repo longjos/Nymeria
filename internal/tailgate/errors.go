@@ -45,6 +45,11 @@ var (
 	ErrThrottled = errors.New("tailgate: too many requests; waiting before trying again")
 	// ErrTooLarge: an answer exceeded the read limit.
 	ErrTooLarge = errors.New("tailgate: answer too large")
+	// ErrRequestTooLarge: Tailgate refused a request body over 16 KiB
+	// (413, unsigned when refused before the MAC check, apps.md §5.3 step
+	// 3). Nymeria never sends one; it is typed so it isn't mistaken for a
+	// bad answer MAC.
+	ErrRequestTooLarge = errors.New("tailgate: request too large")
 )
 
 // MaxUnsignedRetryAfter caps the wait an unsigned 429 can impose: it may

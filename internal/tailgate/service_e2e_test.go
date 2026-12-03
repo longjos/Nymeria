@@ -63,17 +63,14 @@ func stateIs(svc *tailgate.Service, want string) func() bool {
 func TestServiceEndToEnd(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{})
-	f.SetSnapshot(tailgate.Snapshot{
-		Event:  &tailgate.SnapEvent{ID: 3, Name: "Spring Ride 2026", Short: "SPRING RIDE", Active: true, Day: 1, Days: 2},
-		Phones: []tailgate.SnapPhone{{Number: "2101", Name: "Maria's desk", OperatorCallsign: "KD4VVC", Enabled: true}},
-	})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
 	svc, _, _ := linkedService(t, f, false, nil)
 	if !svc.Linked() {
 		t.Fatal("not linked")
 	}
 	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
 	s := svc.State()
-	if s.Event == nil || s.Event.Short != "SPRING RIDE" || len(s.Phones) != 1 || !s.Link.Encrypted || s.Epoch != 1 {
+	if s.Event == nil || s.Event.Short != "SPRING RIDE" || len(s.Phones) == 0 || s.Phones[0].Number != "2101" || !s.Link.Encrypted || s.Epoch != 1 {
 		t.Errorf("after hello: %+v", s)
 	}
 
@@ -115,6 +112,7 @@ func TestServiceEndToEnd(t *testing.T) {
 func TestServiceReconnectMidDialSaysLost(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
 	svc, _, _ := linkedService(t, f, false, nil)
 	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
 	resp, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "Maria"}},
@@ -300,15 +298,27 @@ func TestServiceStopIsPromptWithHungNode(t *testing.T) {
 func TestServiceDialErrors(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
 	svc, _, _ := linkedService(t, f, false, nil)
 	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
-	f.DialFunc(func(tailgate.DialRequest) (int, any) {
-		return 503, map[string]string{"error": "The phone system is offline: use the radio net."}
-	})
-	_, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "M"}}, tailgate.DialRef{UserID: "u1"})
-	var ae *tailgate.APIError
-	if !errors.As(err, &ae) || ae.Status != 503 {
-		t.Fatalf("err = %v", err)
+	// Each refusal keeps Tailgate's status, field and sentence for S9's copy.
+	cases := []struct {
+		status int
+		body   map[string]string
+	}{
+		{403, map[string]string{"error": "This app link can't place calls.", "field": "scopes"}},
+		{409, map[string]string{"error": "2101 is on a call.", "field": "from"}},
+		{422, map[string]string{"error": "2101 isn't registered: its phone is off or out of range.", "field": "from"}},
+		{500, map[string]string{"error": "Tailgate couldn't place the call."}},
+		{503, map[string]string{"error": "The phone system is offline: use the radio net."}},
+	}
+	for _, c := range cases {
+		f.DialFunc(func(tailgate.DialRequest) (int, any) { return c.status, c.body })
+		_, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "M"}}, tailgate.DialRef{UserID: "u1"})
+		var ae *tailgate.APIError
+		if !errors.As(err, &ae) || ae.Status != c.status || ae.Field != c.body["field"] || ae.Message != c.body["error"] || !ae.Signed {
+			t.Errorf("%d: err = %v (%+v)", c.status, err, ae)
+		}
 	}
 	// A failed dial is forgotten: a stray callfrom for it reaches nobody.
 	f.PushCallFrom(tailgate.CallFrom{Ref: f.Dials()[0].Ref, State: tailgate.CallRingingCaller})
@@ -325,12 +335,83 @@ func TestServiceDialErrors(t *testing.T) {
 	}
 }
 
+// TestServiceDialPhoneSystemDown: pbx_up false is Tailgate's up-front 503
+// (failed.error pbx_down is reserved and not sent, apps.md §8.2).
+func TestServiceDialPhoneSystemDown(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	s := tailgatetest.DialableSnapshot()
+	s.Node.PbxUp = false
+	f.SetSnapshot(s)
+	svc, _, _ := linkedService(t, f, false, nil)
+	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+	_, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "M"}}, tailgate.DialRef{UserID: "u1"})
+	var ae *tailgate.APIError
+	if !errors.As(err, &ae) || ae.Status != 503 || ae.Message != "The phone system is offline: use the radio net." {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.Dials()) != 0 {
+		t.Errorf("dialled with the phone system down: %+v", f.Dials())
+	}
+}
+
+// TestServiceDialRefusedRefMayRetry: a refused ref is not kept by Tailgate
+// (apps.md §8.1, bebb90f), so the same ref can be sent again, is dialled
+// for real, and its progress reaches the dialler.
+func TestServiceDialRefusedRefMayRetry(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
+	svc, _, _ := linkedService(t, f, false, nil)
+	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+	f.DialFunc(func(tailgate.DialRequest) (int, any) {
+		return 409, map[string]string{"error": "2101 is on a call.", "field": "from"}
+	})
+	req := tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "Maria"}, Ref: "n-retry1"}
+	meta := tailgate.DialRef{UserID: "u1", RoleNumber: "1012", RoleName: "SAG 2", From: "2101"}
+	if _, err := svc.Dial(context.Background(), req, meta); err == nil {
+		t.Fatal("want the busy refusal")
+	}
+	f.DialFunc(nil)
+	resp, err := svc.Dial(context.Background(), req, meta)
+	if err != nil || resp.Ref != "n-retry1" {
+		t.Fatalf("retry = %+v, %v", resp, err)
+	}
+	if n := len(f.Dials()); n != 2 {
+		t.Errorf("Tailgate dialled %d times, want 2 (the refused ref was not replayed)", n)
+	}
+	f.PushCallFrom(tailgate.CallFrom{Ref: "n-retry1", State: tailgate.CallRingingCaller})
+	if ev, msg := nextCallFrom(t, svc); ev.UserID != "u1" || msg.Ref != "n-retry1" {
+		t.Errorf("callfrom = %+v %+v", ev, msg)
+	}
+}
+
+// TestServiceUnknownFailedErrorIsInternal: an app treats a failed.error it
+// doesn't know as internal (apps.md §8.2).
+func TestServiceUnknownFailedErrorIsInternal(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
+	svc, _, _ := linkedService(t, f, false, nil)
+	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+	resp, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "M"}},
+		tailgate.DialRef{UserID: "u1", RoleName: "SAG 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.PushCallFrom(tailgate.CallFrom{Ref: resp.Ref, State: tailgate.CallFailed, Error: "weird"})
+	if _, msg := nextCallFrom(t, svc); msg.State != tailgate.CallFailed || msg.Error != tailgate.CallErrInternal {
+		t.Errorf("callfrom = %+v", msg)
+	}
+}
+
 // TestServiceDialDuringReconnectKeepsProgress: a dial placed while the
 // stream is down is reported on the next stream, so the fresh hello must
 // not call it lost, and its progress must reach the dialler.
 func TestServiceDialDuringReconnectKeepsProgress(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
 	closed := make(chan struct{}, 4)
 	svc, _, _ := linkedService(t, f, false, func(c *tailgate.ServiceConfig) {
 		c.Backoff = func(int) time.Duration {
@@ -367,6 +448,7 @@ func TestServiceDialDuringReconnectKeepsProgress(t *testing.T) {
 func TestServiceDialTimeoutKeepsRef(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
 	svc, _, _ := linkedService(t, f, false, func(c *tailgate.ServiceConfig) { c.HTTPTimeout = 200 * time.Millisecond })
 	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
 	f.DialFunc(func(tailgate.DialRequest) (int, any) {
@@ -381,6 +463,41 @@ func TestServiceDialTimeoutKeepsRef(t *testing.T) {
 	f.PushCallFrom(tailgate.CallFrom{Ref: f.Dials()[0].Ref, State: tailgate.CallRingingCaller})
 	ev, msg := nextCallFrom(t, svc)
 	if ev.UserID != "u1" || msg.State != tailgate.CallRingingCaller {
+		t.Errorf("callfrom = %+v %+v", ev, msg)
+	}
+}
+
+// TestServiceDialRetryRefusedKeepsFirstRef: after a timed-out dial the
+// caller retries the same ref; Tailgate answers 429 because the first
+// request is still being answered (apps.md §8.1). That refusal is about
+// the retry, not the first dial, which may still ring: its progress must
+// keep reaching the dialler.
+func TestServiceDialRetryRefusedKeepsFirstRef(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
+	svc, _, _ := linkedService(t, f, false, func(c *tailgate.ServiceConfig) { c.HTTPTimeout = 200 * time.Millisecond })
+	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+	release := make(chan struct{})
+	f.DialFunc(func(tailgate.DialRequest) (int, any) {
+		<-release // the first dial is still being answered
+		return 0, nil
+	})
+	req := tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "Maria"}, Ref: "n-retry1"}
+	meta := tailgate.DialRef{UserID: "u1", RoleNumber: "1012", RoleName: "SAG 2", From: "2101"}
+	if _, err := svc.Dial(context.Background(), req, meta); err == nil {
+		t.Fatal("dial answered in time; want a timeout")
+	}
+	_, err := svc.Dial(context.Background(), req, meta)
+	var ae *tailgate.APIError
+	if !errors.As(err, &ae) || ae.Status != 429 {
+		close(release)
+		t.Fatalf("retry = %v, want Tailgate's 429", err)
+	}
+	close(release)
+	waitFor(t, "first dial placed", func() bool { return len(f.Dials()) == 1 })
+	f.PushCallFrom(tailgate.CallFrom{Ref: "n-retry1", State: tailgate.CallRingingCaller})
+	if ev, msg := nextCallFrom(t, svc); ev.UserID != "u1" || msg.Ref != "n-retry1" || msg.State != tailgate.CallRingingCaller {
 		t.Errorf("callfrom = %+v %+v", ev, msg)
 	}
 }
