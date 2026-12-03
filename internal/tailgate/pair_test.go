@@ -318,6 +318,52 @@ func TestReadHelloRejects(t *testing.T) {
 	}
 }
 
+// facts_A must reach round 2 as the exact bytes committed in round 1, even
+// when the install name holds characters json.Marshal would HTML-escape.
+func TestConfirmBodyKeepsCommittedFacts(t *testing.T) {
+	v := loadPairVectors(t)
+	host := newHostSide(t, v)
+	for _, name := range []string{"K&R <North>", "a>b", "<&>"} {
+		t.Run(name, func(t *testing.T) {
+			pr := vectorPairer(t, v)
+			pr.Name = name
+			pd, err := pr.begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(pd.factsA, []byte(name)) {
+				t.Fatalf("factsA %s escaped the name", pd.factsA)
+			}
+			if err := pd.readHello(host.helloResp(t, pd.helloReq, v.Inputs.HostFacts, nil), v.Inputs.Code); err != nil {
+				t.Fatal(err)
+			}
+			body, err := pd.confirmBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(body, pd.factsA) {
+				t.Errorf("confirm body %s does not carry facts_A %s verbatim", body, pd.factsA)
+			}
+		})
+	}
+}
+
+// The plain-HTTP choice stored with the link is the one committed in
+// facts_A, even if the Pairer changes between the rounds.
+func TestPendingAllowPlainIsCommitted(t *testing.T) {
+	v := loadPairVectors(t)
+	pr := vectorPairer(t, v)
+	pr.AllowPlain = true
+	pd, err := pr.begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr.AllowPlain = false
+	if !pd.AppAllowsPlain() {
+		t.Error("AppAllowsPlain followed the Pairer instead of facts_A")
+	}
+}
+
 func TestReadConfirmRejects(t *testing.T) {
 	v := loadPairVectors(t)
 	host := newHostSide(t, v)

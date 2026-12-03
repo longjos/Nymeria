@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -42,6 +43,10 @@ func TestParseAddress(t *testing.T) {
 		{"-tg.local", "", 0, false},
 		{"user@tg-ride", "", 0, false},
 		{"tg-ride?x=1", "", 0, false},
+		{"HTTP://tg-ride:9000", "tg-ride", 9000, true},
+		// Unicode lowercasing grows these bytes; must not panic.
+		{"http://" + strings.Repeat("\u023a", 8), "", 0, false},
+		{strings.Repeat("\u023a", 8), "", 0, false},
 	}
 	for _, c := range cases {
 		host, port, err := ParseAddress(c.in)

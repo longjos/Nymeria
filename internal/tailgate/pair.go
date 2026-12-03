@@ -349,11 +349,12 @@ func (p *Pairer) begin() (*Pending, error) {
 		return nil, err
 	}
 	pd := &Pending{
-		pairer:  p,
-		ephPriv: priv,
-		ephA:    priv.PublicKey().Bytes(),
-		nA:      append([]byte{}, seed[32:]...),
-		factsA:  factsA,
+		pairer:     p,
+		ephPriv:    priv,
+		ephA:       priv.PublicKey().Bytes(),
+		nA:         append([]byte{}, seed[32:]...),
+		factsA:     factsA,
+		allowPlain: p.AllowPlain,
 	}
 	pd.helloReq, err = json.Marshal(struct {
 		V      int    `json:"v"`
@@ -397,24 +398,25 @@ type Pending struct {
 	Facts       HostFacts // facts_B from hello
 	CheckNumber string    // 6 digits; display with CheckDisplay
 
-	pairer   *Pairer
-	base     string
-	mu       sync.Mutex
-	spent    bool
-	ephPriv  *ecdh.PrivateKey
-	ephA, nA []byte
-	factsA   []byte
-	helloReq []byte
-	sid      string
-	ephB, nB []byte
-	factsB   []byte
-	code     []byte
-	k        []byte
-	ss       []byte
-	th       []byte
-	prk      []byte
-	linkKey  []byte
-	confirm  []byte // round 2 body, built once so a retry is byte-identical
+	pairer     *Pairer
+	allowPlain bool // facts_A.allow_plain as committed in round 1
+	base       string
+	mu         sync.Mutex
+	spent      bool
+	ephPriv    *ecdh.PrivateKey
+	ephA, nA   []byte
+	factsA     []byte
+	helloReq   []byte
+	sid        string
+	ephB, nB   []byte
+	factsB     []byte
+	code       []byte
+	k          []byte
+	ss         []byte
+	th         []byte
+	prk        []byte
+	linkKey    []byte
+	confirm    []byte // round 2 body, built once so a retry is byte-identical
 }
 
 // Fingerprint is Tailgate's node key fingerprint for the preview.
@@ -424,7 +426,7 @@ func (pd *Pending) Fingerprint() string { return Fingerprint(pd.Facts.PeerIDPub)
 func (pd *Pending) PinDisplay() string { return PinDisplay(pd.Facts.PinBytes) }
 
 // AppAllowsPlain is the plain-HTTP choice committed in round 1.
-func (pd *Pending) AppAllowsPlain() bool { return pd.pairer != nil && pd.pairer.AllowPlain }
+func (pd *Pending) AppAllowsPlain() bool { return pd.allowPlain }
 
 type helloResp struct {
 	V     int             `json:"v"`
@@ -493,6 +495,8 @@ func (pd *Pending) readHello(resp []byte, code string) error {
 		return pairFail("derive: %v", err)
 	}
 	pd.sid, pd.ephB, pd.nB, pd.factsB = r.SID, ephB, nB, append([]byte{}, r.Facts...)
+	// Only this copy can be wiped: the normalised code also lives in Go
+	// strings (Hello, readHello), which cannot be zeroed. It is single-use.
 	pd.code = []byte(code)
 	pd.k, pd.ss, pd.th, pd.prk, pd.linkKey = k, ss, th, prk, linkKey
 	pd.Facts, pd.CheckNumber = facts, check
@@ -507,7 +511,9 @@ func (pd *Pending) confirmBody() ([]byte, error) {
 	if pd.k == nil {
 		return nil, ErrPairingSpent
 	}
-	body, err := json.Marshal(struct {
+	// marshalNoEscape: facts_A must go out as the exact committed bytes,
+	// and json.Marshal would HTML-escape &, < and > inside the raw facts.
+	body, err := marshalNoEscape(struct {
 		V     int             `json:"v"`
 		SID   string          `json:"sid"`
 		Eph   string          `json:"eph"`

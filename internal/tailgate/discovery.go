@@ -19,6 +19,8 @@ const DefaultAPIPort = 8470
 // discoveryReadLimit caps the discovery answer.
 const discoveryReadLimit = 16 << 10
 
+const httpScheme = "http://"
+
 var reHostLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$`)
 
 // ParseAddress reads what an admin typed for Tailgate's address: host or
@@ -29,8 +31,10 @@ func ParseAddress(s string) (host string, port int, err error) {
 	bad := func() (string, int, error) {
 		return "", 0, fmt.Errorf("tailgate: %q isn't an address: use a host name or IP, optionally with :port", s)
 	}
-	if rest, ok := strings.CutPrefix(strings.ToLower(s), "http://"); ok {
-		s = strings.TrimSuffix(s[len(s)-len(rest):], "/")
+	// Compare the scheme in place: lowercasing the whole string can change
+	// its byte length (Unicode), so offsets into it can't index s.
+	if len(s) >= len(httpScheme) && strings.EqualFold(s[:len(httpScheme)], httpScheme) {
+		s = strings.TrimSuffix(s[len(httpScheme):], "/")
 	} else if strings.Contains(s, "://") {
 		return bad()
 	}
