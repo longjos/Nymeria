@@ -373,6 +373,13 @@ func (s *Server) routes() {
 			r.Put("/settings/what3words", s.handleUpdateWhat3Words)
 			r.Delete("/settings/what3words/key", s.handleDeleteWhat3WordsKey)
 			r.Put("/settings/wxalerts", s.handleUpdateWxAlerts)
+			// Tailgate app link (#123, #124)
+			r.Get("/settings/tailgate", s.handleGetTailgateSettings)
+			r.Delete("/settings/tailgate", s.handleTailgateUnlink)
+			r.Post("/settings/tailgate/preview", s.handleTailgatePreview)
+			r.Post("/settings/tailgate/preview/{id}/confirm", s.handleTailgateConfirm)
+			r.Post("/settings/tailgate/check", s.handleTailgateCheck)
+			r.Put("/settings/tailgate/transport", s.handleTailgateTransport)
 		})
 	})
 

@@ -161,11 +161,39 @@ func (m *Mirror) Stop(reason string) {
 	})
 }
 
-// SetRTT records the last measured round trip (Check now).
+// SetRTT records the last measured round trip (Check now) and tells
+// browsers.
 func (m *Mirror) SetRTT(ms int) {
+	m.sendMu.Lock()
+	defer m.sendMu.Unlock()
 	m.mu.Lock()
 	m.rttMs = ms
+	var evs []Event
+	if m.info.Linked {
+		evs = append(evs, m.linkEventLocked())
+	}
 	m.mu.Unlock()
+	m.send(evs)
+}
+
+// SetSnapLinkFlags applies flags Tailgate answered outside the stream
+// (POST /app/transport) to the link as last reported, so the view doesn't
+// show the old transport until the next link frame or hello.
+func (m *Mirror) SetSnapLinkFlags(scopes []string, hostAllowsPlain, appAllowsPlain bool) {
+	m.sendMu.Lock()
+	defer m.sendMu.Unlock()
+	m.mu.Lock()
+	var evs []Event
+	if l := m.snap.Link; l != nil {
+		c := *l
+		c.Scopes = append([]string{}, scopes...)
+		c.HostAllowsPlain, c.AppAllowsPlain = hostAllowsPlain, appAllowsPlain
+		c.Transport = transportFor(hostAllowsPlain, appAllowsPlain)
+		m.snap.Link = &c
+		evs = append(evs, m.linkEventLocked())
+	}
+	m.mu.Unlock()
+	m.send(evs)
 }
 
 func (m *Mirror) setState(f func(now time.Time)) {

@@ -75,15 +75,18 @@ type Service struct {
 	mirror *Mirror
 	events *emitter
 
-	mu      sync.Mutex
-	link    *store.TailgateLink
-	client  *Client
-	refs    map[string]DialRef
-	root    context.Context
-	cancel  context.CancelFunc
-	loop    *loopHandle
-	wg      sync.WaitGroup
-	started bool
+	mu     sync.Mutex
+	link   *store.TailgateLink
+	client *Client
+	refs   map[string]DialRef
+	// previews are looked-up pairings waiting for the admin (settings.go).
+	previews map[string]*preview
+	root     context.Context
+	cancel   context.CancelFunc
+	loop     *loopHandle
+	wg       sync.WaitGroup
+	started  bool
+	stopped  bool // Stop ran: no new previews or background work
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -106,7 +109,7 @@ func NewService(cfg ServiceConfig) *Service {
 	if cfg.RevokedRetry <= 0 {
 		cfg.RevokedRetry = 30 * time.Second
 	}
-	s := &Service{cfg: cfg, refs: map[string]DialRef{}, done: make(chan struct{})}
+	s := &Service{cfg: cfg, refs: map[string]DialRef{}, previews: map[string]*preview{}, done: make(chan struct{})}
 	s.events = newEmitter(eventBuffer, func() Event {
 		return Event{Type: EventSnapshot, Data: SnapshotMsg{State: s.mirror.State()}}
 	})
@@ -228,6 +231,11 @@ func (s *Service) Stop() {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.cancel = nil
+	s.stopped = true
+	for id, p := range s.previews { // pending pairings hold K and the code
+		p.pd.Wipe()
+		delete(s.previews, id)
+	}
 	s.mu.Unlock()
 	if cancel == nil {
 		return
@@ -476,6 +484,8 @@ func (s *Service) onClientFlags(scopes []string, hostAllowsPlain, appAllowsPlain
 	info := LinkInfoFromStore(s.link)
 	s.mu.Unlock()
 	s.mirror.SetLinkInfo(info)
+	// Tailgate's answer is its word on the flags until the next link frame.
+	s.mirror.SetSnapLinkFlags(scopes, hostAllowsPlain, appAllowsPlain)
 }
 
 // onLinkFlags persists scopes and plain switches when Tailgate reports a
@@ -523,6 +533,7 @@ func (s *Service) tick() {
 			delete(s.refs, ref)
 		}
 	}
+	s.purgePreviewsLocked(now)
 	s.mu.Unlock()
 }
 
