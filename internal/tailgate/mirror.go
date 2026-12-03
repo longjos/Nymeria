@@ -32,10 +32,12 @@ type Mirror struct {
 	snap       Snapshot // lists kept non-nil
 	receivedAt *time.Time
 	epoch      int
+	live       bool // a stream's hello arrived and that stream is still open
 	rttMs      int
 	notice     string
 	onCallFrom func(CallFrom)
 	onLink     func(SnapLink)
+	onHello    func(epoch int)
 }
 
 // NewMirror returns an unlinked, empty mirror. emit may be nil.
@@ -51,6 +53,7 @@ func NewMirror(clock Clock, emit func(Event)) *Mirror {
 
 func (m *Mirror) clearLocked() {
 	m.helloSeen = false
+	m.live = false
 	m.snap = Snapshot{Roles: []SnapRole{}, Presence: []SnapPresence{}, Calls: []SnapCall{}, Phones: []SnapPhone{}}
 	m.receivedAt = nil
 }
@@ -59,6 +62,14 @@ func (m *Mirror) clearLocked() {
 func (m *Mirror) SetCallFromHandler(f func(CallFrom)) {
 	m.mu.Lock()
 	m.onCallFrom = f
+	m.mu.Unlock()
+}
+
+// SetHelloHandler is told the new epoch after every hello (a fresh stream:
+// anything in flight on the old one is not replayed).
+func (m *Mirror) SetHelloHandler(f func(epoch int)) {
+	m.mu.Lock()
+	m.onHello = f
 	m.mu.Unlock()
 }
 
@@ -164,8 +175,13 @@ func (m *Mirror) Tick(now time.Time) {
 func (m *Mirror) StreamOpened(pingMs int) {}
 
 // StreamClosed is called when a stream ends. Liveness is judged by the
-// clock (Tick), not by the close, so a quick reconnect shows nothing.
-func (m *Mirror) StreamClosed(err error) {}
+// clock (Tick), not by the close, so a quick reconnect shows nothing; the
+// close only marks that the next hello starts a new epoch for dials.
+func (m *Mirror) StreamClosed(err error) {
+	m.mu.Lock()
+	m.live = false
+	m.mu.Unlock()
+}
 
 // ApplyFrame applies one verified frame. A malformed frame returns an error
 // (the stream can't be trusted: reconnect) and changes nothing. Frames
@@ -212,12 +228,22 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 		t := now
 		m.receivedAt = &t
 		m.epoch++
+		m.live = true
 		m.ls.OnHello(now, h.PingMs)
 		m.info.StopReason = ""
-		var after func()
+		var fns []func()
 		if m.snap.Link != nil && m.onLink != nil {
 			l, f := *m.snap.Link, m.onLink
-			after = func() { f(l) }
+			fns = append(fns, func() { f(l) })
+		}
+		if m.onHello != nil {
+			e, f := m.epoch, m.onHello
+			fns = append(fns, func() { f(e) })
+		}
+		after := func() {
+			for _, f := range fns {
+				f()
+			}
 		}
 		return []Event{{Type: EventSnapshot, Data: SnapshotMsg{State: m.stateLocked()}}}, after, nil
 	}
@@ -418,4 +444,22 @@ func (m *Mirror) stateLocked() StateView {
 	v.ReceivedAt = copyTime(m.receivedAt)
 	v.Epoch = m.epoch
 	return v.normalized()
+}
+
+// DialEpoch is the epoch whose stream will report a dial placed now: the
+// open stream's, or, while none is open (reconnecting), the next hello's.
+func (m *Mirror) DialEpoch() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.live {
+		return m.epoch
+	}
+	return m.epoch + 1
+}
+
+// Epoch counts hellos since the mirror was made (0 before the first).
+func (m *Mirror) Epoch() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.epoch
 }

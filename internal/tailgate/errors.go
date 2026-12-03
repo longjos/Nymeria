@@ -39,9 +39,17 @@ var (
 	ErrUnauthorized = errors.New("tailgate: request not accepted (401)")
 	// ErrEncryptedOnly: 426 when no move to TLS is possible.
 	ErrEncryptedOnly = errors.New("tailgate: this link is encrypted")
+	// ErrThrottled: a 429. Signed ones come from the link's rate limits;
+	// unsigned ones (bad-signature limit, apps.md §5.3 step 3) may be
+	// forged, so they only ever slow Nymeria down.
+	ErrThrottled = errors.New("tailgate: too many requests; waiting before trying again")
 	// ErrTooLarge: an answer exceeded the read limit.
 	ErrTooLarge = errors.New("tailgate: answer too large")
 )
+
+// MaxUnsignedRetryAfter caps the wait an unsigned 429 can impose: it may
+// be forged on a plain link, so it can delay Nymeria but not park it.
+const MaxUnsignedRetryAfter = 2 * time.Minute
 
 // APIError is a Tailgate error answer ({"error","field","todo"}). Message
 // is the sentence Tailgate wrote, safe to show verbatim. Unwrap yields a

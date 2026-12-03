@@ -2,7 +2,11 @@ package tailgate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"log"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,12 +27,25 @@ type ServiceConfig struct {
 	InstallName string // facts_A.name
 	Clock       Clock
 	HTTPTimeout time.Duration
-	// Source is the live stream. nil until the signed stream client is
-	// wired: a linked service then stays connecting → down.
+	// Source overrides the live stream (tests). nil: the signed stream
+	// client on the stored link.
 	Source Source
 	// TickInterval drives the link state machine (default 1 s).
 	TickInterval time.Duration
+	// Backoff is the wait before reconnect n (default Backoff: 1, 2, 5,
+	// 10 s).
+	Backoff func(n int) time.Duration
+	// RevokedRetry is the slow retry after an unsigned 410 (default 30 s).
+	RevokedRetry time.Duration
+	// StreamIdle overrides StreamIdleTimeout (tests).
+	StreamIdle func(pingMs int) time.Duration
 }
+
+// ErrNotLinked: there is no stored link to use.
+var ErrNotLinked = errors.New("tailgate: not linked")
+
+// StopCertChanged is the stop reason for a TLS pin mismatch.
+const StopCertChanged = "cert_changed"
 
 // DialRef is what Nymeria remembers about a call it asked Tailgate to
 // place, to route callfrom progress to the user who dialled.
@@ -40,10 +57,18 @@ type DialRef struct {
 	RoleName      string
 	From          string
 	at            time.Time
+	epoch         int // mirror epoch (stream) that reports the dial
 }
 
-// Service owns the Tailgate link lifecycle: the stored link, the stream
-// goroutine, the mirror and the events channel.
+type loopHandle struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// Service owns the Tailgate link lifecycle: the stored link, the signed
+// client, the stream goroutine, the mirror and the events channel. All
+// network work runs in its own goroutines with timeouts; nothing here
+// blocks APRS processing.
 type Service struct {
 	cfg    ServiceConfig
 	mirror *Mirror
@@ -51,8 +76,11 @@ type Service struct {
 
 	mu      sync.Mutex
 	link    *store.TailgateLink
+	client  *Client
 	refs    map[string]DialRef
+	root    context.Context
 	cancel  context.CancelFunc
+	loop    *loopHandle
 	wg      sync.WaitGroup
 	started bool
 
@@ -71,6 +99,12 @@ func NewService(cfg ServiceConfig) *Service {
 	if cfg.TickInterval <= 0 {
 		cfg.TickInterval = time.Second
 	}
+	if cfg.Backoff == nil {
+		cfg.Backoff = Backoff
+	}
+	if cfg.RevokedRetry <= 0 {
+		cfg.RevokedRetry = 30 * time.Second
+	}
 	s := &Service{cfg: cfg, refs: map[string]DialRef{}, done: make(chan struct{})}
 	s.events = newEmitter(eventBuffer, func() Event {
 		return Event{Type: EventSnapshot, Data: SnapshotMsg{State: s.mirror.State()}}
@@ -78,6 +112,7 @@ func NewService(cfg ServiceConfig) *Service {
 	s.mirror = NewMirror(cfg.Clock, s.events.send)
 	s.mirror.SetCallFromHandler(s.onCallFrom)
 	s.mirror.SetLinkFlagsHandler(s.onLinkFlags)
+	s.mirror.SetHelloHandler(s.onHello)
 	return s
 }
 
@@ -90,26 +125,99 @@ func (s *Service) Start(ctx context.Context) error {
 		return nil
 	}
 	s.started = true
-	ctx, cancel := context.WithCancel(ctx)
-	s.cancel = cancel
+	s.root, s.cancel = context.WithCancel(ctx)
+	root := s.root
 	s.mu.Unlock()
 
+	s.wg.Add(1)
+	go s.tickLoop(root)
+	return s.Reload()
+}
+
+// Reload re-reads the stored link and restarts the client and stream (after
+// pairing, re-pairing, or clearing a stop reason for "Check now").
+func (s *Service) Reload() error {
+	s.stopLoop()
 	l, err := s.cfg.Store.LoadTailgateLink()
 	if err != nil {
 		log.Printf("tailgate: load link: %v", err)
 	}
-	s.mu.Lock()
-	s.link = l
-	s.mu.Unlock()
 	s.mirror.SetLinkInfo(LinkInfoFromStore(l))
-
-	s.wg.Add(1)
-	go s.tickLoop(ctx)
-	if l != nil && l.StopReason == "" && s.cfg.Source != nil {
-		s.wg.Add(1)
-		go s.streamLoop(ctx, s.cfg.Source)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.link, s.client = l, nil
+	if l == nil || s.root == nil || s.root.Err() != nil {
+		return err
 	}
-	return nil
+	c, cerr := s.newClient(l)
+	if cerr != nil {
+		log.Printf("tailgate: client: %v", cerr)
+		return cerr
+	}
+	s.client = c
+	if l.StopReason == "" {
+		s.startLoopLocked(c)
+	}
+	return err
+}
+
+func (s *Service) newClient(l *store.TailgateLink) (*Client, error) {
+	id, err := LoadOrCreateIdentity(s.cfg.Store)
+	if err != nil {
+		return nil, err
+	}
+	c := NewClient(l, id, s.cfg.Store, NewHTTPClient(l.TLSPin, s.cfg.HTTPTimeout))
+	c.Timeout = s.cfg.HTTPTimeout
+	c.OnFlags(s.onClientFlags)
+	return c, nil
+}
+
+func (s *Service) startLoopLocked(c *Client) {
+	src := s.cfg.Source
+	if src == nil {
+		src = &StreamSource{Client: c, Idle: s.cfg.StreamIdle}
+	}
+	if s.loop != nil {
+		s.loop.cancel() // a racing Reload: never two streams
+	}
+	lctx, lcancel := context.WithCancel(s.root)
+	h := &loopHandle{cancel: lcancel, done: make(chan struct{})}
+	s.loop = h
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer close(h.done)
+		s.streamLoop(lctx, src)
+	}()
+}
+
+// stopLoop cancels the stream loop and waits for it (bounded). Never call
+// it from the loop goroutine.
+func (s *Service) stopLoop() {
+	s.mu.Lock()
+	h := s.loop
+	s.loop = nil
+	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	h.cancel()
+	select {
+	case <-h.done:
+	case <-time.After(2 * time.Second):
+		log.Printf("tailgate: stream loop did not stop in time")
+	}
+}
+
+// cancelLoop cancels the stream loop without waiting.
+func (s *Service) cancelLoop() {
+	s.mu.Lock()
+	h := s.loop
+	s.loop = nil
+	s.mu.Unlock()
+	if h != nil {
+		h.cancel()
+	}
 }
 
 // Stop cancels the goroutines and waits for them (bounded), then closes
@@ -151,12 +259,154 @@ func (s *Service) Linked() bool {
 }
 
 // TrackDial remembers a dial ref so its callfrom progress reaches the user
-// who placed the call.
+// who placed the call. A dial placed while the stream is reconnecting
+// belongs to the next stream, so that stream's hello doesn't lose it.
 func (s *Service) TrackDial(ref string, d DialRef) {
+	epoch := s.mirror.DialEpoch()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d.at = s.cfg.Clock()
+	d.epoch = epoch
 	s.refs[ref] = d
+}
+
+func (s *Service) forgetDial(ref string) {
+	s.mu.Lock()
+	delete(s.refs, ref)
+	s.mu.Unlock()
+}
+
+// NewDialRef is a fresh dial ref ("n-" + 12 hex), unique per link for far
+// longer than Tailgate's 2-minute window.
+func NewDialRef() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "n-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return "n-" + hex.EncodeToString(b[:])
+}
+
+// Dial asks Tailgate to ring req.From, then the role req.To. meta says who
+// asked; callfrom progress for the ref goes to meta.UserID only. An empty
+// req.Ref gets a fresh one. The call is not placed when Tailgate answers
+// an error; *APIError carries Tailgate's sentence. Any other failure
+// (timeout, unreachable, unverifiable answer) leaves the outcome unknown,
+// so the ref is kept (until dialRefTTL) for progress that may still come;
+// retrying with the same ref is safe (apps.md §8).
+func (s *Service) Dial(ctx context.Context, req DialRequest, meta DialRef) (*DialResponse, error) {
+	s.mu.Lock()
+	c := s.client
+	s.mu.Unlock()
+	if c == nil {
+		return nil, ErrNotLinked
+	}
+	if req.Ref == "" {
+		req.Ref = NewDialRef()
+	}
+	s.TrackDial(req.Ref, meta) // before sending: progress may beat the answer
+	resp, err := c.Dial(ctx, req)
+	if err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) {
+			s.forgetDial(req.Ref) // an error answer: nothing was dialled
+		}
+		s.noteClientErr(err)
+		return nil, err
+	}
+	return resp, nil
+}
+
+// Unlink tells Tailgate (best effort, bounded by HTTPTimeout) and then
+// deletes Nymeria's side whatever the answer. remote is Tailgate's error,
+// if any; err is a local failure. The app identity, net links,
+// associations and my-phone rows are kept.
+func (s *Service) Unlink(ctx context.Context, reason string) (remote, err error) {
+	s.mu.Lock()
+	c, linked := s.client, s.link != nil
+	s.mu.Unlock()
+	if !linked {
+		return nil, ErrNotLinked
+	}
+	s.stopLoop()
+	if c != nil {
+		rctx, cancel := context.WithTimeout(ctx, s.cfg.HTTPTimeout)
+		remote = c.Unlink(rctx, reason)
+		cancel()
+	} else {
+		remote = ErrNotLinked
+	}
+	err = s.cfg.Store.DeleteTailgateLink()
+	s.mu.Lock()
+	s.link, s.client = nil, nil
+	s.refs = map[string]DialRef{}
+	s.mu.Unlock()
+	s.mirror.SetLinkInfo(LinkInfo{})
+	return remote, err
+}
+
+// SetTransport is Nymeria's plain-HTTP switch (apps.md §9.2). The flags
+// Tailgate answers are stored; if the transport changed Tailgate closes
+// the stream and the loop reconnects on the new base URL.
+func (s *Service) SetTransport(ctx context.Context, allowPlain bool) (*TransportResponse, error) {
+	s.mu.Lock()
+	c := s.client
+	s.mu.Unlock()
+	if c == nil {
+		return nil, ErrNotLinked
+	}
+	resp, err := c.SetTransport(ctx, allowPlain)
+	if err != nil {
+		s.noteClientErr(err)
+		return nil, err
+	}
+	return resp, nil
+}
+
+// noteClientErr applies what a request learned about the link: an
+// unsigned 410 is a warning; a pin mismatch stops the link.
+func (s *Service) noteClientErr(err error) {
+	switch {
+	case errors.Is(err, ErrPinMismatch):
+		s.stopForPin()
+		s.cancelLoop()
+	case errors.Is(err, ErrUnlinked):
+		s.mirror.Revoke()
+	}
+}
+
+// stopForPin records that Tailgate's certificate changed: the link stops
+// (persisted, so no retry across restarts) and never falls back to plain.
+func (s *Service) stopForPin() {
+	s.mirror.Stop(StopCertChanged)
+	if err := s.cfg.Store.SetTailgateLinkStopReason(StopCertChanged); err != nil {
+		log.Printf("tailgate: save stop reason: %v", err)
+	}
+	s.mu.Lock()
+	if s.link != nil {
+		s.link.StopReason = StopCertChanged
+	}
+	s.mu.Unlock()
+}
+
+// onHello: a fresh stream. Progress for dials placed on an earlier stream
+// is not replayed (apps.md §8.2), so their dialler is told the call was
+// lost track of. The first hello since start loses nothing.
+func (s *Service) onHello(epoch int) {
+	var lost []CallFromMsg
+	var users []string
+	s.mu.Lock()
+	for ref, d := range s.refs {
+		if d.epoch >= 1 && d.epoch < epoch {
+			lost = append(lost, CallFromMsg{Ref: ref, State: CallLost, NetID: d.NetID, AssociationID: d.AssociationID,
+				RoleNumber: d.RoleNumber, RoleName: d.RoleName, From: d.From})
+			users = append(users, d.UserID)
+			delete(s.refs, ref)
+		}
+	}
+	s.mu.Unlock()
+	for i, m := range lost {
+		s.events.send(Event{Type: EventCallFrom, UserID: users[i], Data: m})
+	}
 }
 
 func (s *Service) onCallFrom(c CallFrom) {
@@ -180,6 +430,21 @@ func (s *Service) onCallFrom(c CallFrom) {
 	}})
 }
 
+// onClientFlags: the client changed the transport flags (426 or
+// SetTransport) and stored them; keep the link row and the view in step.
+func (s *Service) onClientFlags(scopes []string, hostAllowsPlain, appAllowsPlain bool) {
+	s.mu.Lock()
+	if s.link == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.link.Scopes = append([]string{}, scopes...)
+	s.link.HostAllowsPlain, s.link.AppAllowsPlain = hostAllowsPlain, appAllowsPlain
+	info := LinkInfoFromStore(s.link)
+	s.mu.Unlock()
+	s.mirror.SetLinkInfo(info)
+}
+
 // onLinkFlags persists scopes and plain switches when Tailgate reports a
 // change.
 func (s *Service) onLinkFlags(l SnapLink) {
@@ -190,7 +455,11 @@ func (s *Service) onLinkFlags(l SnapLink) {
 		cur.Scopes = append([]string{}, l.Scopes...)
 		cur.HostAllowsPlain, cur.AppAllowsPlain = l.HostAllowsPlain, l.AppAllowsPlain
 	}
+	c := s.client
 	s.mu.Unlock()
+	if c != nil && cur != nil {
+		c.SetFlags(l.Scopes, l.HostAllowsPlain, l.AppAllowsPlain)
+	}
 	if cur == nil || same {
 		return
 	}
@@ -239,9 +508,11 @@ func (s *Service) tickLoop(ctx context.Context) {
 }
 
 // streamLoop runs the source until ctx ends, reconnecting with backoff.
+// A pin mismatch stops the link (no retries); an unsigned 410 marks it
+// revoked and retries slowly; a 429 waits at least Retry-After.
 func (s *Service) streamLoop(ctx context.Context, src Source) {
-	defer s.wg.Done()
-	for attempt := 0; ; attempt++ {
+	attempt := 0
+	for {
 		started := time.Now()
 		err := src.Run(ctx, s.mirror)
 		if ctx.Err() != nil {
@@ -250,13 +521,30 @@ func (s *Service) streamLoop(ctx context.Context, src Source) {
 		if time.Since(started) > 30*time.Second {
 			attempt = 0 // it ran for a while: start the backoff over
 		}
-		if err != nil {
+		wait := s.cfg.Backoff(attempt)
+		attempt++
+		switch {
+		case errors.Is(err, ErrPinMismatch):
+			log.Printf("tailgate: Tailgate's certificate changed; link stopped")
+			s.stopForPin()
+			return
+		case errors.Is(err, ErrUnlinked):
+			s.mirror.Revoke()
+			wait = s.cfg.RevokedRetry
+		}
+		var ae *APIError
+		if errors.As(err, &ae) && ae.RetryAfter > wait {
+			wait = ae.RetryAfter
+		}
+		if err != nil && !errors.Is(err, ErrUnlinked) {
 			log.Printf("tailgate: stream ended: %v", err)
 		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
-		case <-time.After(Backoff(attempt)):
+		case <-t.C:
 		}
 	}
 }

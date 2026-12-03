@@ -15,6 +15,8 @@ import (
 
 	"github.com/narvel/nymeria/internal/config"
 	"github.com/narvel/nymeria/internal/store"
+	"github.com/narvel/nymeria/internal/tailgate"
+	"github.com/narvel/nymeria/internal/tailgate/tailgatetest"
 )
 
 // loginToken logs a fresh named user in through the real HTTP path (no PIN
@@ -354,6 +356,67 @@ func TestNewBootsWithNoTailgateLink(t *testing.T) {
 	}
 	if st.Link.Linked || st.Link.State != "unlinked" || st.Roles == nil {
 		t.Errorf("state = %s", rr.Body)
+	}
+}
+
+// TestNewStreamsAStoredTailgateLink: with a link in the database the app
+// starts the signed stream on boot, the mirror follows Tailgate, and
+// shutdown stops it.
+func TestNewStreamsAStoredTailgateLink(t *testing.T) {
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgate.Snapshot{Roles: []tailgate.SnapRole{{ID: 12, Number: "1012", Name: "SAG 2", Kind: "sag"}}})
+	cfg := testConfig(t)
+	db := store.NewSQLiteStore(cfg.Store.Path)
+	if err := db.Init(); err != nil {
+		t.Fatal(err)
+	}
+	id, err := tailgate.LoadOrCreateIdentity(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Pair(t, db, id, false)
+	db.Close()
+
+	a, err := New(Options{Config: cfg, ConfigPath: filepath.Join(t.TempDir(), "nymeria.yaml"), Version: "test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tok := loginToken(t, a.Handler(), "Maria")
+	state := func() (string, int) {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/api/tailgate/state", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		a.Handler().ServeHTTP(rr, req)
+		var st struct {
+			Link struct {
+				State string `json:"state"`
+			} `json:"link"`
+			Roles []any `json:"roles"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &st)
+		return st.Link.State, len(st.Roles)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s, n := state()
+		if s == "ok" && n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("link state %q with %d roles, want ok with 1", s, n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	streams := f.Streams()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := a.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if f.Streams() != streams {
+		t.Error("stream reconnected after shutdown")
 	}
 }
 
