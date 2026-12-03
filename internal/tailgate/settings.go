@@ -126,6 +126,13 @@ func pairingError(err error, addr string) *SettingsError {
 		return settingsErr(http.StatusBadGateway, "unreachable", "Can't reach "+addr+".", "address", err)
 	case errors.Is(err, ErrOldTailgate):
 		return settingsErr(http.StatusUnprocessableEntity, "old_tailgate", copyOldTailgate, "address", err)
+	case isAPI && ae.Status >= http.StatusInternalServerError:
+		// Tailgate failed, it didn't refuse: the look-up is still good
+		// (retryableConfirm keeps it), so the admin presses Pair again.
+		if ae.Message == "" {
+			return settingsErr(http.StatusBadGateway, "tailgate_error", "Tailgate had a problem. Try again.", "", err)
+		}
+		return settingsErr(http.StatusBadGateway, "tailgate_error", "Tailgate had a problem: "+strings.TrimRight(ae.Message, ". ")+". Try again.", "", err)
 	case isAPI:
 		return settingsErr(http.StatusBadGateway, "pairing_failed", "Tailgate refused the pairing: "+ae.Message, "", err)
 	}

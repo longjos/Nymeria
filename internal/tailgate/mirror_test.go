@@ -458,3 +458,34 @@ func TestMirrorSetLinkInfoSameLink(t *testing.T) {
 		})
 	}
 }
+
+// A round trip belongs to the link it was measured on: a new peer, an
+// unlink or a restart must not show an old one as current.
+func TestMirrorRTTClearedWithLink(t *testing.T) {
+	other := linkedInfo()
+	other.Fingerprint = "FFFF-0000"
+	cases := []struct {
+		name   string
+		change func(m *Mirror)
+		want   int
+	}{
+		{"same link keeps it", func(m *Mirror) { info := linkedInfo(); info.Name = "renamed"; m.SetLinkInfo(info) }, 14},
+		{"reset clears it", func(m *Mirror) { m.Reset() }, 0},
+		{"unlink clears it", func(m *Mirror) { m.SetLinkInfo(LinkInfo{}) }, 0},
+		{"new peer clears it", func(m *Mirror) { m.SetLinkInfo(LinkInfo{}); m.SetLinkInfo(other) }, 0},
+		{"changed peer clears it", func(m *Mirror) { m.SetLinkInfo(other) }, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _ := newTestMirror(t)
+			m.SetRTT(14)
+			if got := m.State().Link.RttMs; got != 14 {
+				t.Fatalf("rtt before = %d", got)
+			}
+			tc.change(m)
+			if got := m.State().Link.RttMs; got != tc.want {
+				t.Errorf("rtt after = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

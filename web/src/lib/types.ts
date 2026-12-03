@@ -2121,3 +2121,54 @@ export interface TailgateAssociationsMsg {
 	netId: string;
 	associations: TailgateAssociation[];
 }
+
+// Admin Tailgate settings (GET /api/settings/tailgate and friends; #123–#125).
+// No key material is ever part of these.
+export interface TailgatePeer {
+	name: string;
+	prefix: string;
+	version: string;
+	fingerprint: string; // Tailgate's node key, XXXX-XXXX
+	certPin: string; // TLS certificate pin, XXXX-XXXX
+}
+
+/** Look up's answer: pairing round 1, kept for confirming until expiresAt. */
+export interface TailgatePreview {
+	previewId: string;
+	expiresAt: string;
+	checkNumber: string; // "849 423"
+	peer: TailgatePeer;
+	scopes: string[];
+	transport: { encrypted: boolean; peerAllowsPlain: boolean; usePlain: boolean };
+	keyChanged?: { was: string; message: string };
+	replaces?: string; // name of a different Tailgate whose link pairing replaces
+}
+
+export interface TailgateSettingsTransport {
+	encrypted: boolean;
+	certPin: string;
+	usePlain: boolean; // Nymeria's switch
+	peerAllowsPlain: boolean; // Tailgate's switch
+	notice: string;
+}
+
+export interface TailgateSettingsView {
+	linked: boolean;
+	name: string;
+	address: string;
+	baseUrl: string;
+	fingerprint: string;
+	scopes: string[];
+	checkNumber: string;
+	pairedAt: string | null;
+	pairedBy: string;
+	transport: TailgateSettingsTransport;
+	link: TailgateLinkView;
+	event: TailgateEvent | null;
+	warning: string; // revoked / certificate-changed copy
+}
+
+export interface TailgateUnlinkResult extends TailgateSettingsView {
+	ok: boolean;
+	tailgateTold: boolean;
+}

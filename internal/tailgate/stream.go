@@ -42,6 +42,9 @@ func StreamIdleTimeout(pingMs int) time.Duration {
 	return 3 * time.Duration(pingMs) * time.Millisecond
 }
 
+// rttSink is a FrameSink that also keeps the link's round trip (Mirror).
+type rttSink interface{ SetRTT(ms int) }
+
 // StreamSource is the signed SSE client; it implements Source. Each Run is
 // one connection with a new signed request.
 type StreamSource struct {
@@ -63,14 +66,17 @@ func (s *StreamSource) Run(ctx context.Context, sink FrameSink) (err error) {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ping := StreamPing(s.Client.Plain())
+	start := time.Now()
 	conn, err := s.Client.OpenStream(sctx, ping)
 	if err == nil && StreamPing(conn.Plain) != ping {
 		// A 426 moved the link to TLS while opening: reopen with the
 		// TLS ping rather than keep the plain one until the next drop.
 		conn.Body.Close()
 		ping = StreamPing(conn.Plain)
+		start = time.Now()
 		conn, err = s.Client.OpenStream(sctx, ping)
 	}
+	rtt := int((time.Since(start) + time.Millisecond - 1) / time.Millisecond)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -79,6 +85,11 @@ func (s *StreamSource) Run(ctx context.Context, sink FrameSink) (err error) {
 	}
 	defer conn.Body.Close()
 	sink.StreamOpened(ping * 1000)
+	if r, ok := sink.(rttSink); ok {
+		// The signed open is a round trip: the linked view shows it
+		// without waiting for "Check now".
+		r.SetRTT(max(rtt, 1))
+	}
 	defer func() { sink.StreamClosed(err) }()
 
 	var idleFired atomic.Bool

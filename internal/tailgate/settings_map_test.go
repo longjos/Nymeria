@@ -50,6 +50,10 @@ func TestPairingErrorCopy(t *testing.T) {
 			http.StatusBadGateway, "too_large", "Tailgate refused the request as too large.", ""},
 		{"answer failed a check", fmt.Errorf("%w: hello signature does not verify", ErrPairingFailed),
 			http.StatusBadGateway, "pairing_failed", "Tailgate's answer didn't check out, so nothing was stored. Look it up again.", ""},
+		{"tailgate failed (5xx): look-up kept, try again", &APIError{Status: 500, Message: "boom"},
+			http.StatusBadGateway, "tailgate_error", "Tailgate had a problem: boom. Try again.", ""},
+		{"tailgate failed (5xx), no message", &APIError{Status: 503},
+			http.StatusBadGateway, "tailgate_error", "Tailgate had a problem. Try again.", ""},
 		{"other tailgate error", &APIError{Status: 400, Message: "not a pairing request"},
 			http.StatusBadGateway, "pairing_failed", "Tailgate refused the pairing: not a pairing request", ""},
 	}

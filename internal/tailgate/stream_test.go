@@ -301,3 +301,35 @@ func loadVectorStream(t *testing.T) vectorStream {
 	out.sse = sse.Bytes()
 	return out
 }
+
+// rttSink also takes the round trip measured while opening the stream.
+type rttSink struct {
+	recSink
+	rtt []int
+}
+
+func (s *rttSink) SetRTT(ms int) {
+	s.mu.Lock()
+	s.rtt = append(s.rtt, ms)
+	s.mu.Unlock()
+}
+
+// Opening the stream is a signed round trip: a sink that keeps the RTT
+// gets it, so the linked view shows one without "Check now".
+func TestStreamOpenReportsRTT(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	c, _, _ := pairedClient(t, f, false)
+	sink := &rttSink{}
+	cancel, done := runStream(&tailgate.StreamSource{Client: c}, sink)
+	defer cancel()
+	waitFor(t, "hello", func() bool { return sink.has(tailgate.TopicHello) })
+	sink.mu.Lock()
+	got := append([]int{}, sink.rtt...)
+	sink.mu.Unlock()
+	if len(got) != 1 || got[0] < 1 {
+		t.Errorf("rtt reported = %v, want one value >= 1", got)
+	}
+	cancel()
+	waitErr(t, done)
+}

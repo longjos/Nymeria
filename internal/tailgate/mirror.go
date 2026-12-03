@@ -56,6 +56,7 @@ func (m *Mirror) clearLocked() {
 	m.live = false
 	m.snap = Snapshot{Roles: []SnapRole{}, Presence: []SnapPresence{}, Calls: []SnapCall{}, Phones: []SnapPhone{}}
 	m.receivedAt = nil
+	m.rttMs = 0 // a round trip belongs to the link it was measured on
 }
 
 // SetCallFromHandler routes callfrom frames (they are never broadcast).
@@ -161,8 +162,8 @@ func (m *Mirror) Stop(reason string) {
 	})
 }
 
-// SetRTT records the last measured round trip (Check now) and tells
-// browsers.
+// SetRTT records the last measured round trip (opening the stream, or
+// Check now) and tells browsers. It is cleared with the mirror.
 func (m *Mirror) SetRTT(ms int) {
 	m.sendMu.Lock()
 	defer m.sendMu.Unlock()

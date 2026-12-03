@@ -29,6 +29,7 @@
 	import GpsFollowControl from '#lib/components/GpsFollowControl.svelte';
 	import GpsStatusPill from '#lib/components/GpsStatusPill.svelte';
 	import WxLinkPill from '#lib/components/WxLinkPill.svelte';
+	import TailgateLinkPill from '#lib/components/tailgate/TailgateLinkPill.svelte';
 	import WxInterruptBanner from '#lib/components/WxInterruptBanner.svelte';
 	import RideInterruptBanner from '#lib/components/RideInterruptBanner.svelte';
 	import RideStrip from '#lib/components/RideStrip.svelte';
@@ -1123,6 +1124,7 @@
 		<div class="map-hud-status">
 			<GpsStatusPill />
 			<WxLinkPill />
+			<TailgateLinkPill />
 		</div>
 
 		<!-- Along-course distance readout -->

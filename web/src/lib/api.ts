@@ -20,7 +20,7 @@ import type {
 	OnSceneInput, DepartInput, ReleaseInput,
 	HandoffItem, ShiftHandoff, ShiftBriefing, CloseoutStatus, Accounting,
 	StationClosure, CourseConfig, ShutoffPoint, RiderException, SweepReport, StationView, SweepPosition,
-	TailgateState
+	TailgateState, TailgateSettingsView, TailgatePreview, TailgateUnlinkResult, TailgateLinkView
 } from './types';
 
 const BASE = '/api';
@@ -343,6 +343,15 @@ export const api = {
 
 	// Tailgate app link: the server's mirror of the paired Tailgate (Observer+)
 	tailgateState: () => get<TailgateState>('/tailgate/state'),
+	// Admin: pairing and the link (#123–#125). Errors carry {error, code, field?}.
+	tailgateSettings: () => get<TailgateSettingsView>('/settings/tailgate'),
+	tailgatePreview: (address: string, code: string, usePlain: boolean) =>
+		post<TailgatePreview>('/settings/tailgate/preview', { address, code, usePlain }),
+	tailgateConfirm: (previewId: string) =>
+		post<TailgateSettingsView>(`/settings/tailgate/preview/${encodeURIComponent(previewId)}/confirm`, {}),
+	tailgateUnlink: () => del<TailgateUnlinkResult>('/settings/tailgate'),
+	tailgateCheck: () => post<{ link: TailgateLinkView }>('/settings/tailgate/check', {}),
+	tailgateTransport: (usePlain: boolean) => put<TailgateSettingsView>('/settings/tailgate/transport', { usePlain }),
 	wxAlert: (id: string) => get<{ alert: WxAlert; history: WxAlert[] }>(`/wx/alerts/${encodeURIComponent(id)}`),
 	ackWxAlert: (id: string) => post<void>(`/wx/alerts/${encodeURIComponent(id)}/ack`, {}),
 	ackWxAlertForNet: (id: string) => post<WxAlert>(`/wx/alerts/${encodeURIComponent(id)}/ack-net`, {}),
