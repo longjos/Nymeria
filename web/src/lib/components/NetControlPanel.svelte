@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api, ApiError } from '#lib/api.js';
 	import { timeAgo } from '#lib/utils.js';
-	import { openICS309, openSettings, missionDraftBackup, netControlRequestedTab, courseRequestedTab } from '#lib/stores/ui.js';
+	import { openICS309, openSettings, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
 	import { get } from 'svelte/store';
 	import { canAdmin } from '#lib/stores/session.js';
 	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion } from '#lib/types.js';
@@ -53,6 +53,9 @@
 	import RideConfigSheet from './RideConfigSheet.svelte';
 	import { netProfiles, loadNetProfiles } from '#lib/stores/netProfile.js';
 	import { closeStationChecked, plannedShutoffCount, stationsAwaitingSweep } from '#lib/stores/course.js';
+	import TailgateNetBanner from './tailgate/TailgateNetBanner.svelte';
+	import TailgateEventChip from './tailgate/TailgateEventChip.svelte';
+	import { loadNetTailgate, tailgateLink } from '#lib/stores/tailgate.js';
 
 	let {
 		onFlyTo,
@@ -1128,6 +1131,18 @@
 			}
 		};
 	}
+
+	// Tailgate event link for the active net (#127): on net change, on every
+	// WebSocket reconnect (the hub has no on-connect push) and when a
+	// Tailgate link appears or goes away.
+	let tgNetId = $derived($activeNet?.id ?? '');
+	let tgAppLinked = $derived($tailgateLink.linked);
+	$effect(() => {
+		if (tgNetId && $connectionState === 'connected') {
+			void tgAppLinked;
+			void loadNetTailgate(tgNetId);
+		}
+	});
 
 	/**
 	 * The WAI-ARIA menu keyboard contract for a `.pop-menu`, which declares
@@ -2512,7 +2527,7 @@
 	{:else}
 		<!-- Active net header. The net's lifecycle belongs to the status chip, not to
 		     the action row: ending a net is not a sibling of logging a note. -->
-		<div class="panel-header" bind:this={headerEl} tabindex="-1">
+		<div class="panel-header" data-net-header bind:this={headerEl} tabindex="-1">
 			<div class="header-info">
 				<div class="header-title-row">
 					<span class="title">{$activeNet.name}</span>
@@ -2550,6 +2565,7 @@
 							<span class="wx-header-ttl">{countdown(wxWarn.endsAt, $wxClock).text}</span>
 						</button>
 					{/if}
+					<TailgateEventChip netId={$activeNet.id} />
 				</div>
 				{#if $activeNet.frequency}
 					<span class="frequency">{$activeNet.frequency}</span>
@@ -2776,6 +2792,9 @@
 				{/if}
 			</div>
 		{/if}
+
+		<!-- Tailgate event link: above the tabs, so above the roster (#127). -->
+		<TailgateNetBanner netId={$activeNet.id} />
 
 		<!-- Tabs -->
 		<div class="tabs" role="tablist" aria-label="Net control sections">
@@ -4058,13 +4077,18 @@
 		min-width: 0;
 	}
 
+	/* Wraps: chips that don't fit beside the net name move to the next line
+	   instead of squeezing the name (the most important thing here). */
 	.header-title-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: var(--space-sm);
+		gap: var(--space-xs) var(--space-sm);
 	}
 
 	.title {
+		flex: 0 0 auto;
+		max-width: 100%;
 		font-weight: 600;
 		font-size: 0.95rem;
 		overflow: hidden;

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/narvel/nymeria/internal/store"
 )
 
 const fullSnapshot = `{"as_of":1764770712,
@@ -123,4 +125,56 @@ func jsonNullArrays(t *testing.T, b []byte) []string {
 	}
 	walk("", v)
 	return out
+}
+
+func TestNetView(t *testing.T) {
+	onAir := &EventView{ID: 3, Name: "Spring Ride 2026", Short: "SPRING RIDE", Active: true, Day: 1, Days: 2}
+	offAir := &EventView{ID: 3, Name: "Spring Ride 2026", Short: "SPRING RIDE", Active: false}
+	roles := []RoleView{{ID: 12, Number: "1012", Name: "SAG 2"}, {ID: 13, Number: "1013", Name: "SAG 3"}}
+	linkTo := func(id int64) *store.TailgateNetLink {
+		return &store.TailgateNetLink{NetID: "n1", EventID: id, EventName: "x", EventShort: "X", LinkedBy: "Maria", LinkedAt: t0}
+	}
+	matched := []store.TailgateAssociation{{ID: "a1", NetID: "n1", RoleID: 12, RoleNumber: "1012", RoleName: "SAG 2", TargetKind: store.TailgateTargetTactical, TargetRef: "SAG 2"}}
+	cases := []struct {
+		name          string
+		state         StateView
+		netLink       *store.TailgateNetLink
+		assocs        []store.TailgateAssociation
+		wantOnAir     bool
+		wantUnmatched []string
+	}{
+		{"unlinked app", StateView{Link: LinkView{State: LinkUnlinked}}, nil, nil, false, nil},
+		{"on air, net not linked", StateView{Link: LinkView{Linked: true, State: LinkOK}, Event: onAir, Roles: roles}, nil, nil, true, nil},
+		{"on air, linked, one matched", StateView{Link: LinkView{Linked: true, State: LinkOK}, Event: onAir, Roles: roles}, linkTo(3), matched, true, []string{"1013"}},
+		{"on air, linked to another event", StateView{Link: LinkView{Linked: true, State: LinkOK}, Event: onAir, Roles: roles}, linkTo(9), matched, true, nil},
+		{"off air", StateView{Link: LinkView{Linked: true, State: LinkOK}, Event: offAir, Roles: roles}, linkTo(3), nil, false, nil},
+		{"down keeps what was heard", StateView{Link: LinkView{Linked: true, State: LinkDown}, Event: onAir, Roles: roles}, linkTo(3), nil, true, []string{"1012", "1013"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := NetView(tc.state, "http://tg:8470/", tc.netLink, tc.assocs)
+			if (v.OnAir != nil) != tc.wantOnAir {
+				t.Errorf("onAir = %+v, want on air %v", v.OnAir, tc.wantOnAir)
+			}
+			if v.Linked != tc.state.Link.Linked || v.LinkState != tc.state.Link.State {
+				t.Errorf("linked/state = %v/%q", v.Linked, v.LinkState)
+			}
+			if v.Associations == nil || v.UnmatchedRoles == nil {
+				t.Fatal("nil slices")
+			}
+			var got []string
+			for _, r := range v.UnmatchedRoles {
+				got = append(got, r.Number)
+			}
+			if strings.Join(got, ",") != strings.Join(tc.wantUnmatched, ",") {
+				t.Errorf("unmatched = %v, want %v", got, tc.wantUnmatched)
+			}
+			if !tc.state.Link.Linked && v.BoardURL != "" {
+				t.Errorf("boardUrl while unlinked = %q", v.BoardURL)
+			}
+			if v.EventLink != tc.netLink {
+				t.Errorf("eventLink = %+v", v.EventLink)
+			}
+		})
+	}
 }

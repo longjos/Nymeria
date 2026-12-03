@@ -3,6 +3,8 @@ package tailgate
 import (
 	"strings"
 	"sync"
+
+	"github.com/narvel/nymeria/internal/store"
 )
 
 // WebSocket message types (envelope {"type","data"}; payloads camelCase).
@@ -152,4 +154,11 @@ func (e *emitter) flush() {
 		e.dropped = false
 	default:
 	}
+}
+
+// NetLinkMsg is tailgate_net_link: a net was linked to (EventLink set) or
+// unlinked from (EventLink nil) a Tailgate event.
+type NetLinkMsg struct {
+	NetID     string                 `json:"netId"`
+	EventLink *store.TailgateNetLink `json:"eventLink"`
 }

@@ -2037,6 +2037,17 @@ export interface NetEventLink {
 
 export type TailgateTargetKind = 'tactical' | 'checkpoint' | 'checkin';
 
+/** GET /api/nets/{id}/tailgate: one net's link to a Tailgate event. */
+export interface NetTailgateView {
+	linked: boolean; // an app link to a Tailgate exists
+	linkState: TailgateLinkState;
+	eventLink: NetEventLink | null; // null: this net isn't linked
+	onAir: TailgateEvent | null; // null: no event on air
+	boardUrl: string; // Tailgate's web UI; '' when not linked
+	associations: TailgateAssociation[];
+	unmatchedRoles: TailgateRole[]; // on-air roles not matched in this net (linked nets only)
+}
+
 /** A Tailgate role matched to a net station. */
 export interface TailgateAssociation {
 	id: string;

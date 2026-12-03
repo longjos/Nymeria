@@ -236,3 +236,53 @@ func transportFor(hostAllowsPlain, appAllowsPlain bool) string {
 	}
 	return TransportTLS
 }
+
+// NetTailgateView is GET /api/nets/{id}/tailgate: one net's link to a
+// Tailgate event, as browsers see it. Lists are never nil.
+type NetTailgateView struct {
+	Linked         bool                        `json:"linked"`    // an app link to a Tailgate exists
+	LinkState      string                      `json:"linkState"` // LinkView.State
+	EventLink      *store.TailgateNetLink      `json:"eventLink"` // nil: this net isn't linked
+	OnAir          *EventView                  `json:"onAir"`     // nil: no event on air (or not linked)
+	BoardURL       string                      `json:"boardUrl"`  // Tailgate's web UI; "" when not linked
+	Associations   []store.TailgateAssociation `json:"associations"`
+	UnmatchedRoles []RoleView                  `json:"unmatchedRoles"` // on-air roles not matched in this net
+}
+
+// NetView builds a net's Tailgate view from the mirror, the net's event
+// link and its role matches. Unmatched roles are listed only when the net
+// is linked to the event that is on air (other events' roles don't apply).
+func NetView(st StateView, boardURL string, netLink *store.TailgateNetLink, assocs []store.TailgateAssociation) NetTailgateView {
+	v := NetTailgateView{
+		Linked:         st.Link.Linked,
+		LinkState:      st.Link.State,
+		EventLink:      netLink,
+		Associations:   []store.TailgateAssociation{},
+		UnmatchedRoles: []RoleView{},
+	}
+	if v.LinkState == "" {
+		v.LinkState = LinkUnlinked
+	}
+	if !st.Link.Linked {
+		return v
+	}
+	v.BoardURL = boardURL
+	v.Associations = append(v.Associations, assocs...)
+	if st.Event != nil && st.Event.Active {
+		ev := *st.Event
+		v.OnAir = &ev
+	}
+	if v.OnAir == nil || netLink == nil || netLink.EventID != v.OnAir.ID {
+		return v
+	}
+	matched := make(map[int64]bool, len(assocs))
+	for _, a := range assocs {
+		matched[a.RoleID] = true
+	}
+	for _, r := range st.Roles {
+		if !matched[r.ID] {
+			v.UnmatchedRoles = append(v.UnmatchedRoles, r)
+		}
+	}
+	return v
+}

@@ -12,6 +12,7 @@ import type {
 	TailgatePresence,
 	TailgateCallFrom,
 	NetEventLink,
+	NetTailgateView,
 	TailgateAssociation,
 	MyPhoneView,
 	TailgateLinkMsg,
@@ -80,6 +81,9 @@ export const tailgateNetLinks = writable<Map<string, NetEventLink | null>>(new M
 
 /** Net id → its role ↔ station matches. */
 export const tailgateAssociations = writable<Map<string, TailgateAssociation[]>>(new Map());
+
+/** Tailgate's web UI ("Open Tailgate board"); '' until a net view says. */
+export const tailgateBoardUrl = writable<string>('');
 
 /** The signed-in operator's own Tailgate phone. */
 export const myPhone = writable<MyPhoneView>({ callsign: '', extension: null, canRemember: false });
@@ -293,6 +297,38 @@ export function initTailgateStore(client: WSClient = wsClient): void {
 	void refreshTailgateState();
 }
 
+function applyNetView(netId: string, v: NetTailgateView): void {
+	tailgateNetLinks.update((m) => new Map(m).set(netId, v.eventLink ?? null));
+	tailgateAssociations.update((m) => new Map(m).set(netId, list(v.associations)));
+	tailgateBoardUrl.set(typeof v.boardUrl === 'string' ? v.boardUrl : '');
+}
+
+/**
+ * Fetch one net's Tailgate event link (on active-net change and every WS
+ * reconnect). Failures keep what we have: the banner is never an error.
+ */
+export async function loadNetTailgate(netId: string): Promise<void> {
+	try {
+		applyNetView(netId, await api.netTailgate(netId));
+	} catch {
+		// 503 (Tailgate not set up), 404 (net gone) or offline.
+	}
+}
+
+/** Link a net to the on-air event (Operator+). Errors propagate (ApiError). */
+export async function linkNetToEvent(netId: string, eventId: number): Promise<NetTailgateView> {
+	const v = await api.linkNetTailgate(netId, eventId);
+	applyNetView(netId, v);
+	return v;
+}
+
+/** Unlink a net from its event (Operator+); matches are kept. */
+export async function unlinkNetFromEvent(netId: string): Promise<NetTailgateView> {
+	const v = await api.unlinkNetTailgate(netId);
+	applyNetView(netId, v);
+	return v;
+}
+
 /** Test helper: whether WS mirror messages are being buffered for a refresh. */
 export function isRefreshBuffering(): boolean {
 	return inFlight !== null;
@@ -306,6 +342,7 @@ export function resetTailgateStore(): void {
 	tailgateClock.set({ asOf: 0, atMs: 0 });
 	tailgateNetLinks.set(new Map());
 	tailgateAssociations.set(new Map());
+	tailgateBoardUrl.set('');
 	myPhone.set({ callsign: '', extension: null, canRemember: false });
 	lastCallFrom.set(null);
 }

@@ -12,9 +12,13 @@ import {
 	resetTailgateStore,
 	isRefreshBuffering,
 	tgNow,
-	emptyTailgateState
+	emptyTailgateState,
+	tailgateBoardUrl,
+	loadNetTailgate,
+	linkNetToEvent,
+	unlinkNetFromEvent
 } from './tailgate';
-import type { TailgateState, TailgateRole } from '#lib/types.js';
+import type { TailgateState, TailgateRole, NetTailgateView } from '#lib/types.js';
 import { api } from '#lib/api.js';
 
 const ROLE: TailgateRole = {
@@ -253,5 +257,61 @@ describe('refreshTailgateState', () => {
 		vi.spyOn(api, 'tailgateState').mockRejectedValue(new Error('503'));
 		await refreshTailgateState();
 		expect(get(tailgateState).link.state).toBe('ok');
+	});
+});
+
+describe('net ↔ event link', () => {
+	const link = { netId: 'net-1', eventId: 3, eventName: 'Spring Ride 2026', eventShort: 'SPRING RIDE', linkedBy: 'Maria', linkedAt: '2026-12-03T13:00:00Z' };
+	function view(over: Partial<NetTailgateView> = {}): NetTailgateView {
+		return {
+			linked: true,
+			linkState: 'ok',
+			eventLink: link,
+			onAir: { id: 3, name: 'Spring Ride 2026', short: 'SPRING RIDE', active: true, day: 1, days: 2 },
+			boardUrl: 'http://tg-ride:8470/',
+			associations: [],
+			unmatchedRoles: [],
+			...over
+		};
+	}
+
+	afterEach(() => vi.restoreAllMocks());
+
+	it('loadNetTailgate fills the net link, matches and board URL', async () => {
+		vi.spyOn(api, 'netTailgate').mockResolvedValue(view({ associations: null as unknown as [] }));
+		await loadNetTailgate('net-1');
+		expect(get(tailgateNetLinks).get('net-1')?.eventId).toBe(3);
+		expect(get(tailgateAssociations).get('net-1')).toEqual([]);
+		expect(get(tailgateBoardUrl)).toBe('http://tg-ride:8470/');
+	});
+
+	it('loadNetTailgate records an unlinked net as null and keeps state on failure', async () => {
+		vi.spyOn(api, 'netTailgate').mockResolvedValueOnce(view({ eventLink: null })).mockRejectedValueOnce(new Error('503'));
+		await loadNetTailgate('net-1');
+		expect(get(tailgateNetLinks).has('net-1')).toBe(true);
+		expect(get(tailgateNetLinks).get('net-1')).toBeNull();
+		await loadNetTailgate('net-1');
+		expect(get(tailgateNetLinks).get('net-1')).toBeNull();
+	});
+
+	it('linkNetToEvent stores the answer at once (before the WS echo)', async () => {
+		const spy = vi.spyOn(api, 'linkNetTailgate').mockResolvedValue(view());
+		const v = await linkNetToEvent('net-1', 3);
+		expect(spy).toHaveBeenCalledWith('net-1', 3);
+		expect(v.eventLink?.eventId).toBe(3);
+		expect(get(tailgateNetLinks).get('net-1')?.eventShort).toBe('SPRING RIDE');
+	});
+
+	it('unlinkNetFromEvent clears the link', async () => {
+		handleTailgateMessage('tailgate_net_link', { netId: 'net-1', eventLink: link }, 0);
+		vi.spyOn(api, 'unlinkNetTailgate').mockResolvedValue(view({ eventLink: null }));
+		await unlinkNetFromEvent('net-1');
+		expect(get(tailgateNetLinks).get('net-1')).toBeNull();
+	});
+
+	it('link errors propagate and leave the store alone', async () => {
+		vi.spyOn(api, 'linkNetTailgate').mockRejectedValue(new Error('409'));
+		await expect(linkNetToEvent('net-1', 3)).rejects.toThrow('409');
+		expect(get(tailgateNetLinks).has('net-1')).toBe(false);
 	});
 });

@@ -133,6 +133,7 @@ func (s *Server) routes() {
 			r.Get("/nets/{id}/notes", s.handleGetNetNotes)
 			r.Get("/nets/{id}/annotations", s.handleGetNetAnnotations)
 			r.Get("/nets/{id}/roster/export", s.handleExportRosterCSV)
+			r.Get("/nets/{id}/tailgate", s.handleGetNetTailgate)
 
 			// Checkpoint progress — read endpoints (observer+)
 			r.Get("/nets/{id}/checkpoints", s.handleGetCheckpoints)
@@ -239,6 +240,8 @@ func (s *Server) routes() {
 			r.Post("/nets/{id}/annotations/copy/{sourceNetId}", s.handleCopyNetAnnotations)
 			r.Post("/nets/{id}/pin/{callsign}", s.handlePinStation)
 			r.Delete("/nets/{id}/pin/{callsign}", s.handleUnpinStation)
+			r.Put("/nets/{id}/tailgate", s.handlePutNetTailgate)
+			r.Delete("/nets/{id}/tailgate", s.handleDeleteNetTailgate)
 			r.Put("/nets/{id}/pins", s.handleReorderPins)
 
 			// NWS weather alerts — changing the watch area is net-control

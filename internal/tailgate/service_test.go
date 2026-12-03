@@ -267,3 +267,37 @@ func TestCallFromError(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceBoardURL(t *testing.T) {
+	cases := []struct {
+		name   string
+		linked bool
+		host   string
+		port   int
+		want   string
+	}{
+		{"unlinked", false, "", 0, ""},
+		{"name", true, "tg-ride.local.mesh", 8470, "http://tg-ride.local.mesh:8470/"},
+		{"ipv6", true, "fd00::5", 9000, "http://[fd00::5]:9000/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newTestStore(t)
+			if tc.linked {
+				l := seedLink(t, st)
+				l.Host, l.APIPort = tc.host, tc.port
+				if err := st.CreateTailgateLink(l); err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc := NewService(ServiceConfig{Store: st, Version: "test", Clock: (&fakeClock{now: t0}).Now, Source: &FakeSource{Block: true}})
+			if err := svc.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Stop()
+			if got := svc.BoardURL(); got != tc.want {
+				t.Errorf("BoardURL() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

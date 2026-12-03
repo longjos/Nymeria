@@ -275,6 +275,17 @@ func (s *Service) Linked() bool {
 	return s.link != nil
 }
 
+// BoardURL is Tailgate's web UI (its API port serves the board; the
+// contract names no board URL), or "" when not linked.
+func (s *Service) BoardURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.link == nil || s.link.Host == "" || s.link.APIPort == 0 {
+		return ""
+	}
+	return APIBaseURL(s.link.Host, s.link.APIPort) + "/"
+}
+
 // TrackDial remembers a dial ref so its callfrom progress reaches the user
 // who placed the call. A dial placed while the stream is reconnecting
 // belongs to the next stream, so that stream's hello doesn't lose it.

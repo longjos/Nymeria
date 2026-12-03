@@ -14,6 +14,7 @@ import (
 
 	"github.com/narvel/nymeria/internal/config"
 	"github.com/narvel/nymeria/internal/message"
+	"github.com/narvel/nymeria/internal/netcontrol"
 	"github.com/narvel/nymeria/internal/server/ws"
 	"github.com/narvel/nymeria/internal/session"
 	"github.com/narvel/nymeria/internal/station"
@@ -28,6 +29,7 @@ type tgTestEnv struct {
 	sess *session.MemoryManager
 	svc  *tailgate.Service
 	src  *tailgate.FakeSource
+	nets *netcontrol.Manager
 }
 
 const tgTestSnapshot = `{"as_of":1764770712,
@@ -66,11 +68,13 @@ func newTestTailgateServer(t *testing.T, linked bool, frames ...tailgate.FakeFra
 	svc := tailgate.NewService(tailgate.ServiceConfig{Store: db, Version: "test", Source: src, TickInterval: time.Hour})
 	t.Cleanup(svc.Stop)
 	sessMgr := session.NewMemoryManager(session.MemoryManagerConfig{InactivityTimeout: 30 * time.Minute})
+	netMgr := netcontrol.NewManager(db, tracker)
 	srv := New(tracker, transport.NewManager(), message.Engine(nil), db,
 		WithSessionManager(sessMgr),
+		WithNetControlManager(netMgr),
 		WithTailgate(svc),
 	)
-	return &tgTestEnv{srv: srv, db: db, sess: sessMgr, svc: svc, src: src}
+	return &tgTestEnv{srv: srv, db: db, sess: sessMgr, svc: svc, src: src, nets: netMgr}
 }
 
 func helloFrame(snapshot string) tailgate.FakeFrame {
@@ -86,7 +90,7 @@ func nullLists(t *testing.T, body []byte) []string {
 	}
 	var all []string
 	findNulls(v, "", &all)
-	nullable := map[string]bool{"node": true, "event": true, "receivedAt": true, "lastFrameAt": true, "lastHelloAt": true, "holder": true}
+	nullable := map[string]bool{"node": true, "event": true, "receivedAt": true, "lastFrameAt": true, "lastHelloAt": true, "holder": true, "eventLink": true, "onAir": true}
 	var out []string
 	for _, p := range all {
 		key := p[strings.LastIndex(p, ".")+1:]
