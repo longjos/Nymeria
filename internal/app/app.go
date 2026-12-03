@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/narvel/nymeria/internal/session"
 	"github.com/narvel/nymeria/internal/station"
 	"github.com/narvel/nymeria/internal/store"
+	"github.com/narvel/nymeria/internal/tailgate"
 	"github.com/narvel/nymeria/internal/tilecache"
 	"github.com/narvel/nymeria/internal/transport"
 	"github.com/narvel/nymeria/internal/transport/aprsis"
@@ -54,6 +56,7 @@ type App struct {
 	msgEngine  *message.MemoryEngine
 	objMgr     *object.Manager
 	store      store.Store
+	tg         *tailgate.Service
 	cfg        config.Config
 	version    string
 	once       sync.Once
@@ -533,6 +536,19 @@ func New(opts Options) (*App, error) {
 	}
 	serverOpts = append(serverOpts, server.WithWhat3Words(w3wClient))
 	serverOpts = append(serverOpts, server.WithWxAlertManager(wxMgr, wxCfg))
+	// Tailgate app link (#122): idle until a link is stored. Its stream
+	// runs in its own goroutines and never blocks APRS processing.
+	tg := tailgate.NewService(tailgate.ServiceConfig{
+		Store:       db,
+		Version:     version,
+		InstallName: tailgateInstallName(cfg.Station.Callsign),
+		Clock:       time.Now,
+		HTTPTimeout: 10 * time.Second,
+	})
+	if err := tg.Start(ctx); err != nil {
+		log.Printf("tailgate: start: %v", err)
+	}
+	serverOpts = append(serverOpts, server.WithTailgate(tg))
 	srv := server.New(tracker, tm, msgEngine, db, serverOpts...)
 
 	if wxMgr != nil {
@@ -615,6 +631,7 @@ func New(opts Options) (*App, error) {
 		msgEngine:  msgEngine,
 		objMgr:     objMgr,
 		store:      db,
+		tg:         tg,
 		cfg:        cfg,
 		version:    version,
 		fanoutDone: fanoutDone,
@@ -661,11 +678,34 @@ func (a *App) Shutdown(ctx context.Context) error {
 		if a.objMgr != nil {
 			a.objMgr.Close()
 		}
+		if a.tg != nil {
+			a.tg.Stop()
+		}
 		if a.store != nil {
 			_ = a.store.Close()
 		}
 	})
 	return err
+}
+
+// tailgateInstallName is the name Nymeria gives itself when pairing with
+// Tailgate: "NYMERIA-" + the station callsign (upper-case, A-Z 0-9 -, at
+// most 32 characters), or "NYMERIA" without one.
+func tailgateInstallName(callsign string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(callsign) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "NYMERIA"
+	}
+	name := "NYMERIA-" + b.String()
+	if len(name) > 32 {
+		name = name[:32]
+	}
+	return name
 }
 
 // toGPSConfig adapts config.GPSConfig (YAML/JSON settings) to gps.Config

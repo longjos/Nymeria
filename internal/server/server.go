@@ -31,6 +31,7 @@ import (
 	"github.com/narvel/nymeria/internal/session"
 	"github.com/narvel/nymeria/internal/station"
 	"github.com/narvel/nymeria/internal/store"
+	"github.com/narvel/nymeria/internal/tailgate"
 	"github.com/narvel/nymeria/internal/tilecache"
 	"github.com/narvel/nymeria/internal/transport"
 	"github.com/narvel/nymeria/internal/wxalert"
@@ -65,6 +66,7 @@ type Server struct {
 	weatherCfg  config.WeatherConfig
 	w3w         *w3w.Client
 	w3wMu       sync.RWMutex
+	tg          *tailgate.Service
 
 	// NWS weather alerts (internal/wxalert). wxMgr is hot-swappable: enabling
 	// wx_alerts, or changing its contact/base URL/data dir, needs a fresh
@@ -176,6 +178,9 @@ func New(tracker station.Tracker, tm *transport.Manager, eng message.Engine, db 
 	if s.wxMgr != nil {
 		s.wxMgrStop = make(chan struct{})
 		go s.bridgeWxAlertEvents(s.wxMgr, s.wxMgrStop)
+	}
+	if s.tg != nil {
+		go s.bridgeTailgateEvents()
 	}
 	go s.wxFootprintDebounceLoop()
 

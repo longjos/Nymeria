@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"time"
 
 	"github.com/narvel/nymeria/internal/message"
@@ -846,6 +847,81 @@ type WxPointZone struct {
 	ExpiresAt time.Time
 }
 
+// --- Tailgate app link (internal/tailgate, schema v31) ---
+
+// TailgateLink is the one stored link to a Tailgate node (tailgate-app-v1).
+// It holds the link key, so it is never served to a browser as is: the byte
+// fields are tagged json:"-" and internal/tailgate builds camelCase views
+// without them.
+type TailgateLink struct {
+	Address         string    `json:"address"` // what the admin typed (host[:port])
+	Host            string    `json:"host"`
+	APIPort         int       `json:"apiPort"`
+	AppTLSPort      int       `json:"appTlsPort"`
+	Name            string    `json:"name"` // Tailgate's node name
+	Prefix          string    `json:"prefix"`
+	Version         string    `json:"version"`
+	PeerIDPub       []byte    `json:"-"` // Tailgate node identity, ed25519, 32 bytes
+	TLSPin          []byte    `json:"-"` // SHA-256 of the app TLS cert's SPKI, 32 bytes
+	LinkKey         []byte    `json:"-"` // 32 bytes; never in a response or a log
+	CheckNumber     string    `json:"checkNumber"`
+	Scopes          []string  `json:"scopes"` // never nil
+	HostAllowsPlain bool      `json:"hostAllowsPlain"`
+	AppAllowsPlain  bool      `json:"appAllowsPlain"`
+	SeqOut          int64     `json:"seqOut"`     // last request seq sent
+	StopReason      string    `json:"stopReason"` // "" or e.g. "cert_changed"
+	PairedAt        time.Time `json:"pairedAt"`
+	PairedBy        string    `json:"pairedBy"`
+}
+
+// TailgateNetLink links one net to a Tailgate event. Many nets may link to
+// the same event.
+type TailgateNetLink struct {
+	NetID      string    `json:"netId"`
+	EventID    int64     `json:"eventId"`
+	EventName  string    `json:"eventName"`
+	EventShort string    `json:"eventShort"`
+	LinkedBy   string    `json:"linkedBy"`
+	LinkedAt   time.Time `json:"linkedAt"`
+}
+
+// Tailgate association target kinds.
+const (
+	TailgateTargetTactical   = "tactical"   // TargetRef = normalised tactical call
+	TailgateTargetCheckpoint = "checkpoint" // TargetRef = checkpoint annotation id
+	TailgateTargetCheckIn    = "checkin"    // TargetRef = check-in id (flagged fallback)
+)
+
+// TailgateAssociation matches one Tailgate role to a net station. A role is
+// matched at most once per net (UNIQUE(net_id, role_id)).
+type TailgateAssociation struct {
+	ID         string    `json:"id"`
+	NetID      string    `json:"netId"`
+	RoleID     int64     `json:"roleId"`
+	RoleNumber string    `json:"roleNumber"`
+	RoleName   string    `json:"roleName"`
+	TargetKind string    `json:"targetKind"`
+	TargetRef  string    `json:"targetRef"`
+	Reason     string    `json:"reason"`
+	CreatedBy  string    `json:"createdBy"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// TailgateMyPhone remembers an operator's own Tailgate extension, keyed by
+// callsign.
+type TailgateMyPhone struct {
+	Callsign  string    `json:"callsign"`
+	Extension string    `json:"extension"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ErrTailgateRoleMatched is returned when an association would match a
+// Tailgate role that is already matched in the same net.
+var ErrTailgateRoleMatched = errors.New("tailgate role already matched in this net")
+
+// ErrNoTailgateLink is returned by link mutators when no link is stored.
+var ErrNoTailgateLink = errors.New("no tailgate link")
+
 // Store provides persistent storage for stations, messages, and configuration.
 type Store interface {
 	// Init initializes the store (creates tables, etc).
@@ -1017,4 +1093,28 @@ type Store interface {
 
 	GetWxMeta(key string) (string, bool, error)
 	SetWxMeta(key, value string) error
+
+	// Tailgate app link (internal/tailgate)
+	LoadTailgateIdentity() ([]byte, error)    // 32-byte ed25519 seed; nil,nil when absent
+	SaveTailgateIdentity(seed []byte) error   // first writer wins, never rotated
+	LoadTailgateLink() (*TailgateLink, error) // nil,nil when not linked
+	CreateTailgateLink(l TailgateLink) error  // INSERT OR REPLACE (pairing / re-pairing)
+	UpdateTailgateLinkFlags(scopes []string, hostAllowsPlain, appAllowsPlain bool) error
+	SetTailgateLinkStopReason(reason string) error              // "" clears
+	NextTailgateSeq() (int64, error)                            // atomic increment of seq_out; error if no link
+	RaiseTailgateSeq(atLeast int64) error                       // seq_out = MAX(seq_out, atLeast)
+	DeleteTailgateLink() error                                  // link row only; identity, net links, associations, my-phone kept
+	SaveTailgateNetLink(l TailgateNetLink) error                // INSERT OR REPLACE by net_id
+	LoadTailgateNetLink(netID string) (*TailgateNetLink, error) // nil,nil when absent
+	LoadTailgateNetLinks() ([]TailgateNetLink, error)           // never nil
+	DeleteTailgateNetLink(netID string) error
+	LoadTailgateAssociations(netID string) ([]TailgateAssociation, error) // ORDER BY role_number; never nil
+	// ApplyTailgateAssociations adds and removes in one transaction and
+	// returns the net's full list; a role already matched in the net
+	// → ErrTailgateRoleMatched and nothing applied.
+	ApplyTailgateAssociations(netID string, add []TailgateAssociation, removeIDs []string) ([]TailgateAssociation, error)
+	LoadTailgateMyPhone(callsign string) (*TailgateMyPhone, error) // nil,nil when absent
+	SaveTailgateMyPhone(p TailgateMyPhone) error
+	DeleteTailgateMyPhone(callsign string) error
+	ClaimTailgateCallLog(callID, phase, netID string, at time.Time) (bool, error) // true = first claim
 }

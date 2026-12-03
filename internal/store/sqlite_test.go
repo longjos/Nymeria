@@ -1,12 +1,15 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -607,8 +610,8 @@ func TestV2SchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 }
 
@@ -1107,8 +1110,8 @@ func TestV3SchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 }
 
@@ -1728,8 +1731,8 @@ func TestV5MigrationAddsTrackedStationsColumn(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 }
 
@@ -1835,8 +1838,8 @@ func TestV6MigrationCreatesTacticalAliasesTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 }
 
@@ -2003,8 +2006,8 @@ func TestV7MigrationAddsAnnotationColumns(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 }
 
@@ -2306,8 +2309,8 @@ func TestMigrateV8CreatesOperationsTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 
 	// Verify operations table exists by doing a query.
@@ -2326,8 +2329,8 @@ func TestMigrateV11AddsOpsViewColumns(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 
 	// Verify ops_view columns exist.
@@ -2716,8 +2719,8 @@ func TestMigrateV13CreatesTelemetryReadingsTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 }
 
@@ -2960,8 +2963,8 @@ func TestMigrateV16(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 }
 
@@ -3241,8 +3244,8 @@ func TestMigrateV19CreatesCheckpointTables(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 
 	// Verify tables exist.
@@ -3354,8 +3357,8 @@ func TestMigrateV20NormalizesLegacySources(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 
 	// sources column must exist.
@@ -3527,8 +3530,8 @@ func TestMigrateV21CreatesConversationReadsTable(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 
 	var count int
@@ -3776,8 +3779,8 @@ func TestMigrateV22AddsAnnotationBatchColumns(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 30 {
-		t.Errorf("expected schema version 30, got %d", version)
+	if version != 31 {
+		t.Errorf("expected schema version 31, got %d", version)
 	}
 
 	cols := map[string]bool{}
@@ -4136,8 +4139,8 @@ func TestMigrateV23BackfillsAssignedTo(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 	if got := v23MissionIDs(t, s, "ci-1"); got != `["m-1"]` {
 		t.Errorf("mission_ids: got %s, want [\"m-1\"]", got)
@@ -4172,8 +4175,8 @@ func TestMigrateV23OrphanCallsignDoesNotFail(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 	if got := v23MissionIDs(t, s, "ci-1"); got != `[]` {
 		t.Errorf("mission_ids: got %s, want []", got)
@@ -4255,8 +4258,8 @@ func TestMigrateV23WithoutMissionTables(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 }
 
@@ -4344,8 +4347,8 @@ func TestMigrateV24FromV23Fixture(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 
 	n, err := s.LoadNet("net-1")
@@ -4704,8 +4707,8 @@ func TestMigrateV25AddsProfileColumn(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 
 	rows, err := s.db.Query(`PRAGMA table_info(nets)`)
@@ -4807,8 +4810,8 @@ func TestMigrateV25NarrowFixtureWithoutNets(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 }
 
@@ -6061,8 +6064,8 @@ func TestDeleteRideTraffic(t *testing.T) {
 func TestV29SchemaVersion(t *testing.T) {
 	s, _ := newTestStore(t)
 	defer s.Close()
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 }
 
@@ -6253,11 +6256,11 @@ func TestShiftHandoffRoundtrip(t *testing.T) {
 
 // --- Ride phase (internal/ride/phase, WP5b) ---
 
-func TestV30SchemaVersion(t *testing.T) {
+func TestV31SchemaVersion(t *testing.T) {
 	s, _ := newTestStore(t)
 	defer s.Close()
-	if v := currentVersion(t, s); v != 30 {
-		t.Errorf("expected schema version 30, got %d", v)
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
 	}
 }
 
@@ -6409,5 +6412,476 @@ func TestLoadSkipsNullIsland(t *testing.T) {
 	}
 	if !found {
 		t.Error("the station itself must still load — only its position is dropped")
+	}
+}
+
+// --- Schema v31: Tailgate app link (internal/tailgate, #126) ---
+
+func TestMigrateV31CreatesTailgateTables(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	for _, name := range []string{
+		"tailgate_identity", "tailgate_link", "tailgate_net_links",
+		"tailgate_associations", "tailgate_my_phone", "tailgate_call_log",
+	} {
+		var present int
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name,
+		).Scan(&present); err != nil {
+			t.Fatalf("check table %s: %v", name, err)
+		}
+		if present != 1 {
+			t.Errorf("table %s missing after migrateV31", name)
+		}
+	}
+	var idx int
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_tailgate_assoc_net'`,
+	).Scan(&idx); err != nil {
+		t.Fatalf("check index: %v", err)
+	}
+	if idx != 1 {
+		t.Error("index idx_tailgate_assoc_net missing after migrateV31")
+	}
+}
+
+func TestMigrateV31Idempotent(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	if err := s.migrateV31(); err != nil {
+		t.Fatalf("first rerun of migrateV31 failed: %v", err)
+	}
+	if err := s.migrateV31(); err != nil {
+		t.Fatalf("second rerun of migrateV31 failed: %v", err)
+	}
+	if v := currentVersion(t, s); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
+	}
+}
+
+// TestMigrateV31FromV30 simulates an existing v30 database: Init must add
+// the Tailgate tables and land on 31.
+func TestMigrateV31FromV30(t *testing.T) {
+	s, path := newTestStore(t)
+	for _, tbl := range []string{
+		"tailgate_identity", "tailgate_link", "tailgate_net_links",
+		"tailgate_associations", "tailgate_my_phone", "tailgate_call_log",
+	} {
+		if _, err := s.db.Exec(`DROP TABLE ` + tbl); err != nil {
+			t.Fatalf("drop %s: %v", tbl, err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE schema_version SET version = 30`); err != nil {
+		t.Fatalf("set v30: %v", err)
+	}
+	s.Close()
+
+	s2 := NewSQLiteStore(path)
+	if err := s2.Init(); err != nil {
+		t.Fatalf("Init from v30: %v", err)
+	}
+	defer s2.Close()
+	if v := currentVersion(t, s2); v != 31 {
+		t.Errorf("expected schema version 31, got %d", v)
+	}
+	if l, err := s2.LoadTailgateLink(); err != nil || l != nil {
+		t.Errorf("LoadTailgateLink after upgrade = %v, %v; want nil, nil", l, err)
+	}
+}
+
+func testTailgateLink() TailgateLink {
+	return TailgateLink{
+		Address:         "tg-ride.local.mesh",
+		Host:            "tg-ride.local.mesh",
+		APIPort:         8470,
+		AppTLSPort:      8471,
+		Name:            "tg-ride",
+		Prefix:          "445",
+		Version:         "0.9.0",
+		PeerIDPub:       bytes.Repeat([]byte{0xA1}, 32),
+		TLSPin:          bytes.Repeat([]byte{0xB2}, 32),
+		LinkKey:         bytes.Repeat([]byte{0xC3}, 32),
+		CheckNumber:     "849423",
+		Scopes:          []string{"read", "dial"},
+		HostAllowsPlain: false,
+		AppAllowsPlain:  true,
+		PairedAt:        time.Date(2026, 12, 3, 13, 5, 0, 0, time.UTC),
+		PairedBy:        "Maria Lopez",
+	}
+}
+
+func TestTailgateIdentity(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	seed, err := s.LoadTailgateIdentity()
+	if err != nil || seed != nil {
+		t.Fatalf("LoadTailgateIdentity (absent) = %x, %v; want nil, nil", seed, err)
+	}
+	first := bytes.Repeat([]byte{1}, 32)
+	if err := s.SaveTailgateIdentity(first); err != nil {
+		t.Fatalf("SaveTailgateIdentity: %v", err)
+	}
+	// First writer wins: the identity is never rotated.
+	if err := s.SaveTailgateIdentity(bytes.Repeat([]byte{2}, 32)); err != nil {
+		t.Fatalf("SaveTailgateIdentity (second): %v", err)
+	}
+	seed, err = s.LoadTailgateIdentity()
+	if err != nil {
+		t.Fatalf("LoadTailgateIdentity: %v", err)
+	}
+	if !bytes.Equal(seed, first) {
+		t.Errorf("identity = %x, want the first seed %x", seed, first)
+	}
+	if err := s.SaveTailgateIdentity([]byte{1, 2, 3}); err == nil {
+		t.Error("SaveTailgateIdentity accepted a short seed")
+	}
+}
+
+func TestTailgateLinkRoundTrip(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	got, err := s.LoadTailgateLink()
+	if err != nil || got != nil {
+		t.Fatalf("LoadTailgateLink (absent) = %+v, %v; want nil, nil", got, err)
+	}
+	if err := s.SaveTailgateIdentity(bytes.Repeat([]byte{9}, 32)); err != nil {
+		t.Fatalf("SaveTailgateIdentity: %v", err)
+	}
+
+	want := testTailgateLink()
+	if err := s.CreateTailgateLink(want); err != nil {
+		t.Fatalf("CreateTailgateLink: %v", err)
+	}
+	got, err = s.LoadTailgateLink()
+	if err != nil || got == nil {
+		t.Fatalf("LoadTailgateLink = %+v, %v", got, err)
+	}
+	if got.Address != want.Address || got.Host != want.Host || got.APIPort != 8470 || got.AppTLSPort != 8471 ||
+		got.Name != "tg-ride" || got.Prefix != "445" || got.Version != "0.9.0" || got.CheckNumber != "849423" ||
+		got.HostAllowsPlain || !got.AppAllowsPlain || got.SeqOut != 0 || got.StopReason != "" || got.PairedBy != "Maria Lopez" {
+		t.Errorf("LoadTailgateLink = %+v, want %+v", got, want)
+	}
+	if !bytes.Equal(got.PeerIDPub, want.PeerIDPub) || !bytes.Equal(got.TLSPin, want.TLSPin) || !bytes.Equal(got.LinkKey, want.LinkKey) {
+		t.Error("byte fields did not round-trip")
+	}
+	if !got.PairedAt.Equal(want.PairedAt) {
+		t.Errorf("PairedAt = %v, want %v", got.PairedAt, want.PairedAt)
+	}
+	if len(got.Scopes) != 2 || got.Scopes[0] != "read" || got.Scopes[1] != "dial" {
+		t.Errorf("Scopes = %v", got.Scopes)
+	}
+
+	// Nil scopes are stored as [] and load as a non-nil empty slice.
+	nilScopes := testTailgateLink()
+	nilScopes.Scopes = nil
+	if err := s.CreateTailgateLink(nilScopes); err != nil {
+		t.Fatalf("CreateTailgateLink (re-pair): %v", err)
+	}
+	got, _ = s.LoadTailgateLink()
+	if got.Scopes == nil || len(got.Scopes) != 0 {
+		t.Errorf("Scopes = %#v, want empty non-nil", got.Scopes)
+	}
+
+	if err := s.UpdateTailgateLinkFlags([]string{"read"}, true, false); err != nil {
+		t.Fatalf("UpdateTailgateLinkFlags: %v", err)
+	}
+	got, _ = s.LoadTailgateLink()
+	if len(got.Scopes) != 1 || got.Scopes[0] != "read" || !got.HostAllowsPlain || got.AppAllowsPlain {
+		t.Errorf("after UpdateTailgateLinkFlags = %+v", got)
+	}
+
+	if err := s.SetTailgateLinkStopReason("cert_changed"); err != nil {
+		t.Fatalf("SetTailgateLinkStopReason: %v", err)
+	}
+	got, _ = s.LoadTailgateLink()
+	if got.StopReason != "cert_changed" {
+		t.Errorf("StopReason = %q", got.StopReason)
+	}
+	if err := s.SetTailgateLinkStopReason(""); err != nil {
+		t.Fatalf("SetTailgateLinkStopReason clear: %v", err)
+	}
+	got, _ = s.LoadTailgateLink()
+	if got.StopReason != "" {
+		t.Errorf("StopReason after clear = %q", got.StopReason)
+	}
+
+	if err := s.DeleteTailgateLink(); err != nil {
+		t.Fatalf("DeleteTailgateLink: %v", err)
+	}
+	if got, err := s.LoadTailgateLink(); err != nil || got != nil {
+		t.Errorf("LoadTailgateLink after delete = %+v, %v", got, err)
+	}
+	if seed, _ := s.LoadTailgateIdentity(); seed == nil {
+		t.Error("identity was removed with the link")
+	}
+
+	// Mutators without a link report an error rather than silently doing nothing.
+	if err := s.UpdateTailgateLinkFlags([]string{"read"}, false, false); err == nil {
+		t.Error("UpdateTailgateLinkFlags without a link: want error")
+	}
+	if err := s.SetTailgateLinkStopReason("x"); err == nil {
+		t.Error("SetTailgateLinkStopReason without a link: want error")
+	}
+
+	bad := testTailgateLink()
+	bad.LinkKey = []byte{1}
+	if err := s.CreateTailgateLink(bad); err == nil {
+		t.Error("CreateTailgateLink accepted a short link key")
+	}
+}
+
+func TestTailgateSeq(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	if _, err := s.NextTailgateSeq(); err == nil {
+		t.Error("NextTailgateSeq without a link: want error")
+	}
+	if err := s.RaiseTailgateSeq(3); err == nil {
+		t.Error("RaiseTailgateSeq without a link: want error")
+	}
+	if err := s.CreateTailgateLink(testTailgateLink()); err != nil {
+		t.Fatalf("CreateTailgateLink: %v", err)
+	}
+	for want := int64(1); want <= 3; want++ {
+		got, err := s.NextTailgateSeq()
+		if err != nil || got != want {
+			t.Fatalf("NextTailgateSeq = %d, %v; want %d", got, err, want)
+		}
+	}
+	if err := s.RaiseTailgateSeq(10); err != nil {
+		t.Fatalf("RaiseTailgateSeq(10): %v", err)
+	}
+	if got, _ := s.NextTailgateSeq(); got != 11 {
+		t.Errorf("NextTailgateSeq after raise = %d, want 11", got)
+	}
+	if err := s.RaiseTailgateSeq(5); err != nil {
+		t.Fatalf("RaiseTailgateSeq(5): %v", err)
+	}
+	if got, _ := s.NextTailgateSeq(); got != 12 {
+		t.Errorf("RaiseTailgateSeq lowered the seq: next = %d, want 12", got)
+	}
+	if l, _ := s.LoadTailgateLink(); l.SeqOut != 12 {
+		t.Errorf("SeqOut = %d, want 12", l.SeqOut)
+	}
+
+	const n = 50
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	seen := map[int64]bool{}
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v, err := s.NextTailgateSeq()
+			if err != nil {
+				errs <- err
+				return
+			}
+			mu.Lock()
+			seen[v] = true
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent NextTailgateSeq: %v", err)
+	}
+	if len(seen) != n {
+		t.Errorf("concurrent NextTailgateSeq produced %d distinct values, want %d", len(seen), n)
+	}
+}
+
+func TestTailgateNetLinks(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	if all, err := s.LoadTailgateNetLinks(); err != nil || all == nil || len(all) != 0 {
+		t.Fatalf("LoadTailgateNetLinks (empty) = %#v, %v; want [] non-nil", all, err)
+	}
+	if l, err := s.LoadTailgateNetLink("net-1"); err != nil || l != nil {
+		t.Fatalf("LoadTailgateNetLink (absent) = %+v, %v", l, err)
+	}
+	at := time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)
+	// Many nets may link to one Tailgate event.
+	for _, id := range []string{"net-1", "net-2"} {
+		if err := s.SaveTailgateNetLink(TailgateNetLink{
+			NetID: id, EventID: 3, EventName: "Spring Ride 2026", EventShort: "SPRING RIDE", LinkedBy: "Maria", LinkedAt: at,
+		}); err != nil {
+			t.Fatalf("SaveTailgateNetLink(%s): %v", id, err)
+		}
+	}
+	l, err := s.LoadTailgateNetLink("net-2")
+	if err != nil || l == nil {
+		t.Fatalf("LoadTailgateNetLink = %+v, %v", l, err)
+	}
+	if l.EventID != 3 || l.EventName != "Spring Ride 2026" || l.EventShort != "SPRING RIDE" || l.LinkedBy != "Maria" || !l.LinkedAt.Equal(at) {
+		t.Errorf("LoadTailgateNetLink = %+v", l)
+	}
+	// Re-linking replaces the row for that net.
+	if err := s.SaveTailgateNetLink(TailgateNetLink{NetID: "net-2", EventID: 4, EventName: "Fall Ride", LinkedAt: at}); err != nil {
+		t.Fatalf("SaveTailgateNetLink (replace): %v", err)
+	}
+	all, err := s.LoadTailgateNetLinks()
+	if err != nil || len(all) != 2 {
+		t.Fatalf("LoadTailgateNetLinks = %+v, %v", all, err)
+	}
+	if err := s.DeleteTailgateNetLink("net-1"); err != nil {
+		t.Fatalf("DeleteTailgateNetLink: %v", err)
+	}
+	if l, _ := s.LoadTailgateNetLink("net-1"); l != nil {
+		t.Errorf("net-1 still linked after delete: %+v", l)
+	}
+	if l, _ := s.LoadTailgateNetLink("net-2"); l == nil || l.EventID != 4 {
+		t.Errorf("net-2 link = %+v, want event 4", l)
+	}
+}
+
+func TestTailgateAssociations(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	if got, err := s.LoadTailgateAssociations("net-1"); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("LoadTailgateAssociations (empty) = %#v, %v", got, err)
+	}
+	at := time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)
+	a := func(id string, roleID int64, number, name, kind, ref string) TailgateAssociation {
+		return TailgateAssociation{ID: id, NetID: "net-1", RoleID: roleID, RoleNumber: number, RoleName: name,
+			TargetKind: kind, TargetRef: ref, Reason: "tactical", CreatedBy: "Maria", CreatedAt: at}
+	}
+	got, err := s.ApplyTailgateAssociations("net-1", []TailgateAssociation{
+		a("a2", 13, "1013", "SAG 3", "tactical", "SAG 3"),
+		a("a1", 12, "1012", "SAG 2", "tactical", "SAG 2"),
+		a("a3", 30, "1030", "REST 3", "checkpoint", "ann-3"),
+	}, nil)
+	if err != nil {
+		t.Fatalf("ApplyTailgateAssociations: %v", err)
+	}
+	if len(got) != 3 || got[0].RoleNumber != "1012" || got[1].RoleNumber != "1013" || got[2].RoleNumber != "1030" {
+		t.Fatalf("list not ordered by role number: %+v", got)
+	}
+	if got[0].TargetKind != "tactical" || got[0].TargetRef != "SAG 2" || got[0].Reason != "tactical" ||
+		got[0].CreatedBy != "Maria" || !got[0].CreatedAt.Equal(at) || got[0].RoleID != 12 || got[0].RoleName != "SAG 2" {
+		t.Errorf("association = %+v", got[0])
+	}
+
+	// Add and remove in one call.
+	got, err = s.ApplyTailgateAssociations("net-1",
+		[]TailgateAssociation{a("a4", 14, "1014", "SAG 4", "checkin", "ci-9")}, []string{"a2"})
+	if err != nil {
+		t.Fatalf("ApplyTailgateAssociations (add+remove): %v", err)
+	}
+	if len(got) != 3 || got[1].ID != "a4" {
+		t.Errorf("after add+remove = %+v", got)
+	}
+
+	// A role already matched in this net: nothing in the batch is applied.
+	_, err = s.ApplyTailgateAssociations("net-1", []TailgateAssociation{
+		a("a5", 40, "1040", "MED 1", "tactical", "MED 1"),
+		a("a6", 12, "1012", "SAG 2", "tactical", "SAG 2B"),
+	}, []string{"a4"})
+	if !errors.Is(err, ErrTailgateRoleMatched) {
+		t.Fatalf("duplicate role err = %v, want ErrTailgateRoleMatched", err)
+	}
+	got, _ = s.LoadTailgateAssociations("net-1")
+	if len(got) != 3 {
+		t.Errorf("failed batch was partly applied: %+v", got)
+	}
+	for _, x := range got {
+		if x.ID == "a5" || x.ID == "a6" {
+			t.Error("a5 was applied by a failed batch")
+		}
+	}
+	if got[1].ID != "a4" {
+		t.Errorf("failed batch removed a4: %+v", got)
+	}
+	// Removing a role's match and re-adding the role in one batch is fine
+	// (re-target).
+	got, err = s.ApplyTailgateAssociations("net-1",
+		[]TailgateAssociation{a("a9", 14, "1014", "SAG 4", "tactical", "SAG 4")}, []string{"a4"})
+	if err != nil || len(got) != 3 || got[1].ID != "a9" {
+		t.Fatalf("re-target = %+v, %v", got, err)
+	}
+	// Duplicate role inside a single batch is rejected as well.
+	if _, err := s.ApplyTailgateAssociations("net-1", []TailgateAssociation{
+		a("a7", 50, "1050", "X", "tactical", "X"), a("a8", 50, "1050", "X", "tactical", "Y"),
+	}, nil); !errors.Is(err, ErrTailgateRoleMatched) {
+		t.Errorf("duplicate within batch err = %v", err)
+	}
+
+	// The same role may be matched in another net.
+	other := a("b1", 12, "1012", "SAG 2", "tactical", "SAG 2")
+	other.NetID = "net-2"
+	if got, err := s.ApplyTailgateAssociations("net-2", []TailgateAssociation{other}, nil); err != nil || len(got) != 1 {
+		t.Fatalf("same role in another net = %+v, %v", got, err)
+	}
+	// The batch's netID wins over the row's.
+	stray := a("b2", 77, "1077", "Z", "tactical", "Z")
+	stray.NetID = "net-1"
+	got, err = s.ApplyTailgateAssociations("net-2", []TailgateAssociation{stray}, nil)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("apply to net-2 = %+v, %v", got, err)
+	}
+	// Removing an id that belongs to another net does nothing there.
+	if got, _ := s.ApplyTailgateAssociations("net-2", nil, []string{"a1"}); len(got) != 2 {
+		t.Errorf("removed across nets: %+v", got)
+	}
+	if got, _ := s.LoadTailgateAssociations("net-1"); len(got) != 3 {
+		t.Errorf("net-1 changed by a net-2 removal: %+v", got)
+	}
+	// Bad target kind is refused.
+	if _, err := s.ApplyTailgateAssociations("net-3", []TailgateAssociation{a("c1", 1, "1", "A", "bogus", "x")}, nil); err == nil {
+		t.Error("bogus target kind accepted")
+	}
+}
+
+func TestTailgateMyPhone(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	if p, err := s.LoadTailgateMyPhone("KD4VVC"); err != nil || p != nil {
+		t.Fatalf("LoadTailgateMyPhone (absent) = %+v, %v", p, err)
+	}
+	at := time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)
+	if err := s.SaveTailgateMyPhone(TailgateMyPhone{Callsign: "KD4VVC", Extension: "2101", UpdatedAt: at}); err != nil {
+		t.Fatalf("SaveTailgateMyPhone: %v", err)
+	}
+	if err := s.SaveTailgateMyPhone(TailgateMyPhone{Callsign: "KD4VVC", Extension: "2102", UpdatedAt: at.Add(time.Minute)}); err != nil {
+		t.Fatalf("SaveTailgateMyPhone (replace): %v", err)
+	}
+	p, err := s.LoadTailgateMyPhone("KD4VVC")
+	if err != nil || p == nil || p.Extension != "2102" || !p.UpdatedAt.Equal(at.Add(time.Minute)) {
+		t.Fatalf("LoadTailgateMyPhone = %+v, %v", p, err)
+	}
+	if err := s.DeleteTailgateMyPhone("KD4VVC"); err != nil {
+		t.Fatalf("DeleteTailgateMyPhone: %v", err)
+	}
+	if p, _ := s.LoadTailgateMyPhone("KD4VVC"); p != nil {
+		t.Errorf("my phone still present after delete: %+v", p)
+	}
+}
+
+func TestTailgateCallLogClaim(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	at := time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)
+	first, err := s.ClaimTailgateCallLog("b-9", "ended", "net-1", at)
+	if err != nil || !first {
+		t.Fatalf("first claim = %v, %v; want true", first, err)
+	}
+	again, err := s.ClaimTailgateCallLog("b-9", "ended", "net-1", at)
+	if err != nil || again {
+		t.Fatalf("second claim = %v, %v; want false", again, err)
+	}
+	other, err := s.ClaimTailgateCallLog("b-9", "bridged", "net-1", at)
+	if err != nil || !other {
+		t.Fatalf("other phase claim = %v, %v; want true", other, err)
 	}
 }

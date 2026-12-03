@@ -1,0 +1,220 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { get } from 'svelte/store';
+import {
+	tailgateState,
+	tailgateLink,
+	tailgateClock,
+	tailgateNetLinks,
+	tailgateAssociations,
+	lastCallFrom,
+	handleTailgateMessage,
+	refreshTailgateState,
+	resetTailgateStore,
+	tgNow,
+	emptyTailgateState
+} from './tailgate';
+import type { TailgateState, TailgateRole } from '#lib/types.js';
+import { api } from '#lib/api.js';
+
+const ROLE: TailgateRole = {
+	id: 12,
+	number: '1012',
+	name: 'SAG 2',
+	kind: 'sag',
+	lane: 'SAG',
+	priority: 0,
+	holder: { kind: 'extension', extension: '2109', operator: 'Rosa Diaz', callsign: 'KF4XYZ', licensed: true, label: '', state: '', since: 1764760000 },
+	next: 'NET CTRL 1000'
+};
+
+function linkedState(): TailgateState {
+	const s = emptyTailgateState();
+	return {
+		...s,
+		link: { ...s.link, linked: true, state: 'ok', name: 'tg-ride', transport: 'tls', encrypted: true, pingMs: 1000 },
+		node: { name: 'tg-ride', prefix: '445', pbxUp: true, startedAt: 1764740000 },
+		event: { id: 3, name: 'Spring Ride 2026', short: 'SPRING RIDE', active: true, day: 1, days: 2 },
+		roles: [ROLE],
+		presence: [
+			{ number: '2001', state: 'online', lastSeen: 1, since: 1 },
+			{ number: '2109', state: 'online', lastSeen: 1764770700, since: 1764760100 }
+		],
+		calls: [{ id: 'b-1', parties: [{ number: '2101', role: '', roleNumber: '', state: 'up' }], startedAt: 1764770650 }],
+		phones: [{ number: '2101', name: "Maria's desk", operatorCallsign: 'KD4VVC', enabled: true }],
+		asOf: 1764770712,
+		receivedAt: '2026-12-03T13:05:12Z',
+		epoch: 1
+	};
+}
+
+beforeEach(() => {
+	resetTailgateStore();
+});
+
+describe('handleTailgateMessage', () => {
+	it('starts empty and unlinked', () => {
+		const s = get(tailgateState);
+		expect(s.link.linked).toBe(false);
+		expect(s.link.state).toBe('unlinked');
+		expect(s.roles).toEqual([]);
+	});
+
+	it('snapshot replaces the whole state', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 1000);
+		const s = get(tailgateState);
+		expect(s.roles).toHaveLength(1);
+		expect(s.epoch).toBe(1);
+		expect(get(tailgateLink).state).toBe('ok');
+
+		const next = { ...linkedState(), roles: [], calls: [], epoch: 2 };
+		handleTailgateMessage('tailgate_snapshot', { state: next }, 2000);
+		expect(get(tailgateState).roles).toEqual([]);
+		expect(get(tailgateState).calls).toEqual([]);
+		expect(get(tailgateState).epoch).toBe(2);
+	});
+
+	it('normalises null lists from a snapshot', () => {
+		const s = { ...linkedState(), roles: null, calls: null } as unknown as TailgateState;
+		handleTailgateMessage('tailgate_snapshot', { state: s }, 0);
+		expect(get(tailgateState).roles).toEqual([]);
+		expect(get(tailgateState).calls).toEqual([]);
+	});
+
+	it('roles, calls and phones replace their lists', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 0);
+		handleTailgateMessage('tailgate_roles', { roles: [{ ...ROLE, number: '1013', name: 'SAG 3' }], asOf: 1764770720 }, 0);
+		expect(get(tailgateState).roles.map((r) => r.number)).toEqual(['1013']);
+		expect(get(tailgateState).asOf).toBe(1764770720);
+
+		handleTailgateMessage('tailgate_calls', { calls: [], asOf: 1764770721 }, 0);
+		expect(get(tailgateState).calls).toEqual([]);
+
+		handleTailgateMessage('tailgate_phones', { phones: [], asOf: 1764770722 }, 0);
+		expect(get(tailgateState).phones).toEqual([]);
+		expect(get(tailgateState).asOf).toBe(1764770722);
+	});
+
+	it('presence upserts by number', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 0);
+		handleTailgateMessage(
+			'tailgate_presence',
+			{
+				presence: [
+					{ number: '2109', state: 'offline', lastSeen: 1764770700, since: 1764770716 },
+					{ number: '2300', state: 'online', lastSeen: 5, since: 5 }
+				],
+				asOf: 1764770716
+			},
+			0
+		);
+		const p = get(tailgateState).presence;
+		expect(p).toHaveLength(3);
+		expect(p.find((x) => x.number === '2109')?.state).toBe('offline');
+		expect(p.find((x) => x.number === '2001')?.state).toBe('online');
+		expect(p.find((x) => x.number === '2300')).toBeTruthy();
+	});
+
+	it('link merges link, node and event', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 0);
+		const link = { ...linkedState().link, state: 'reconnecting' as const };
+		handleTailgateMessage('tailgate_link', { link, node: { name: 'tg-ride', prefix: '445', pbxUp: false, startedAt: 1 }, event: null }, 0);
+		const s = get(tailgateState);
+		expect(s.link.state).toBe('reconnecting');
+		expect(s.node?.pbxUp).toBe(false);
+		expect(s.event).toBeNull();
+		expect(s.roles).toHaveLength(1); // a link change keeps the last data
+	});
+
+	it('an unlinked link clears everything Tailgate said', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 0);
+		handleTailgateMessage('tailgate_link', { link: emptyTailgateState().link, node: null, event: null }, 0);
+		const s = get(tailgateState);
+		expect(s.link.linked).toBe(false);
+		expect(s.roles).toEqual([]);
+		expect(s.presence).toEqual([]);
+		expect(s.calls).toEqual([]);
+		expect(s.phones).toEqual([]);
+	});
+
+	it('keeps callfrom, net links and associations', () => {
+		handleTailgateMessage(
+			'tailgate_callfrom',
+			{ ref: 'n-7f3a', state: 'bridged', callId: 'b-9', netId: 'net-1', associationId: 'a1', roleNumber: '1012', roleName: 'SAG 2', from: '2101' },
+			0
+		);
+		expect(get(lastCallFrom)?.callId).toBe('b-9');
+
+		const link = { netId: 'net-1', eventId: 3, eventName: 'Spring Ride 2026', eventShort: 'SPRING RIDE', linkedBy: 'Maria', linkedAt: '2026-12-03T13:00:00Z' };
+		handleTailgateMessage('tailgate_net_link', { netId: 'net-1', eventLink: link }, 0);
+		expect(get(tailgateNetLinks).get('net-1')?.eventId).toBe(3);
+		handleTailgateMessage('tailgate_net_link', { netId: 'net-1', eventLink: null }, 0);
+		expect(get(tailgateNetLinks).get('net-1')).toBeNull();
+
+		handleTailgateMessage('tailgate_associations', { netId: 'net-1', associations: null }, 0);
+		expect(get(tailgateAssociations).get('net-1')).toEqual([]);
+	});
+
+	it('ignores malformed and unknown messages', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 0);
+		handleTailgateMessage('tailgate_roles', null, 0);
+		handleTailgateMessage('tailgate_snapshot', {}, 0);
+		handleTailgateMessage('tailgate_mystery', { x: 1 }, 0);
+		expect(get(tailgateState).roles).toHaveLength(1);
+	});
+});
+
+describe('tgNow', () => {
+	it('estimates Tailgate time from the last asOf and local elapsed time', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 10_000);
+		expect(get(tailgateClock)).toEqual({ asOf: 1764770712, atMs: 10_000 });
+		expect(tgNow(get(tailgateClock), 10_000)).toBe(1764770712);
+		expect(tgNow(get(tailgateClock), 25_500)).toBe(1764770727.5);
+	});
+
+	it('re-anchors on every message that carries asOf', () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, 0);
+		handleTailgateMessage('tailgate_calls', { calls: [], asOf: 1764770800 }, 50_000);
+		expect(tgNow(get(tailgateClock), 52_000)).toBe(1764770802);
+	});
+
+	it('is 0 before Tailgate has said anything', () => {
+		expect(tgNow(get(tailgateClock), 99_000)).toBe(0);
+	});
+});
+
+describe('refreshTailgateState', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('replaces the store with the REST mirror', async () => {
+		vi.spyOn(api, 'tailgateState').mockResolvedValue(linkedState());
+		await refreshTailgateState();
+		expect(get(tailgateState).roles).toHaveLength(1);
+		expect(get(tailgateState).link.state).toBe('ok');
+	});
+
+	it('re-applies WS deltas that arrive while the fetch is in flight', async () => {
+		let resolve!: (s: TailgateState) => void;
+		vi.spyOn(api, 'tailgateState').mockReturnValue(new Promise<TailgateState>((r) => (resolve = r)));
+		const p = refreshTailgateState();
+		// Presence for 2109 goes offline over WS after the server built the
+		// REST response (which still says online).
+		handleTailgateMessage('tailgate_presence', {
+			presence: [{ number: '2109', state: 'offline', lastSeen: 1764770720, since: 1764770720 }],
+			asOf: 1764770720
+		});
+		resolve(linkedState());
+		await p;
+		const p2109 = get(tailgateState).presence.find((x) => x.number === '2109');
+		expect(p2109?.state).toBe('offline');
+		expect(get(tailgateState).roles).toHaveLength(1);
+	});
+
+	it('keeps the current state when the fetch fails', async () => {
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() });
+		vi.spyOn(api, 'tailgateState').mockRejectedValue(new Error('503'));
+		await refreshTailgateState();
+		expect(get(tailgateState).link.state).toBe('ok');
+	});
+});

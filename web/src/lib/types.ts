@@ -1917,3 +1917,207 @@ export interface RawPacket {
 	path: APRSAddress[];
 	packet: Record<string, unknown>;
 }
+
+// --- Tailgate (internal/tailgate, tailgate-app-v1 link) ---
+// camelCase views of Tailgate's live state, served by GET /api/tailgate/state
+// and the tailgate_* WebSocket messages. Lists are never null.
+
+export type TailgateLinkState = 'unlinked' | 'connecting' | 'ok' | 'reconnecting' | 'down' | 'revoked' | 'stopped';
+
+export interface TailgateLinkView {
+	linked: boolean;
+	state: TailgateLinkState;
+	stopReason: string;
+	name: string;
+	prefix: string;
+	version: string;
+	fingerprint: string; // Tailgate's key, XXXX-XXXX
+	transport: 'tls' | 'plain' | '';
+	encrypted: boolean;
+	certPin: string; // display XXXX-XXXX
+	hostAllowsPlain: boolean;
+	appAllowsPlain: boolean;
+	scopes: string[];
+	pingMs: number;
+	lastFrameAt: string | null; // Nymeria clock
+	lastHelloAt: string | null;
+	rttMs: number;
+	notice: string;
+}
+
+export interface TailgateNode {
+	name: string;
+	prefix: string;
+	pbxUp: boolean;
+	startedAt: number; // Tailgate clock, unix s
+}
+
+export interface TailgateEvent {
+	id: number;
+	name: string;
+	short: string;
+	active: boolean;
+	day: number; // 1-based today, 0 outside the event's days
+	days: number;
+}
+
+export type TailgateHolderKind = 'extension' | 'person' | 'outside';
+
+export interface TailgateHolder {
+	kind: TailgateHolderKind;
+	extension: string;
+	operator: string;
+	callsign: string;
+	licensed: boolean;
+	label: string; // outside
+	state: string; // outside: up | down | not_up | off | unknown
+	since: number;
+}
+
+export interface TailgateRole {
+	id: number;
+	number: string;
+	name: string;
+	kind: string; // net_control | sag | rest_stop | medical | field | other | outside_line
+	lane: string;
+	priority: number;
+	holder: TailgateHolder | null;
+	next: string;
+}
+
+export interface TailgatePresence {
+	number: string;
+	state: 'online' | 'offline' | 'unknown';
+	lastSeen: number;
+	since: number;
+}
+
+export interface TailgateParty {
+	number: string;
+	role: string;
+	roleNumber: string;
+	state: string; // "ringing" (any case) is ringing; anything else answered
+}
+
+export interface TailgateCall {
+	id: string;
+	parties: TailgateParty[];
+	startedAt: number;
+}
+
+export interface TailgatePhone {
+	number: string;
+	name: string;
+	operatorCallsign: string;
+	enabled: boolean;
+}
+
+export interface TailgateState {
+	link: TailgateLinkView;
+	node: TailgateNode | null;
+	event: TailgateEvent | null;
+	roles: TailgateRole[];
+	presence: TailgatePresence[];
+	calls: TailgateCall[];
+	phones: TailgatePhone[];
+	asOf: number; // Tailgate clock, unix s
+	receivedAt: string | null; // Nymeria clock of the last hello
+	epoch: number; // +1 per hello
+}
+
+/** A net linked to a Tailgate event (many nets may link to one event). */
+export interface NetEventLink {
+	netId: string;
+	eventId: number;
+	eventName: string;
+	eventShort: string;
+	linkedBy: string;
+	linkedAt: string;
+}
+
+export type TailgateTargetKind = 'tactical' | 'checkpoint' | 'checkin';
+
+/** A Tailgate role matched to a net station. */
+export interface TailgateAssociation {
+	id: string;
+	netId: string;
+	roleId: number;
+	roleNumber: string;
+	roleName: string;
+	targetKind: TailgateTargetKind;
+	targetRef: string;
+	reason: string;
+	createdBy: string;
+	createdAt: string;
+}
+
+export interface MyPhoneView {
+	callsign: string;
+	extension: string | null;
+	canRemember: boolean;
+}
+
+export type PhoneStatusKey = 'down' | 'not_up' | 'on_call' | 'ringing' | 'ready' | 'unknown' | 'unstaffed' | 'off' | 'outside';
+
+/** A role's phone status, in Tailgate's own words (apps.md §7.3). */
+export interface PhoneStatus {
+	key: PhoneStatusKey;
+	word: string;
+	detail: string;
+	since?: number;
+}
+
+export type TailgateCallFromState =
+	| 'ringing_caller'
+	| 'caller_answered'
+	| 'bridged'
+	| 'no_answer'
+	| 'failed'
+	| 'lost'; // Nymeria-only: the stream reconnected mid-dial
+
+// WebSocket payloads (msg.data).
+export interface TailgateLinkMsg {
+	link: TailgateLinkView;
+	node: TailgateNode | null;
+	event: TailgateEvent | null;
+}
+export interface TailgateSnapshotMsg {
+	state: TailgateState;
+}
+export interface TailgateRolesMsg {
+	roles: TailgateRole[];
+	asOf: number;
+}
+export interface TailgatePresenceMsg {
+	presence: TailgatePresence[]; // changed entries only: upsert by number
+	asOf: number;
+}
+export interface TailgateCallsMsg {
+	calls: TailgateCall[];
+	asOf: number;
+}
+export interface TailgatePhonesMsg {
+	phones: TailgatePhone[];
+	asOf: number;
+}
+/** Sent only to the user who placed the call. */
+export interface TailgateCallFromMsg {
+	ref: string;
+	state: TailgateCallFromState;
+	callId?: string;
+	error?: string; // busy | unreachable | pbx_down | internal
+	netId: string;
+	associationId: string;
+	roleNumber: string;
+	roleName: string;
+	from: string;
+}
+export type TailgateCallFrom = TailgateCallFromMsg;
+export interface TailgateNetLinkMsg {
+	netId: string;
+	eventLink: NetEventLink | null;
+}
+export interface TailgateAssociationsMsg {
+	netId: string;
+	associations: TailgateAssociation[];
+}

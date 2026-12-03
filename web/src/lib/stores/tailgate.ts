@@ -1,0 +1,295 @@
+// Tailgate live state (internal/tailgate): the server's mirror of the
+// paired Tailgate node, kept current by tailgate_* WebSocket messages and
+// refetched over REST on every (re)connect (the hub has no on-connect push).
+import { writable, derived, get } from 'svelte/store';
+import { api } from '#lib/api.js';
+import type { WSClient } from '#lib/ws.js';
+import { wsClient } from './stations';
+import { connectionState } from './ui';
+import type {
+	TailgateState,
+	TailgateLinkView,
+	TailgatePresence,
+	TailgateCallFrom,
+	NetEventLink,
+	TailgateAssociation,
+	MyPhoneView,
+	TailgateLinkMsg,
+	TailgateSnapshotMsg,
+	TailgateRolesMsg,
+	TailgatePresenceMsg,
+	TailgateCallsMsg,
+	TailgatePhonesMsg,
+	TailgateNetLinkMsg,
+	TailgateAssociationsMsg
+} from '#lib/types.js';
+
+export function emptyLinkView(): TailgateLinkView {
+	return {
+		linked: false,
+		state: 'unlinked',
+		stopReason: '',
+		name: '',
+		prefix: '',
+		version: '',
+		fingerprint: '',
+		transport: '',
+		encrypted: false,
+		certPin: '',
+		hostAllowsPlain: false,
+		appAllowsPlain: false,
+		scopes: [],
+		pingMs: 0,
+		lastFrameAt: null,
+		lastHelloAt: null,
+		rttMs: 0,
+		notice: ''
+	};
+}
+
+export function emptyTailgateState(): TailgateState {
+	return {
+		link: emptyLinkView(),
+		node: null,
+		event: null,
+		roles: [],
+		presence: [],
+		calls: [],
+		phones: [],
+		asOf: 0,
+		receivedAt: null,
+		epoch: 0
+	};
+}
+
+/** The whole mirror. */
+export const tailgateState = writable<TailgateState>(emptyTailgateState());
+
+/** The link (state, transport, scopes…). */
+export const tailgateLink = derived(tailgateState, ($s) => $s.link);
+
+/**
+ * Anchor for Tailgate's clock: the last `asOf` and the local time it
+ * arrived. Status rules ("Not up" after 5 min) need Tailgate's clock, not
+ * the browser's.
+ */
+export const tailgateClock = writable<{ asOf: number; atMs: number }>({ asOf: 0, atMs: 0 });
+
+/** Net id → its Tailgate event link (null: explicitly unlinked). */
+export const tailgateNetLinks = writable<Map<string, NetEventLink | null>>(new Map());
+
+/** Net id → its role ↔ station matches. */
+export const tailgateAssociations = writable<Map<string, TailgateAssociation[]>>(new Map());
+
+/** The signed-in operator's own Tailgate phone. */
+export const myPhone = writable<MyPhoneView>({ callsign: '', extension: null, canRemember: false });
+
+/** Last call progress for this user (tailgate_callfrom is sent only to the dialler). */
+export const lastCallFrom = writable<TailgateCallFrom | null>(null);
+
+/** Tailgate's current time estimate (unix s, fractional); 0 before any state. */
+export function tgNow(clock = get(tailgateClock), nowMs = Date.now()): number {
+	if (!clock.asOf) return 0;
+	return clock.asOf + (nowMs - clock.atMs) / 1000;
+}
+
+function list<T>(v: T[] | null | undefined): T[] {
+	return Array.isArray(v) ? v : [];
+}
+
+function normalizeState(s: TailgateState): TailgateState {
+	return {
+		...emptyTailgateState(),
+		...s,
+		link: { ...emptyLinkView(), ...s.link, scopes: list(s.link?.scopes) },
+		roles: list(s.roles),
+		presence: list(s.presence),
+		calls: list(s.calls),
+		phones: list(s.phones)
+	};
+}
+
+function anchor(asOf: number | undefined, nowMs: number): void {
+	if (typeof asOf === 'number' && asOf > 0) tailgateClock.set({ asOf, atMs: nowMs });
+}
+
+function upsertPresence(cur: TailgatePresence[], changed: TailgatePresence[]): TailgatePresence[] {
+	const out = [...cur];
+	for (const p of changed) {
+		const i = out.findIndex((x) => x.number === p.number);
+		if (i >= 0) out[i] = p;
+		else out.push(p);
+	}
+	return out;
+}
+
+function isObj(v: unknown): v is Record<string, unknown> {
+	return typeof v === 'object' && v !== null;
+}
+
+/**
+ * Apply one tailgate_* WebSocket payload. Exported for tests; the store's
+ * WS handlers are the only other caller.
+ */
+export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.now()): void {
+	if (!isObj(data)) return;
+	if (inFlight && MIRROR_TYPES.has(type)) inFlight.push({ type, data });
+	switch (type) {
+		case 'tailgate_snapshot': {
+			const d = data as unknown as TailgateSnapshotMsg;
+			if (!isObj(d.state)) return;
+			const s = normalizeState(d.state);
+			tailgateState.set(s);
+			anchor(s.asOf, nowMs);
+			break;
+		}
+		case 'tailgate_link': {
+			const d = data as unknown as TailgateLinkMsg;
+			if (!isObj(d.link)) return;
+			const link = { ...emptyLinkView(), ...d.link, scopes: list(d.link.scopes) };
+			if (!link.linked) {
+				// Unlinked: nothing Tailgate said earlier applies any more.
+				tailgateState.set({ ...emptyTailgateState(), link });
+				tailgateClock.set({ asOf: 0, atMs: 0 });
+				return;
+			}
+			tailgateState.update((s) => ({ ...s, link, node: d.node ?? null, event: d.event ?? null }));
+			break;
+		}
+		case 'tailgate_roles': {
+			const d = data as unknown as TailgateRolesMsg;
+			if (!Array.isArray(d.roles)) return;
+			tailgateState.update((s) => ({ ...s, roles: d.roles, asOf: d.asOf || s.asOf }));
+			anchor(d.asOf, nowMs);
+			break;
+		}
+		case 'tailgate_presence': {
+			const d = data as unknown as TailgatePresenceMsg;
+			if (!Array.isArray(d.presence)) return;
+			tailgateState.update((s) => ({ ...s, presence: upsertPresence(s.presence, d.presence), asOf: d.asOf || s.asOf }));
+			anchor(d.asOf, nowMs);
+			break;
+		}
+		case 'tailgate_calls': {
+			const d = data as unknown as TailgateCallsMsg;
+			if (!Array.isArray(d.calls)) return;
+			tailgateState.update((s) => ({ ...s, calls: d.calls, asOf: d.asOf || s.asOf }));
+			anchor(d.asOf, nowMs);
+			break;
+		}
+		case 'tailgate_phones': {
+			const d = data as unknown as TailgatePhonesMsg;
+			if (!Array.isArray(d.phones)) return;
+			tailgateState.update((s) => ({ ...s, phones: d.phones, asOf: d.asOf || s.asOf }));
+			anchor(d.asOf, nowMs);
+			break;
+		}
+		case 'tailgate_callfrom': {
+			const d = data as unknown as TailgateCallFrom;
+			if (typeof d.ref !== 'string' || typeof d.state !== 'string') return;
+			lastCallFrom.set(d);
+			break;
+		}
+		case 'tailgate_net_link': {
+			const d = data as unknown as TailgateNetLinkMsg;
+			if (typeof d.netId !== 'string') return;
+			tailgateNetLinks.update((m) => new Map(m).set(d.netId, d.eventLink ?? null));
+			break;
+		}
+		case 'tailgate_associations': {
+			const d = data as unknown as TailgateAssociationsMsg;
+			if (typeof d.netId !== 'string') return;
+			tailgateAssociations.update((m) => new Map(m).set(d.netId, list(d.associations)));
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+/** WS messages that change the mirror (replayed over a REST refresh). */
+const MIRROR_TYPES = new Set([
+	'tailgate_snapshot',
+	'tailgate_link',
+	'tailgate_roles',
+	'tailgate_presence',
+	'tailgate_calls',
+	'tailgate_phones'
+]);
+
+/**
+ * Mirror messages received while a REST refresh is in flight. The REST
+ * response may predate them (presence is sent as upserts only, so a lost
+ * delta would stay wrong until the next hello); they are replayed, in
+ * arrival order, on top of the response. Replaying one the response
+ * already includes is harmless: each message sets values, it never
+ * accumulates.
+ */
+let inFlight: { type: string; data: unknown }[] | null = null;
+
+/** Fetch the whole mirror over REST (load and every WS reconnect). */
+export async function refreshTailgateState(): Promise<void> {
+	const buffered: { type: string; data: unknown }[] = [];
+	const outer = inFlight;
+	inFlight = buffered;
+	try {
+		const s = await api.tailgateState();
+		if (inFlight !== buffered) return; // a newer refresh owns the store
+		const nowMs = Date.now();
+		tailgateState.set(normalizeState(s));
+		anchor(s.asOf, nowMs);
+		inFlight = null;
+		for (const m of buffered) handleTailgateMessage(m.type, m.data, nowMs);
+	} catch {
+		// 503 (not set up) or the server is unreachable: keep what we have.
+	} finally {
+		if (inFlight === buffered) {
+			// Failed: an older refresh still in flight inherits what we saw.
+			if (outer) outer.push(...buffered);
+			inFlight = outer;
+		}
+	}
+}
+
+const TYPES = [
+	'tailgate_snapshot',
+	'tailgate_link',
+	'tailgate_roles',
+	'tailgate_presence',
+	'tailgate_calls',
+	'tailgate_phones',
+	'tailgate_callfrom',
+	'tailgate_net_link',
+	'tailgate_associations'
+] as const;
+
+const initialized = new WeakSet<WSClient>();
+
+/**
+ * Wire a WebSocket client to the store (idempotent per client; the
+ * dashboard has its own client).
+ */
+export function initTailgateStore(client: WSClient = wsClient): void {
+	if (initialized.has(client)) return;
+	initialized.add(client);
+	for (const t of TYPES) {
+		client.on(t, (msg) => handleTailgateMessage(t, msg.data));
+	}
+	let prev = get(connectionState);
+	connectionState.subscribe((s) => {
+		if (s === 'connected' && prev !== 'connected') void refreshTailgateState();
+		prev = s;
+	});
+	void refreshTailgateState();
+}
+
+/** Test helper: back to an empty, unlinked store. */
+export function resetTailgateStore(): void {
+	inFlight = null;
+	tailgateState.set(emptyTailgateState());
+	tailgateClock.set({ asOf: 0, atMs: 0 });
+	tailgateNetLinks.set(new Map());
+	tailgateAssociations.set(new Map());
+	myPhone.set({ callsign: '', extension: null, canRemember: false });
+	lastCallFrom.set(null);
+}

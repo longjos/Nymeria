@@ -19,7 +19,8 @@ import type {
 	ReadbackInput, RelayInput, RideETAInput, CancelInput, CreateMedicalInput, MedicalETAInput,
 	OnSceneInput, DepartInput, ReleaseInput,
 	HandoffItem, ShiftHandoff, ShiftBriefing, CloseoutStatus, Accounting,
-	StationClosure, CourseConfig, ShutoffPoint, RiderException, SweepReport, StationView, SweepPosition
+	StationClosure, CourseConfig, ShutoffPoint, RiderException, SweepReport, StationView, SweepPosition,
+	TailgateState
 } from './types';
 
 const BASE = '/api';
@@ -339,6 +340,9 @@ export const api = {
 
 	// NWS Alerts (internal/wxalert)
 	wxAlerts: () => get<WxSnapshot>('/wx/alerts'),
+
+	// Tailgate app link: the server's mirror of the paired Tailgate (Observer+)
+	tailgateState: () => get<TailgateState>('/tailgate/state'),
 	wxAlert: (id: string) => get<{ alert: WxAlert; history: WxAlert[] }>(`/wx/alerts/${encodeURIComponent(id)}`),
 	ackWxAlert: (id: string) => post<void>(`/wx/alerts/${encodeURIComponent(id)}/ack`, {}),
 	ackWxAlertForNet: (id: string) => post<WxAlert>(`/wx/alerts/${encodeURIComponent(id)}/ack-net`, {}),

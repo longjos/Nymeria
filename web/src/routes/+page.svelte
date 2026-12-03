@@ -62,6 +62,7 @@
 		wxFootprint, wxFootprintPreview, wxFocusAlertId, wxSelectedAlertId, openWxAlert, wxMinute,
 		wxAlertsById
 	} from '#lib/stores/wxAlerts.js';
+	import { initTailgateStore } from '#lib/stores/tailgate.js';
 	import { tierMeta } from '#lib/wxAlertMeta.js';
 	import { countdown } from '#lib/wxAlertTime.js';
 	import WxTierGlyph from '#lib/components/WxTierGlyph.svelte';
@@ -198,6 +199,7 @@
 			initBulletinStore();
 			initWeatherStore();
 			initWxAlertStore();
+			initTailgateStore();
 			initRideStore();
 			initPacketStore();
 			loadW3WStatus();

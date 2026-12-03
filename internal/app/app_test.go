@@ -317,3 +317,57 @@ func TestNewBootsWithWxAlertsEnabled(t *testing.T) {
 		t.Errorf("settings.wxAlerts = %+v", settings.WxAlerts)
 	}
 }
+
+// TestNewBootsWithNoTailgateLink: with no stored link the Tailgate service
+// stays idle and the state endpoint says unlinked.
+func TestNewBootsWithNoTailgateLink(t *testing.T) {
+	cfg := testConfig(t)
+	a, err := New(Options{Config: cfg, ConfigPath: filepath.Join(t.TempDir(), "nymeria.yaml"), Version: "test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := a.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	}()
+
+	tok := loginToken(t, a.Handler(), "Maria")
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/tailgate/state", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	a.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/tailgate/state = %d: %s", rr.Code, rr.Body)
+	}
+	var st struct {
+		Link struct {
+			Linked bool   `json:"linked"`
+			State  string `json:"state"`
+		} `json:"link"`
+		Roles []any `json:"roles"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Link.Linked || st.Link.State != "unlinked" || st.Roles == nil {
+		t.Errorf("state = %s", rr.Body)
+	}
+}
+
+func TestTailgateInstallName(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"kd4vvc-9", "NYMERIA-KD4VVC-9"},
+		{"N0CALL", "NYMERIA-N0CALL"},
+		{"", "NYMERIA"},
+		{"  ", "NYMERIA"},
+		{"w4 abc/p", "NYMERIA-W4ABCP"},
+		{"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "NYMERIA-ABCDEFGHIJKLMNOPQRSTUVWX"},
+	} {
+		if got := tailgateInstallName(tc.in); got != tc.want {
+			t.Errorf("tailgateInstallName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

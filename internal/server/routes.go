@@ -58,6 +58,7 @@ func (s *Server) routes() {
 			r.Get("/operations", s.handleGetOperations)
 			r.Get("/operations/{id}", s.handleGetOperation)
 			r.Get("/activity", s.handleGetActivity)
+			r.Get("/tailgate/state", s.handleGetTailgateState)
 			r.Get("/activity/export", s.handleExportActivityCSV)
 
 			// Weather
