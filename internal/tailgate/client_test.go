@@ -391,6 +391,11 @@ func TestClientHungNodeTimesOut(t *testing.T) {
 	if err == nil || time.Since(start) > 2*time.Second {
 		t.Errorf("hung node: err %v after %v", err, time.Since(start))
 	}
+	// Unreachable, and still a timeout: a timed-out dial's outcome is
+	// unknown (Tailgate may ring), unlike a refused connection.
+	if !errors.Is(err, tailgate.ErrUnreachable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("hung node error %v: want ErrUnreachable wrapping the deadline", err)
+	}
 }
 
 func TestClientStreamOpenVerifiesHeader(t *testing.T) {

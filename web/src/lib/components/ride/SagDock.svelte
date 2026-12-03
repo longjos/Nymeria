@@ -47,6 +47,7 @@
 	import RideTierGlyph from '../RideTierGlyph.svelte';
 	import ReasonDialog from '../ReasonDialog.svelte';
 	import PhoneChip from '../tailgate/PhoneChip.svelte';
+	import TailgateDegradedLine from '../tailgate/TailgateDegradedLine.svelte';
 	import { phoneBook, callBlocked, requestCall } from '#lib/stores/tailgate.js';
 
 	let {
@@ -1248,6 +1249,9 @@
 	{#if !$sagBoard}
 		<p class="sd-muted">Loading SAG…</p>
 	{:else}
+		<!-- Tailgate degraded mode (#131): said once, first in the dock body -->
+		<TailgateDegradedLine variant="dock" />
+
 		{#if vehicleCount === 0}
 			<!-- An absence that matters: no units means every request below is
 			     unanswerable, and that is a fact, not a quiet empty list. -->

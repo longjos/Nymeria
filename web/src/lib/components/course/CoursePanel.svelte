@@ -11,6 +11,7 @@
 	import { activeNet } from '#lib/stores/netcontrol.js';
 	import { courseRequestedTab } from '#lib/stores/ui.js';
 	import RestStopBoard from './RestStopBoard.svelte';
+	import TailgateDegradedLine from '../tailgate/TailgateDegradedLine.svelte';
 	import ShutoffBoard from './ShutoffBoard.svelte';
 	import SweepTab from './SweepTab.svelte';
 	import RiderExceptionLog from './RiderExceptionLog.svelte';
@@ -105,6 +106,8 @@
 					<button class="btn-secondary" onclick={() => onNavigateTab?.('locations')}>Open Locations</button>
 				</div>
 			{:else}
+				<!-- Tailgate degraded mode (#131): said once, above the stop list -->
+				<TailgateDegradedLine />
 				<RestStopBoard
 					stations={$courseStations}
 					config={$courseState?.config ?? null}

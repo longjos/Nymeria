@@ -15,6 +15,7 @@
 import type { NetCheckIn, NetEventLink, PhoneStatus, PhoneStatusKey, TailgateAssociation, TailgateHolder, TailgateState } from '#lib/types.js';
 import { roleStatus } from './status.js';
 import { baseCall } from './match.js';
+import { degradedState } from './degraded.js';
 import { phonesOn, seatsForNet, seatForCheckIn, seatForStation, seatsForCheckpoint, type Seat } from './resolve.js';
 
 /** A chip's look: a status key, or `stale` ("☎ ?": link down / phone system offline). */
@@ -190,6 +191,11 @@ export interface PhoneBookInput {
 	nowSec: number;
 	/** Formats a Nymeria ISO time as "13:05". */
 	fmt: (iso: string) => string;
+	/**
+	 * The link was down (or Nymeria restarted) and no fresh hello snapshot
+	 * has come since: every chip stays "☎ ?" until it does (#131).
+	 */
+	awaitingSnapshot?: boolean;
 }
 
 function hhmm(iso: string): string {
@@ -210,9 +216,10 @@ export function buildPhoneBook(i: PhoneBookInput): PhoneBook {
 	if (!on) return emptyPhoneBook();
 	const fmt = i.fmt ?? hhmm;
 	const asOf = s.link.lastFrameAt ? fmt(s.link.lastFrameAt) : '';
-	const linkGone = s.link.state === 'down' || s.link.state === 'connecting';
-	const linkWhy = asOf ? `Tailgate not heard since ${asOf}` : 'Tailgate not heard';
-	const pbxDown = s.node?.pbxUp === false;
+	// System-wide states (link down, connecting, catching up, phone system
+	// offline) are said once, in a line above the list (degraded.ts); every
+	// chip collapses to "☎ ?" so rows keep their layout.
+	const degraded = degradedState({ link: s.link, node: s.node, awaitingSnapshot: i.awaitingSnapshot, fmt })?.chipReason ?? null;
 
 	const seats = seatsForNet({ associations: i.associations, roles: s.roles, checkIns: i.checkIns });
 	const bySeat = new Map<string, PhoneChipView>();
@@ -220,13 +227,6 @@ export function buildPhoneBook(i: PhoneBookInput): PhoneBook {
 	for (const seat of seats) {
 		if (!seat.role) continue;
 		const status = roleStatus(seat.role, s, i.nowSec);
-		// System-wide states are said once (a line above the list); every
-		// chip collapses to "☎ ?" so rows keep their layout.
-		const degraded = linkGone
-			? linkWhy
-			: pbxDown && status.key === 'unknown' && status.word === 'Unknown'
-				? "Tailgate's phone system is offline"
-				: null;
 		const chip = buildChip(seat, status, { degraded, asOf, nowSec: i.nowSec });
 		if (!chip) continue;
 		bySeat.set(seat.association.id, chip);

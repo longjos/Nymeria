@@ -11,6 +11,7 @@ import { connectionState } from './ui';
 import { activeNet, checkIns } from './netcontrol';
 import { secondClock, startClock } from './clock';
 import { buildPhoneBook, emptyPhoneBook, type PhoneBook } from '#lib/tailgate/chip.js';
+import { degradedLine, type DegradedState } from '#lib/tailgate/degraded.js';
 import type {
 	TailgateState,
 	TailgateLinkView,
@@ -94,6 +95,19 @@ export const tailgateBoardUrl = writable<string>('');
 /** The signed-in operator's own Tailgate phone. */
 export const myPhone = writable<MyPhoneView>({ callsign: '', extension: null, canRemember: false });
 
+/**
+ * The link went down (or the server's mirror reset) and no fresh snapshot
+ * has arrived since (#131). Until one does, every chip stays "☎ ?": state
+ * that trickled in meanwhile (or a link that says ok again before its
+ * hello) is never shown as current.
+ */
+export const tailgateAwaitingSnapshot = writable(false);
+
+/** Link states in which nothing Tailgate said can be trusted. */
+function linkGone(state: string): boolean {
+	return state === 'down' || state === 'connecting';
+}
+
 /** Last call progress for this user (tailgate_callfrom is sent only to the dialler). */
 export const lastCallFrom = writable<TailgateCallFrom | null>(null);
 
@@ -150,6 +164,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			if (!isObj(d.state)) return;
 			const s = normalizeState(d.state);
 			tailgateState.set(s);
+			tailgateAwaitingSnapshot.set(linkGone(s.link.state));
 			anchor(s.asOf, nowMs);
 			dispatchTray({ type: 'calls', calls: s.calls, at: nowMs });
 			break;
@@ -162,9 +177,18 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 				// Unlinked: nothing Tailgate said earlier applies any more.
 				tailgateState.set({ ...emptyTailgateState(), link });
 				tailgateClock.set({ asOf: 0, atMs: 0 });
+				tailgateAwaitingSnapshot.set(false);
 				return;
 			}
 			tailgateState.update((s) => ({ ...s, link, node: d.node ?? null, event: d.event ?? null }));
+			if (linkGone(link.state)) {
+				tailgateAwaitingSnapshot.set(true);
+			} else {
+				// Live again without a hello on this socket (a stalled stream
+				// that resumed, or a hello this browser missed): fetch the
+				// server's mirror; it restores the chips.
+				catchUpIfLive();
+			}
 			break;
 		}
 		case 'tailgate_roles': {
@@ -172,6 +196,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			if (!Array.isArray(d.roles)) return;
 			tailgateState.update((s) => ({ ...s, roles: d.roles, asOf: d.asOf || s.asOf }));
 			anchor(d.asOf, nowMs);
+			catchUpIfLive();
 			break;
 		}
 		case 'tailgate_presence': {
@@ -179,6 +204,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			if (!Array.isArray(d.presence)) return;
 			tailgateState.update((s) => ({ ...s, presence: upsertPresence(s.presence, d.presence), asOf: d.asOf || s.asOf }));
 			anchor(d.asOf, nowMs);
+			catchUpIfLive();
 			break;
 		}
 		case 'tailgate_calls': {
@@ -187,6 +213,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			tailgateState.update((s) => ({ ...s, calls: d.calls, asOf: d.asOf || s.asOf }));
 			anchor(d.asOf, nowMs);
 			dispatchTray({ type: 'calls', calls: d.calls, at: nowMs });
+			catchUpIfLive();
 			break;
 		}
 		case 'tailgate_phones': {
@@ -194,6 +221,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			if (!Array.isArray(d.phones)) return;
 			tailgateState.update((s) => ({ ...s, phones: d.phones, asOf: d.asOf || s.asOf }));
 			anchor(d.asOf, nowMs);
+			catchUpIfLive();
 			break;
 		}
 		case 'tailgate_callfrom': {
@@ -217,6 +245,19 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 		}
 		default:
 			break;
+	}
+}
+
+/**
+ * While chips wait for a fresh snapshot on a live link, fetch the server's
+ * mirror. Called on a link that says live again and on every live frame,
+ * so a failed refresh is retried by the next frame (the server sends
+ * tailgate_link only when the state changes).
+ */
+function catchUpIfLive(): void {
+	const st = get(tailgateState).link.state;
+	if ((st === 'ok' || st === 'reconnecting') && get(tailgateAwaitingSnapshot) && !inFlight) {
+		void refreshTailgateState();
 	}
 }
 
@@ -255,6 +296,7 @@ export async function refreshTailgateState(): Promise<void> {
 		const nowMs = Date.now();
 		const next = normalizeState(s);
 		tailgateState.set(next);
+		tailgateAwaitingSnapshot.set(linkGone(next.link.state));
 		anchor(s.asOf, nowMs);
 		dispatchTray({ type: 'calls', calls: next.calls, at: nowMs });
 		inFlight = null;
@@ -382,8 +424,8 @@ const phoneMinute = derived(secondClock, ($t) => Math.floor($t / 60000));
  * reads this; none works a status out itself.
  */
 export const phoneBook = derived(
-	[tailgateState, tailgateNetLinks, tailgateAssociations, activeNet, checkIns, tailgateClock, phoneMinute],
-	([$s, $links, $assocs, $net, $cis, $clock]): PhoneBook => {
+	[tailgateState, tailgateNetLinks, tailgateAssociations, activeNet, checkIns, tailgateClock, phoneMinute, tailgateAwaitingSnapshot],
+	([$s, $links, $assocs, $net, $cis, $clock, , $awaiting]): PhoneBook => {
 		if (!$net) return emptyPhoneBook();
 		return buildPhoneBook({
 			state: $s,
@@ -391,7 +433,28 @@ export const phoneBook = derived(
 			associations: $assocs.get($net.id) ?? [],
 			checkIns: $cis,
 			nowSec: tgNow($clock),
-			fmt: phoneClock
+			fmt: phoneClock,
+			awaitingSnapshot: $awaiting
+		});
+	}
+);
+
+/**
+ * The one degraded-mode line for the active net (#131), shown above the
+ * roster, the course list and the SAG dock; null when phone status can be
+ * trusted, or when phones are off for this net altogether.
+ */
+export const tailgateDegradedLine = derived(
+	[tailgateState, tailgateNetLinks, activeNet, phoneBook, tailgateAwaitingSnapshot],
+	([$s, $links, $net, $book, $awaiting]): DegradedState | null => {
+		if (!$net) return null;
+		return degradedLine({
+			link: $s.link,
+			node: $s.node,
+			awaitingSnapshot: $awaiting,
+			fmt: phoneClock,
+			netLinked: !!$links.get($net.id),
+			phonesOn: $book.on
 		});
 	}
 );
@@ -517,6 +580,7 @@ export function resetTailgateStore(): void {
 	pendingBuffers.clear();
 	tailgateState.set(emptyTailgateState());
 	tailgateClock.set({ asOf: 0, atMs: 0 });
+	tailgateAwaitingSnapshot.set(false);
 	tailgateNetLinks.set(new Map());
 	tailgateAssociations.set(new Map());
 	tailgateBoardUrl.set('');

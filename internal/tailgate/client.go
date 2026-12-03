@@ -191,7 +191,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, for
 		if errors.Is(err, ErrPinMismatch) {
 			return nil, fmt.Errorf("%w: %v", ErrPinMismatch, err)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnreachable, err) // both: callers tell a timeout (outcome unknown) from a refusal
 	}
 	return &sent{resp: resp, reqMAC: mac, plain: plain}, nil
 }

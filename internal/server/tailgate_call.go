@@ -301,7 +301,14 @@ func (s *Server) writeDialAPIError(w http.ResponseWriter, from string, ae *tailg
 	}
 }
 
+// isTimeout reports a timeout whose dial request may have reached Tailgate.
+// A timeout while still connecting is not one: nothing was sent, so
+// Tailgate cannot ring and the link is simply down.
 func isTimeout(err error) bool {
+	var oe *net.OpError
+	if errors.As(err, &oe) && oe.Op == "dial" {
+		return false
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}

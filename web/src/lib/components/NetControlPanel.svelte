@@ -54,6 +54,7 @@
 	import { netProfiles, loadNetProfiles } from '#lib/stores/netProfile.js';
 	import { closeStationChecked, plannedShutoffCount, stationsAwaitingSweep } from '#lib/stores/course.js';
 	import TailgateNetBanner from './tailgate/TailgateNetBanner.svelte';
+	import TailgateDegradedLine from './tailgate/TailgateDegradedLine.svelte';
 	import TailgateEventChip from './tailgate/TailgateEventChip.svelte';
 	import TailgateMatchSheet from './tailgate/TailgateMatchSheet.svelte';
 	import { focusNetFallback } from '#lib/tailgate/focus.js';
@@ -2900,6 +2901,8 @@
 			{:else if currentTab === 'course'}
 				<CoursePanel onFlyTo={(lat, lon, zoom) => onFlyTo?.(lat, lon, zoom)} onNavigateTab={(tab) => { currentTab = tab as Tab; }} />
 			{:else if currentTab === 'roster'}
+				<!-- Tailgate degraded mode (#131): said once, above the roster -->
+				<TailgateDegradedLine />
 				<!-- Roster header with export -->
 				{#if $activeNet && $sortedCheckIns.length > 0}
 					<div class="roster-header">

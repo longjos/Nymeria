@@ -253,13 +253,37 @@ describe('buildPhoneBook', () => {
 		expect(b.forCheckIn('c1')?.aria).toContain('Tailgate not heard since 13:05');
 	});
 
-	it("phone system offline: Unknown chips degrade, vacancy still says Needs someone", () => {
+	it('phone system offline: every chip collapses to ☎ ? (#131: the line above says why, once)', () => {
 		const s = state({ node: { name: 'tg', prefix: '', pbxUp: false, startedAt: 1000 } });
 		s.roles = [s.roles[0], { ...s.roles[1], holder: null }];
 		const b = buildPhoneBook({ state: s, netLink, associations, checkIns, nowSec: 10_000, fmt });
 		expect(b.forCheckIn('c1')?.key).toBe('stale');
 		expect(b.forCheckIn('c1')?.aria).toContain("Tailgate's phone system is offline");
-		expect(b.forCheckpoint('cp3')[0].word).toBe('Needs someone');
+		expect(b.forCheckpoint('cp3')[0].label).toBe('☎ ?');
+		expect(b.chips.every((c) => c.degraded)).toBe(true);
+	});
+
+	it('connecting (after a restart) never shows stale chips', () => {
+		const s = state();
+		s.link = { ...s.link, state: 'connecting' };
+		const b = buildPhoneBook({ state: s, netLink, associations, checkIns, nowSec: 10_000, fmt });
+		expect(b.chips.length).toBeGreaterThan(0);
+		expect(b.chips.every((c) => c.label === '☎ ?')).toBe(true);
+		expect(b.forCheckIn('c1')?.aria).toContain('connecting to Tailgate');
+	});
+
+	it('waiting for a fresh snapshot: chips stay ☎ ? even though the link says ok', () => {
+		const b = buildPhoneBook({ state: state(), netLink, associations, checkIns, nowSec: 10_000, fmt, awaitingSnapshot: true });
+		expect(b.chips.every((c) => c.key === 'stale')).toBe(true);
+		expect(b.forCheckIn('c1')?.aria).toContain('Tailgate is back, catching up');
+		const fresh = buildPhoneBook({ state: state(), netLink, associations, checkIns, nowSec: 10_000, fmt, awaitingSnapshot: false });
+		expect(fresh.forCheckIn('c1')?.word).toBe('Ready');
+	});
+
+	it('reconnecting is not degraded: chips keep their last state', () => {
+		const s = state();
+		s.link = { ...s.link, state: 'reconnecting' };
+		expect(buildPhoneBook({ state: s, netLink, associations, checkIns, nowSec: 10_000, fmt }).forCheckIn('c1')?.word).toBe('Ready');
 	});
 
 	it('uses the given Tailgate clock for Not up', () => {

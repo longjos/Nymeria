@@ -3,8 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -36,6 +40,12 @@ type callEnv struct {
 // matches SAG 2 and NET CTRL.
 func newCallEnv(t *testing.T, snap func(*tailgate.Snapshot)) *callEnv {
 	t.Helper()
+	return newCallEnvTimeout(t, 3*time.Second, snap)
+}
+
+// newCallEnvTimeout is newCallEnv with the service's short-request timeout.
+func newCallEnvTimeout(t *testing.T, timeout time.Duration, snap func(*tailgate.Snapshot)) *callEnv {
+	t.Helper()
 	f := tailgatetest.New(t, tailgatetest.Options{})
 	s := tailgatetest.DialableSnapshot()
 	if snap != nil {
@@ -53,7 +63,7 @@ func newCallEnv(t *testing.T, snap func(*tailgate.Snapshot)) *callEnv {
 	}
 	f.Pair(t, db, id, false)
 	svc := tailgate.NewService(tailgate.ServiceConfig{
-		Store: db, Version: "test", HTTPTimeout: 3 * time.Second,
+		Store: db, Version: "test", HTTPTimeout: timeout,
 		Backoff: func(int) time.Duration { return 20 * time.Millisecond }, RevokedRetry: 50 * time.Millisecond,
 	})
 	t.Cleanup(svc.Stop)
@@ -525,5 +535,83 @@ func TestTailgateDialTimeoutKeepsTheRef(t *testing.T) {
 	}
 	if body["code"] != "dial_unknown" || body["ref"] != "n-abc" || body["error"] == "" {
 		t.Errorf("body = %v", body)
+	}
+}
+
+// TestTailgateDialConnectTimeoutIsLinkDown: a timeout while connecting
+// means the request never left Nymeria, so Tailgate cannot ring: that is
+// link_down (use the radio), not an unknown outcome to keep following.
+func TestTailgateDialConnectTimeoutIsLinkDown(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantCode int
+		want     string
+	}{
+		{"connect deadline", fmt.Errorf("%w: %w", tailgate.ErrUnreachable, &url.Error{Op: "Post", URL: "https://x", Err: &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}}), http.StatusServiceUnavailable, "link_down"},
+		{"connect i/o timeout", fmt.Errorf("%w: %w", tailgate.ErrUnreachable, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}), http.StatusServiceUnavailable, "link_down"},
+		{"read timeout after send", fmt.Errorf("%w: %w", tailgate.ErrUnreachable, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}), http.StatusGatewayTimeout, "dial_unknown"},
+		{"request deadline", fmt.Errorf("%w: %w", tailgate.ErrUnreachable, context.DeadlineExceeded), http.StatusGatewayTimeout, "dial_unknown"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			(&Server{}).writeDialError(w, "2101", "n-abc", tc.err)
+			var body map[string]string
+			_ = json.Unmarshal(w.Body.Bytes(), &body)
+			if w.Code != tc.wantCode || body["code"] != tc.want {
+				t.Errorf("%v -> %d %v, want %d %s", tc.err, w.Code, body, tc.wantCode, tc.want)
+			}
+		})
+	}
+}
+
+// TestTailgateCallHungTailgate (#131): a Tailgate that takes requests and
+// never answers costs one bounded wait. The dial ends within the service's
+// request timeout (the ref is kept: Tailgate may still ring), and nothing
+// else in Nymeria waits on it meanwhile.
+func TestTailgateCallHungTailgate(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	ce := newCallEnvTimeout(t, timeout, nil)
+	ce.fake.Hang()
+
+	type result struct {
+		code int
+		body string
+		took time.Duration
+	}
+	done := make(chan result, 1)
+	go func() {
+		start := time.Now()
+		w := doJSON(t, ce.srv, http.MethodPost, "/api/nets/"+ce.netID+"/tailgate/call", ce.opTok, map[string]any{"associationId": ce.sag2, "myPhone": "2101"})
+		done <- result{w.Code, w.Body.String(), time.Since(start)}
+	}()
+
+	// While the dial hangs, the rest of the server answers at once.
+	for _, path := range []string{"/api/stations", "/api/nets/" + ce.netID, "/api/tailgate/state", "/api/nets/" + ce.netID + "/tailgate"} {
+		start := time.Now()
+		w := doJSON(t, ce.srv, http.MethodGet, path, ce.opTok, nil)
+		if w.Code != http.StatusOK {
+			t.Errorf("GET %s during a hung dial = %d %s", path, w.Code, w.Body)
+		}
+		if d := time.Since(start); d > 200*time.Millisecond {
+			t.Errorf("GET %s took %v during a hung dial", path, d)
+		}
+	}
+
+	select {
+	case r := <-done:
+		if r.took > timeout+time.Second {
+			t.Errorf("hung dial took %v, want about %v", r.took, timeout)
+		}
+		var body map[string]string
+		if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+			t.Fatalf("body %q: %v", r.body, err)
+		}
+		if r.code != http.StatusGatewayTimeout || body["code"] != "dial_unknown" || body["ref"] == "" {
+			t.Errorf("hung dial = %d %v", r.code, body)
+		}
+	case <-time.After(timeout + 3*time.Second):
+		t.Fatal("dial against a hung Tailgate never returned")
 	}
 }

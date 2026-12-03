@@ -161,6 +161,7 @@ type Fake struct {
 	reqs         []Request
 	hang         bool
 	hangCh       chan struct{}
+	muted        bool
 	forgeNext    bool
 	skipNext     bool
 	repeatNext   bool
@@ -493,6 +494,10 @@ func (f *Fake) SetScopes(scopes []string) {
 // Hang makes signed requests block until the client gives up (or the
 // fake closes): a node that accepts and never answers.
 func (f *Fake) Hang() { f.mu.Lock(); f.hang = true; f.mu.Unlock() }
+
+// Mute keeps open streams open but writes nothing more on them (no pings,
+// no updates): a field link that goes silent without dropping.
+func (f *Fake) Mute() { f.mu.Lock(); f.muted = true; f.mu.Unlock() }
 
 // RateLimitNext answers the next accepted signed request 429 with
 // Retry-After.
@@ -1378,6 +1383,10 @@ func (f *Fake) serveStream(sc *signedCall) {
 	var seq int64
 	write := func(topic string, data []byte) bool {
 		f.mu.Lock()
+		if f.muted {
+			f.mu.Unlock()
+			return true // silent, still connected
+		}
 		seq++
 		if f.skipNext {
 			seq++

@@ -30,7 +30,10 @@ import {
 	retryCall,
 	myPhone,
 	loadMyPhone,
-	rememberMyPhone
+	rememberMyPhone,
+	callBlocked,
+	tailgateAwaitingSnapshot,
+	tailgateDegradedLine
 } from './tailgate';
 import { activeNet, checkIns } from './netcontrol';
 import type { TailgateState, TailgateRole, NetTailgateView } from '#lib/types.js';
@@ -554,5 +557,193 @@ describe('click-to-call (#130)', () => {
 		vi.spyOn(api, 'myPhone').mockRejectedValue(new ApiError(403, 'forbidden', {}));
 		await loadMyPhone();
 		expect(get(myPhone).extension).toBe('2101');
+	});
+});
+
+describe('degraded mode (#131)', () => {
+	const assoc = (id: string, roleId: number, roleNumber: string, roleName: string, targetRef: string) => ({
+		id,
+		netId: 'net-1',
+		roleId,
+		roleNumber,
+		roleName,
+		targetKind: 'tactical' as const,
+		targetRef,
+		reason: 'tactical',
+		createdBy: '',
+		createdAt: ''
+	});
+	const ci = (id: string, callsign: string, tacticalCall: string) =>
+		({
+			id,
+			netId: 'net-1',
+			callsign,
+			tacticalCall,
+			operatorName: '',
+			status: 'available',
+			traffic: 'none',
+			source: 'aprs',
+			category: 'sag',
+			location: '',
+			missionIds: [],
+			trackedStations: [],
+			checkedInAt: '2026-12-03T12:00:00Z',
+			lastHeard: '2026-12-03T12:00:00Z',
+			missedRollCalls: 0
+		}) as unknown as import('#lib/types.js').NetCheckIn;
+	const ROLE2: TailgateRole = { ...ROLE, id: 30, number: '1030', name: 'REST 3', holder: { ...ROLE.holder!, extension: '2130' } };
+	const netLink = { netId: 'net-1', eventId: 3, eventName: 'Spring Ride 2026', eventShort: 'SPRING RIDE', linkedBy: '', linkedAt: '' };
+
+	function twoSeats(): TailgateState {
+		const s = linkedState();
+		return {
+			...s,
+			link: { ...s.link, scopes: ['read', 'dial'], lastFrameAt: '2026-12-03T13:02:00Z' },
+			roles: [ROLE, ROLE2],
+			presence: [...s.presence, { number: '2130', state: 'online', lastSeen: 1764770700, since: 1764760100 }]
+		};
+	}
+
+	function setup() {
+		activeNet.set({ id: 'net-1' } as unknown as import('#lib/types.js').Net);
+		checkIns.set([ci('c1', 'W4ABC-9', 'SAG 2'), ci('c2', 'KF4XYZ', 'REST 3')]);
+		handleTailgateMessage('tailgate_snapshot', { state: twoSeats() }, Date.now());
+		handleTailgateMessage('tailgate_net_link', { netId: 'net-1', eventLink: netLink }, 0);
+		handleTailgateMessage(
+			'tailgate_associations',
+			{ netId: 'net-1', associations: [assoc('a1', 12, '1012', 'SAG 2', 'SAG 2'), assoc('a2', 30, '1030', 'REST 3', 'REST 3')] },
+			0
+		);
+	}
+
+	function goDown() {
+		const s = twoSeats();
+		handleTailgateMessage('tailgate_link', { link: { ...s.link, state: 'down' }, node: s.node, event: s.event }, 0);
+	}
+
+	afterEach(() => {
+		activeNet.set(null);
+		checkIns.set([]);
+		vi.restoreAllMocks();
+	});
+
+	it('link down: every chip is ☎ ? and Call is disabled with the reason', () => {
+		setup();
+		expect(get(phoneBook).chips.map((c) => c.word)).toEqual(['Ready', 'Ready']);
+		expect(get(callBlocked)).toBeNull();
+		expect(get(tailgateDegradedLine)).toBeNull();
+
+		goDown();
+		const b = get(phoneBook);
+		expect(b.on).toBe(true);
+		expect(b.chips).toHaveLength(2);
+		for (const c of b.chips) {
+			expect(c.label).toBe('☎ ?');
+			expect(c.degraded).toBe(true);
+		}
+		expect(b.forCheckIn('c1')?.aria).toMatch(/^Tailgate phone for SAG 2, 1012: status unknown, Tailgate not heard since \d\d:\d\d$/);
+		expect(get(callBlocked)).toBe('Tailgate unreachable: use the radio');
+		expect(get(tailgateDegradedLine)?.line).toMatch(/^Phone status unknown: Tailgate not heard since \d\d:\d\d$/);
+	});
+
+	it("phone system offline: chips ☎ ?, one line, Call disabled", () => {
+		setup();
+		const s = twoSeats();
+		handleTailgateMessage('tailgate_link', { link: s.link, node: { ...s.node!, pbxUp: false }, event: s.event }, 0);
+		expect(get(phoneBook).chips.every((c) => c.label === '☎ ?')).toBe(true);
+		expect(get(callBlocked)).toBe("Tailgate's phone system is offline: use the radio net");
+		expect(get(tailgateDegradedLine)?.line).toBe("Tailgate's phone system is offline: use the radio net");
+	});
+
+	it('updates that arrive while down do not restore chips', () => {
+		setup();
+		goDown();
+		handleTailgateMessage('tailgate_roles', { roles: [ROLE, ROLE2], asOf: 1764770800 }, 0);
+		handleTailgateMessage('tailgate_presence', { presence: [{ number: '2109', state: 'online', lastSeen: 1764770800, since: 1 }], asOf: 1764770800 }, 0);
+		expect(get(phoneBook).chips.every((c) => c.label === '☎ ?')).toBe(true);
+	});
+
+	it('reconnect restores chips only after a fresh hello snapshot', async () => {
+		setup();
+		goDown();
+		expect(get(tailgateAwaitingSnapshot)).toBe(true);
+		// The link says ok again before any snapshot: chips wait, and the
+		// browser asks the server for its (fresh) mirror.
+		let resolve!: (s: TailgateState) => void;
+		const refresh = vi.spyOn(api, 'tailgateState').mockReturnValue(new Promise<TailgateState>((r) => (resolve = r)));
+		const s = twoSeats();
+		handleTailgateMessage('tailgate_link', { link: { ...s.link, state: 'ok' }, node: s.node, event: s.event }, 0);
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(get(phoneBook).chips.every((c) => c.label === '☎ ?')).toBe(true);
+		expect(get(tailgateDegradedLine)?.kind).toBe('catching_up');
+		expect(get(callBlocked)).toBeNull(); // calls work: the link is up
+
+		// The hello's snapshot (WS) restores them.
+		handleTailgateMessage('tailgate_snapshot', { state: { ...twoSeats(), epoch: 2 } }, Date.now());
+		expect(get(tailgateAwaitingSnapshot)).toBe(false);
+		expect(get(phoneBook).chips.map((c) => c.word)).toEqual(['Ready', 'Ready']);
+		expect(get(tailgateDegradedLine)).toBeNull();
+		resolve(twoSeats());
+		await Promise.resolve();
+	});
+
+	it('a failed catch-up refresh is retried on the next live frame', async () => {
+		setup();
+		goDown();
+		const refresh = vi.spyOn(api, 'tailgateState').mockRejectedValueOnce(new Error('blip'));
+		const s = twoSeats();
+		handleTailgateMessage('tailgate_link', { link: { ...s.link, state: 'ok' }, node: s.node, event: s.event }, 0);
+		expect(refresh).toHaveBeenCalledTimes(1);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(get(tailgateAwaitingSnapshot)).toBe(true);
+
+		// The server sends tailgate_link only on change; a live frame is
+		// the next chance to catch up.
+		refresh.mockResolvedValueOnce(twoSeats());
+		handleTailgateMessage('tailgate_roles', { roles: [ROLE, ROLE2], asOf: 1764770800 }, 0);
+		expect(refresh).toHaveBeenCalledTimes(2);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(get(tailgateAwaitingSnapshot)).toBe(false);
+		expect(get(phoneBook).chips.map((c) => c.word)).toEqual(['Ready', 'Ready']);
+	});
+
+	it('a REST snapshot of a live link also counts as fresh', async () => {
+		setup();
+		goDown();
+		vi.spyOn(api, 'tailgateState').mockResolvedValue(twoSeats());
+		await refreshTailgateState();
+		expect(get(tailgateAwaitingSnapshot)).toBe(false);
+		expect(get(phoneBook).chips.map((c) => c.word)).toEqual(['Ready', 'Ready']);
+	});
+
+	it('a snapshot of a down link (mirror reset) keeps waiting', () => {
+		setup();
+		const s = twoSeats();
+		handleTailgateMessage('tailgate_snapshot', { state: { ...s, link: { ...s.link, state: 'connecting' } } }, Date.now());
+		expect(get(tailgateAwaitingSnapshot)).toBe(true);
+		expect(get(phoneBook).chips.every((c) => c.label === '☎ ?')).toBe(true);
+		expect(get(tailgateDegradedLine)?.kind).toBe('connecting');
+	});
+
+	it('410 (revoked): chips, Call and the line are removed, not ☎ ?', () => {
+		setup();
+		const s = twoSeats();
+		handleTailgateMessage('tailgate_link', { link: { ...s.link, state: 'revoked' }, node: s.node, event: s.event }, 0);
+		expect(get(phoneBook).chips).toEqual([]);
+		expect(get(phoneBook).on).toBe(false);
+		expect(get(tailgateDegradedLine)).toBeNull();
+	});
+
+	it('an in-flight call says it lost track when Tailgate reconnected', async () => {
+		setup();
+		vi.spyOn(api, 'tailgateCall').mockResolvedValue({ ref: 'n-1', ringTimeout: 25 });
+		await placeCall({ netId: 'net-1', associationId: 'a1', roleName: 'SAG 2', roleNumber: '1012', holder: 'Rosa Diaz' }, '2101');
+		expect(get(callTray).phase).toBe('ringing');
+		goDown();
+		handleTailgateMessage('tailgate_snapshot', { state: { ...twoSeats(), epoch: 2 } }, Date.now());
+		handleTailgateMessage('tailgate_callfrom', { ref: 'n-1', state: 'lost', netId: 'net-1', associationId: 'a1', roleNumber: '1012', roleName: 'SAG 2', from: '2101' });
+		expect(get(callTray).message).toBe('Lost track of the call to SAG 2 (Tailgate reconnected)');
 	});
 });
