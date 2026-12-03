@@ -162,3 +162,10 @@ type NetLinkMsg struct {
 	NetID     string                 `json:"netId"`
 	EventLink *store.TailgateNetLink `json:"eventLink"`
 }
+
+// AssociationsMsg is tailgate_associations: a net's full list of role ↔
+// station matches after a change (also PUT .../associations' answer).
+type AssociationsMsg struct {
+	NetID        string                      `json:"netId"`
+	Associations []store.TailgateAssociation `json:"associations"`
+}

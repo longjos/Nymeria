@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/narvel/nymeria/internal/annotation"
+	"github.com/narvel/nymeria/internal/checkpoint"
 	"github.com/narvel/nymeria/internal/config"
 	"github.com/narvel/nymeria/internal/message"
 	"github.com/narvel/nymeria/internal/netcontrol"
@@ -30,6 +32,8 @@ type tgTestEnv struct {
 	svc  *tailgate.Service
 	src  *tailgate.FakeSource
 	nets *netcontrol.Manager
+	ann  *annotation.Manager
+	cps  *checkpoint.Manager
 }
 
 const tgTestSnapshot = `{"as_of":1764770712,
@@ -69,12 +73,16 @@ func newTestTailgateServer(t *testing.T, linked bool, frames ...tailgate.FakeFra
 	t.Cleanup(svc.Stop)
 	sessMgr := session.NewMemoryManager(session.MemoryManagerConfig{InactivityTimeout: 30 * time.Minute})
 	netMgr := netcontrol.NewManager(db, tracker)
+	annMgr := annotation.NewManager(db)
+	cpMgr := checkpoint.NewManager(db, annMgr)
 	srv := New(tracker, transport.NewManager(), message.Engine(nil), db,
 		WithSessionManager(sessMgr),
 		WithNetControlManager(netMgr),
+		WithAnnotationManager(annMgr),
+		WithCheckpointManager(cpMgr),
 		WithTailgate(svc),
 	)
-	return &tgTestEnv{srv: srv, db: db, sess: sessMgr, svc: svc, src: src, nets: netMgr}
+	return &tgTestEnv{srv: srv, db: db, sess: sessMgr, svc: svc, src: src, nets: netMgr, ann: annMgr, cps: cpMgr}
 }
 
 func helloFrame(snapshot string) tailgate.FakeFrame {

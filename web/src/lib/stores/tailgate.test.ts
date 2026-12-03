@@ -16,7 +16,11 @@ import {
 	tailgateBoardUrl,
 	loadNetTailgate,
 	linkNetToEvent,
-	unlinkNetFromEvent
+	unlinkNetFromEvent,
+	changeAssociations,
+	tailgateMatchSheet,
+	openMatchSheet,
+	closeMatchSheet
 } from './tailgate';
 import type { TailgateState, TailgateRole, NetTailgateView } from '#lib/types.js';
 import { api } from '#lib/api.js';
@@ -313,5 +317,57 @@ describe('net ↔ event link', () => {
 		vi.spyOn(api, 'linkNetTailgate').mockRejectedValue(new Error('409'));
 		await expect(linkNetToEvent('net-1', 3)).rejects.toThrow('409');
 		expect(get(tailgateNetLinks).has('net-1')).toBe(false);
+	});
+});
+
+describe('station matching', () => {
+	const a1 = {
+		id: 'a1',
+		netId: 'net-1',
+		roleId: 12,
+		roleNumber: '1012',
+		roleName: 'SAG 2',
+		targetKind: 'tactical' as const,
+		targetRef: 'SAG 2',
+		reason: 'tactical',
+		createdBy: 'Priya',
+		createdAt: '2026-12-03T13:00:00Z'
+	};
+
+	afterEach(() => vi.restoreAllMocks());
+
+	it('changeAssociations sends add/remove and stores the answer at once', async () => {
+		const spy = vi.spyOn(api, 'tailgateAssociations').mockResolvedValue({ netId: 'net-1', associations: [a1] });
+		const add = [{ roleId: 12, targetKind: 'tactical' as const, targetRef: 'SAG 2', reason: 'tactical' as const }];
+		const out = await changeAssociations('net-1', add, ['old']);
+		expect(spy).toHaveBeenCalledWith('net-1', add, ['old']);
+		expect(out).toEqual([a1]);
+		expect(get(tailgateAssociations).get('net-1')).toEqual([a1]);
+	});
+
+	it('a null list from the server is stored as []', async () => {
+		vi.spyOn(api, 'tailgateAssociations').mockResolvedValue({ netId: 'net-1', associations: null as unknown as [] });
+		await changeAssociations('net-1', [], ['a1']);
+		expect(get(tailgateAssociations).get('net-1')).toEqual([]);
+	});
+
+	it('errors propagate and leave the store alone', async () => {
+		handleTailgateMessage('tailgate_associations', { netId: 'net-1', associations: [a1] }, 0);
+		vi.spyOn(api, 'tailgateAssociations').mockRejectedValue(new Error('409'));
+		await expect(changeAssociations('net-1', [], ['a1'])).rejects.toThrow('409');
+		expect(get(tailgateAssociations).get('net-1')).toEqual([a1]);
+	});
+
+	it('the match sheet opens for one net at a time', () => {
+		expect(get(tailgateMatchSheet)).toBeNull();
+		openMatchSheet('net-1');
+		expect(get(tailgateMatchSheet)).toBe('net-1');
+		openMatchSheet('net-2');
+		expect(get(tailgateMatchSheet)).toBe('net-2');
+		closeMatchSheet();
+		expect(get(tailgateMatchSheet)).toBeNull();
+		openMatchSheet('net-1');
+		resetTailgateStore();
+		expect(get(tailgateMatchSheet)).toBeNull();
 	});
 });

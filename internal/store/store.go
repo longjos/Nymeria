@@ -919,6 +919,11 @@ type TailgateMyPhone struct {
 // Tailgate role that is already matched in the same net.
 var ErrTailgateRoleMatched = errors.New("tailgate role already matched in this net")
 
+// ErrTailgateTargetMatched is returned when an association would give a
+// check-in or tactical seat a second role in the same net (a checkpoint may
+// take several roles).
+var ErrTailgateTargetMatched = errors.New("tailgate target already matched in this net")
+
 // ErrNoTailgateLink is returned by link mutators when no link is stored.
 var ErrNoTailgateLink = errors.New("no tailgate link")
 
@@ -1111,7 +1116,8 @@ type Store interface {
 	LoadTailgateAssociations(netID string) ([]TailgateAssociation, error) // ORDER BY role_number; never nil
 	// ApplyTailgateAssociations adds and removes in one transaction and
 	// returns the net's full list; a role already matched in the net
-	// → ErrTailgateRoleMatched and nothing applied.
+	// → ErrTailgateRoleMatched, a check-in or tactical seat already holding
+	// a role → ErrTailgateTargetMatched; either way nothing is applied.
 	ApplyTailgateAssociations(netID string, add []TailgateAssociation, removeIDs []string) ([]TailgateAssociation, error)
 	LoadTailgateMyPhone(callsign string) (*TailgateMyPhone, error) // nil,nil when absent
 	SaveTailgateMyPhone(p TailgateMyPhone) error

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { api, ApiError } from '#lib/api.js';
 	import { timeAgo } from '#lib/utils.js';
 	import { openICS309, openSettings, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
@@ -55,7 +55,9 @@
 	import { closeStationChecked, plannedShutoffCount, stationsAwaitingSweep } from '#lib/stores/course.js';
 	import TailgateNetBanner from './tailgate/TailgateNetBanner.svelte';
 	import TailgateEventChip from './tailgate/TailgateEventChip.svelte';
-	import { loadNetTailgate, tailgateLink } from '#lib/stores/tailgate.js';
+	import TailgateMatchSheet from './tailgate/TailgateMatchSheet.svelte';
+	import { focusNetFallback } from '#lib/tailgate/focus.js';
+	import { loadNetTailgate, tailgateLink, tailgateMatchSheet, closeMatchSheet } from '#lib/stores/tailgate.js';
 
 	let {
 		onFlyTo,
@@ -2795,6 +2797,18 @@
 
 		<!-- Tailgate event link: above the tabs, so above the roster (#127). -->
 		<TailgateNetBanner netId={$activeNet.id} />
+		{#if $tailgateMatchSheet === $activeNet.id}
+			<TailgateMatchSheet
+				netId={$activeNet.id}
+				onClose={async () => {
+					closeMatchSheet();
+					await tick();
+					const chip = document.querySelector<HTMLElement>('[data-tg-event-chip]');
+					if (chip) chip.focus();
+					else focusNetFallback();
+				}}
+			/>
+		{/if}
 
 		<!-- Tabs -->
 		<div class="tabs" role="tablist" aria-label="Net control sections">

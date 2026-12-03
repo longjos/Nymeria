@@ -2062,6 +2062,31 @@ export interface TailgateAssociation {
 	createdAt: string;
 }
 
+export type TailgateMatchReason = 'callsign' | 'tactical' | 'stop' | 'kind' | 'manual';
+
+/** GET /api/nets/{id}/tailgate/suggestions: a proposed match (never auto-confirmed). */
+export interface TailgateSuggestion {
+	roleId: number;
+	roleNumber: string;
+	roleName: string;
+	targetKind: TailgateTargetKind;
+	targetRef: string;
+	targetLabel: string; // 'W4ABC-9 "SAG 2"', '#3 Eakin', 'KD4VVC'
+	reason: Exclude<TailgateMatchReason, 'manual'>;
+	strength: number; // 3 callsign … 0 kind only
+	flag: '' | 'ends_at_checkout';
+}
+
+/** One match to add (role number and name come from Tailgate's roles). */
+export interface TailgateAssociationAdd {
+	roleId: number;
+	targetKind: TailgateTargetKind;
+	targetRef: string;
+	reason: TailgateMatchReason;
+	/** Re-adds a match an Unlink just removed; the seat may be vacant now. */
+	undo?: boolean;
+}
+
 export interface MyPhoneView {
 	callsign: string;
 	extension: string | null;

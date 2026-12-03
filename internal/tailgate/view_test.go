@@ -149,6 +149,8 @@ func TestNetView(t *testing.T) {
 		{"on air, linked to another event", StateView{Link: LinkView{Linked: true, State: LinkOK}, Event: onAir, Roles: roles}, linkTo(9), matched, true, nil},
 		{"off air", StateView{Link: LinkView{Linked: true, State: LinkOK}, Event: offAir, Roles: roles}, linkTo(3), nil, false, nil},
 		{"down keeps what was heard", StateView{Link: LinkView{Linked: true, State: LinkDown}, Event: onAir, Roles: roles}, linkTo(3), nil, true, []string{"1012", "1013"}},
+		{"outside lines are never matched to a station", StateView{Link: LinkView{Linked: true, State: LinkOK}, Event: onAir,
+			Roles: append([]RoleView{{ID: 50, Number: "1050", Name: "COUNTY", Kind: "outside_line"}}, roles...)}, linkTo(3), matched, true, []string{"1013"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

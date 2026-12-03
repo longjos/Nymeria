@@ -5429,7 +5429,8 @@ func (s *SQLiteStore) LoadTailgateAssociations(netID string) ([]TailgateAssociat
 // ApplyTailgateAssociations removes removeIDs (of this net only) and adds
 // add (forced onto netID) in one transaction, then returns the net's full
 // list. A role already matched in the net fails the whole batch with
-// ErrTailgateRoleMatched.
+// ErrTailgateRoleMatched; a check-in or tactical seat that already holds a
+// role fails it with ErrTailgateTargetMatched.
 func (s *SQLiteStore) ApplyTailgateAssociations(netID string, add []TailgateAssociation, removeIDs []string) ([]TailgateAssociation, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -5446,6 +5447,18 @@ func (s *SQLiteStore) ApplyTailgateAssociations(netID string, add []TailgateAsso
 		reason := a.Reason
 		if reason == "" {
 			reason = "manual"
+		}
+		// One role per seat, checked inside the transaction (SetMaxOpenConns(1)
+		// serialises writers) so concurrent confirms can't both win.
+		if a.TargetKind != "checkpoint" {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM tailgate_associations WHERE net_id = ? AND target_kind = ? AND target_ref = ?`,
+				netID, a.TargetKind, a.TargetRef).Scan(&n); err != nil {
+				return nil, fmt.Errorf("check tailgate target: %w", err)
+			}
+			if n > 0 {
+				return nil, ErrTailgateTargetMatched
+			}
 		}
 		_, err := tx.Exec(`
 			INSERT INTO tailgate_associations

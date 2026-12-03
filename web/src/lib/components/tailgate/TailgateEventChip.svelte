@@ -3,10 +3,11 @@
 	// [☎ SPRING RIDE · 11/13 matched ▾]. It is a menu button (WAI-ARIA menu:
 	// arrow keys, Home/End, Escape returns focus here). Nothing renders while
 	// Tailgate isn't linked, the net isn't linked, or its event is off air.
-	import { tailgateState, tailgateNetLinks, tailgateAssociations, tailgateBoardUrl } from '#lib/stores/tailgate.js';
+	import { tailgateState, tailgateNetLinks, tailgateAssociations, tailgateBoardUrl, openMatchSheet } from '#lib/stores/tailgate.js';
 	import { canOperate } from '#lib/stores/session.js';
 	import { bannerState, chipView, eventLabel } from '#lib/tailgate/banner.js';
 	import { focusNetFallback } from '#lib/tailgate/focus.js';
+	import { matchCounts } from '#lib/tailgate/match.js';
 	import TailgateUnlinkDialog from './TailgateUnlinkDialog.svelte';
 	import { tick } from 'svelte';
 
@@ -23,12 +24,7 @@
 			dismissedEventId: null
 		}) === 'linked'
 	);
-	let counts = $derived.by(() => {
-		const roles = $tailgateState.roles;
-		const ids = new Set(roles.map((r) => r.id));
-		const matched = ($tailgateAssociations.get(netId) ?? []).filter((a) => ids.has(a.roleId)).length;
-		return { matched, total: roles.length };
-	});
+	let counts = $derived(matchCounts($tailgateState.roles, $tailgateAssociations.get(netId) ?? []));
 	let chip = $derived(netLink ? chipView(netLink, counts.matched, counts.total) : null);
 
 	// Board link and/or Unlink: without either there is no menu to open.
@@ -206,7 +202,19 @@
 				<span class="tg-chip-meta-name">{netLink.eventName || eventLabel(netLink)}</span>
 				<span class="tg-chip-meta-sub">Linked by {netLink.linkedBy || 'an operator'}</span>
 			</div>
-			<!-- "Match stations…" arrives with station matching (#128). -->
+			{#if $canOperate}
+				<button
+					type="button"
+					class="tg-chip-row"
+					role="menuitem"
+					onclick={() => {
+						open = false;
+						openMatchSheet(netId);
+					}}
+				>
+					Match stations…
+				</button>
+			{/if}
 			{#if $tailgateBoardUrl}
 				<a
 					class="tg-chip-row"

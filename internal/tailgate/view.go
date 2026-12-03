@@ -280,7 +280,8 @@ func NetView(st StateView, boardURL string, netLink *store.TailgateNetLink, asso
 		matched[a.RoleID] = true
 	}
 	for _, r := range st.Roles {
-		if !matched[r.ID] {
+		// Outside lines are phone lines, never matched to a station.
+		if !matched[r.ID] && r.Kind != "outside_line" {
 			v.UnmatchedRoles = append(v.UnmatchedRoles, r)
 		}
 	}

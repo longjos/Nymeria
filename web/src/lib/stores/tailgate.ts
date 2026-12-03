@@ -14,6 +14,7 @@ import type {
 	NetEventLink,
 	NetTailgateView,
 	TailgateAssociation,
+	TailgateAssociationAdd,
 	MyPhoneView,
 	TailgateLinkMsg,
 	TailgateSnapshotMsg,
@@ -329,6 +330,34 @@ export async function unlinkNetFromEvent(netId: string): Promise<NetTailgateView
 	return v;
 }
 
+/** Net id whose match sheet is open (one at a time), or null. */
+export const tailgateMatchSheet = writable<string | null>(null);
+
+/** Open the station-matching sheet for a net (event chip, post-link toast). */
+export function openMatchSheet(netId: string): void {
+	tailgateMatchSheet.set(netId);
+}
+
+export function closeMatchSheet(): void {
+	tailgateMatchSheet.set(null);
+}
+
+/**
+ * Add and/or remove role ↔ station matches (Operator+). The answer is the
+ * net's full list, stored at once (the tailgate_associations echo repeats
+ * it). Errors propagate (ApiError) and leave the store alone.
+ */
+export async function changeAssociations(
+	netId: string,
+	add: TailgateAssociationAdd[],
+	remove: string[]
+): Promise<TailgateAssociation[]> {
+	const res = await api.tailgateAssociations(netId, add, remove);
+	const next = list(res.associations);
+	tailgateAssociations.update((m) => new Map(m).set(netId, next));
+	return next;
+}
+
 /** Test helper: whether WS mirror messages are being buffered for a refresh. */
 export function isRefreshBuffering(): boolean {
 	return inFlight !== null;
@@ -343,6 +372,7 @@ export function resetTailgateStore(): void {
 	tailgateNetLinks.set(new Map());
 	tailgateAssociations.set(new Map());
 	tailgateBoardUrl.set('');
+	tailgateMatchSheet.set(null);
 	myPhone.set({ callsign: '', extension: null, canRemember: false });
 	lastCallFrom.set(null);
 }

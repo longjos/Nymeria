@@ -6,7 +6,9 @@
 	// polite status region that is always in the DOM; it changes only when
 	// the banner's meaning changes (bannerView's key), never per update.
 	import { tick } from 'svelte';
-	import { tailgateState, tailgateNetLinks, linkNetToEvent } from '#lib/stores/tailgate.js';
+	import { tailgateState, tailgateNetLinks, linkNetToEvent, openMatchSheet } from '#lib/stores/tailgate.js';
+	import { api } from '#lib/api.js';
+	import { linkedToast } from '#lib/tailgate/match.js';
 	import { canOperate } from '#lib/stores/session.js';
 	import { showToast } from '#lib/stores/toast.js';
 	import { bannerView, eventLabel, readNotNow, writeNotNow } from '#lib/tailgate/banner.js';
@@ -66,7 +68,16 @@
 		try {
 			const v = await linkNetToEvent(netId, eventId);
 			const name = v.eventLink ? eventLabel(v.eventLink) : 'the Tailgate event';
-			showToast(`Net linked to ${name}.`, 'success');
+			// Nothing is matched automatically: point at the suggestions.
+			let count: number | null = null;
+			try {
+				const s = await api.tailgateSuggestions(netId);
+				count = Array.isArray(s) ? s.length : 0;
+			} catch {
+				count = null;
+			}
+			const t = linkedToast(name, count);
+			showToast(t.text, 'success', t.review ? 8000 : 3000, t.review ? { label: 'Review', run: () => openMatchSheet(netId) } : undefined);
 			// The banner goes away; hand focus to the header chip that replaces it.
 			await tick();
 			document.querySelector<HTMLElement>('[data-tg-event-chip]')?.focus();

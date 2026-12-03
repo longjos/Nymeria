@@ -20,7 +20,7 @@ import type {
 	OnSceneInput, DepartInput, ReleaseInput,
 	HandoffItem, ShiftHandoff, ShiftBriefing, CloseoutStatus, Accounting,
 	StationClosure, CourseConfig, ShutoffPoint, RiderException, SweepReport, StationView, SweepPosition,
-	TailgateState, NetTailgateView, TailgateSettingsView, TailgatePreview, TailgateUnlinkResult, TailgateLinkView
+	TailgateState, NetTailgateView, TailgateSuggestion, TailgateAssociationAdd, TailgateAssociationsMsg, TailgateSettingsView, TailgatePreview, TailgateUnlinkResult, TailgateLinkView
 } from './types';
 
 const BASE = '/api';
@@ -347,6 +347,11 @@ export const api = {
 	linkNetTailgate: (netId: string, eventId: number) =>
 		put<NetTailgateView>(`/nets/${encodeURIComponent(netId)}/tailgate`, { eventId }),
 	unlinkNetTailgate: (netId: string) => del<NetTailgateView>(`/nets/${encodeURIComponent(netId)}/tailgate`),
+	// Station matching (#128, Operator+)
+	tailgateSuggestions: (netId: string) =>
+		get<TailgateSuggestion[]>(`/nets/${encodeURIComponent(netId)}/tailgate/suggestions`),
+	tailgateAssociations: (netId: string, add: TailgateAssociationAdd[], remove: string[]) =>
+		put<TailgateAssociationsMsg>(`/nets/${encodeURIComponent(netId)}/tailgate/associations`, { add, remove }),
 	// Admin: pairing and the link (#123–#125). Errors carry {error, code, field?}.
 	tailgateSettings: () => get<TailgateSettingsView>('/settings/tailgate'),
 	tailgatePreview: (address: string, code: string, usePlain: boolean) =>

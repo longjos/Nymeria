@@ -6841,6 +6841,78 @@ func TestTailgateAssociations(t *testing.T) {
 	}
 }
 
+// A check-in or tactical seat takes one role per net; a checkpoint may take
+// several. The store enforces it inside the transaction so two operators
+// confirming at once can't both win (#128).
+func TestTailgateAssociationsTargetTaken(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+	at := time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)
+	a := func(id string, roleID int64, kind, ref string) TailgateAssociation {
+		return TailgateAssociation{ID: id, NetID: "net-1", RoleID: roleID, RoleNumber: fmt.Sprint(1000 + roleID),
+			RoleName: fmt.Sprint("R", roleID), TargetKind: kind, TargetRef: ref, Reason: "manual", CreatedAt: at}
+	}
+	if _, err := s.ApplyTailgateAssociations("net-1", []TailgateAssociation{
+		a("a1", 1, "checkin", "ci-1"), a("a2", 2, "tactical", "SAG 2"), a("a3", 3, "checkpoint", "ann-1"),
+	}, nil); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	cases := []struct {
+		name    string
+		add     []TailgateAssociation
+		remove  []string
+		wantErr error
+	}{
+		{"check-in already taken", []TailgateAssociation{a("b1", 10, "checkin", "ci-1")}, nil, ErrTailgateTargetMatched},
+		{"tactical seat already taken", []TailgateAssociation{a("b2", 11, "tactical", "SAG 2")}, nil, ErrTailgateTargetMatched},
+		{"same seat twice in one batch", []TailgateAssociation{a("b3", 12, "tactical", "SAG 9"), a("b4", 13, "tactical", "SAG 9")}, nil, ErrTailgateTargetMatched},
+		{"checkpoint takes several roles", []TailgateAssociation{a("b5", 14, "checkpoint", "ann-1")}, nil, nil},
+		{"seat freed in the same batch", []TailgateAssociation{a("b6", 15, "checkin", "ci-1")}, []string{"a1"}, nil},
+		{"same ref, other kind is a different seat", []TailgateAssociation{a("b7", 16, "checkin", "SAG 2")}, nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before, _ := s.LoadTailgateAssociations("net-1")
+			_, err := s.ApplyTailgateAssociations("net-1", tc.add, tc.remove)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr != nil {
+				if after, _ := s.LoadTailgateAssociations("net-1"); len(after) != len(before) {
+					t.Errorf("failed batch changed the list: %d → %d", len(before), len(after))
+				}
+			}
+		})
+	}
+	// Another net's seats don't count.
+	if _, err := s.ApplyTailgateAssociations("net-2", []TailgateAssociation{a("c1", 1, "tactical", "SAG 2")}, nil); err != nil {
+		t.Errorf("same seat in another net: %v", err)
+	}
+
+	// Concurrent operators: exactly one of N parallel adds to one seat wins.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.ApplyTailgateAssociations("net-3", []TailgateAssociation{a(fmt.Sprint("p", i), int64(100+i), "checkin", "ci-race")}, nil)
+			if err == nil {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			} else if !errors.Is(err, ErrTailgateTargetMatched) {
+				t.Errorf("parallel add: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Errorf("parallel adds to one seat: %d won, want 1", wins)
+	}
+}
+
 func TestTailgateMyPhone(t *testing.T) {
 	s, _ := newTestStore(t)
 	defer s.Close()
