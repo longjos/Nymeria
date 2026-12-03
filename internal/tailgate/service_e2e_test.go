@@ -133,6 +133,14 @@ func TestServiceReconnectMidDialSaysLost(t *testing.T) {
 	if svc.State().Epoch != 2 {
 		t.Errorf("epoch = %d, want 2 after a fresh hello", svc.State().Epoch)
 	}
+	// The dial may in fact belong to the new stream (the old one was
+	// already closed server-side): its real progress still reaches the
+	// dialler after "lost".
+	f.PushCallFrom(tailgate.CallFrom{Ref: resp.Ref, State: tailgate.CallBridged, CallID: "b-1"})
+	ev, msg = nextCallFrom(t, svc)
+	if ev.UserID != "u1" || msg.State != tailgate.CallBridged || msg.Ref != resp.Ref {
+		t.Errorf("progress after lost = %+v %+v", ev, msg)
+	}
 }
 
 func TestServiceForgedFrameReconnectsAndReseeds(t *testing.T) {

@@ -247,3 +247,23 @@ func TestBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestCallFromError(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ state, err, want string }{
+		{CallFailed, "busy", "busy"},
+		{CallFailed, "unreachable", "unreachable"},
+		{CallFailed, "pbx_down", "pbx_down"},
+		{CallFailed, "internal", "internal"},
+		{CallFailed, "declined", "internal"}, // unknown → internal (§8.2)
+		{CallFailed, "", "internal"},
+		{CallBridged, "", ""},
+		{CallRingingCaller, "busy", ""},
+		{CallNoAnswer, "", ""},
+	}
+	for _, c := range cases {
+		if got := CallFromError(c.state, c.err); got != c.want {
+			t.Errorf("CallFromError(%q, %q) = %q, want %q", c.state, c.err, got, c.want)
+		}
+	}
+}

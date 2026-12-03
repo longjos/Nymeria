@@ -633,6 +633,16 @@ func writeJSON(w http.ResponseWriter, status int, body []byte) {
 	w.Write(body)
 }
 
+// withNewline ends a signed JSON answer with "\n" as real Tailgate does
+// (apps.md §1; sign_vectors.json bodies); the response MAC covers that
+// newline. Pairing answers keep the bytes pair_vectors.json pins.
+func withNewline(b []byte) []byte {
+	if len(b) == 0 || b[len(b)-1] == '\n' {
+		return b
+	}
+	return append(append([]byte{}, b...), '\n')
+}
+
 func errBody(msg string, extra ...any) []byte {
 	m := map[string]any{"error": msg}
 	for i := 0; i+1 < len(extra); i += 2 {
@@ -896,7 +906,9 @@ func (sc *signedCall) answer(status int, body []byte, contentType string) {
 	sc.w.Write(body)
 }
 
-func (sc *signedCall) json(status int, body []byte) { sc.answer(status, body, "application/json") }
+func (sc *signedCall) json(status int, body []byte) {
+	sc.answer(status, withNewline(body), "application/json")
+}
 
 func (f *Fake) signed(isTLS bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -987,14 +999,14 @@ func (f *Fake) route(sc *signedCall, retry time.Duration) int {
 	// 7. link rate.
 	if retry > 0 {
 		sc.w.Header().Set("Retry-After", strconv.Itoa(int(retry/time.Second)))
-		sc.json(429, errBody("Too many requests; try again shortly."))
+		sc.json(429, errBody("too many requests from this app link; try again shortly"))
 		return 429
 	}
 	path := r.URL.Path
 	switch {
 	case r.Method == http.MethodGet && path == "/api/v1/app/snapshot":
 		if !hasScope(sc.l, "read") {
-			sc.json(403, errBody("This app link can't read the Board."))
+			sc.json(403, errBody("This app link can't read the board.", "field", "scopes"))
 			return 403
 		}
 		f.mu.Lock()
@@ -1004,7 +1016,7 @@ func (f *Fake) route(sc *signedCall, retry time.Duration) int {
 		return 200
 	case r.Method == http.MethodGet && path == "/api/v1/app/stream":
 		if !hasScope(sc.l, "read") {
-			sc.json(403, errBody("This app link can't read the Board."))
+			sc.json(403, errBody("This app link can't read the board.", "field", "scopes"))
 			return 403
 		}
 		f.serveStream(sc)
@@ -1061,7 +1073,7 @@ var reRef = func(s string) bool {
 
 func (f *Fake) serveDial(sc *signedCall) int {
 	if !hasScope(sc.l, "dial") {
-		sc.json(403, errBody("This app link can't place calls."))
+		sc.json(403, errBody("This app link can't place calls.", "field", "scopes"))
 		return 403
 	}
 	var req tailgate.DialRequest
@@ -1092,9 +1104,13 @@ func (f *Fake) serveDial(sc *signedCall) int {
 		status, body = 202, tailgate.DialResponse{Ref: req.Ref, RingTimeout: 30}
 	}
 	b := mustJSON(body)
-	f.mu.Lock()
-	f.dialRefs[key] = dialAnswer{status: status, body: b, at: f.opts.Now()}
-	f.mu.Unlock()
+	if status == 202 {
+		// Only an accepted ref is kept (apps.md §8.1); a refused ref may
+		// be retried and is dialled again.
+		f.mu.Lock()
+		f.dialRefs[key] = dialAnswer{status: status, body: b, at: f.opts.Now()}
+		f.mu.Unlock()
+	}
 	sc.json(status, b)
 	return status
 }

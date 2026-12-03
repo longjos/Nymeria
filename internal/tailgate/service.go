@@ -57,7 +57,8 @@ type DialRef struct {
 	RoleName      string
 	From          string
 	at            time.Time
-	epoch         int // mirror epoch (stream) that reports the dial
+	epoch         int  // mirror epoch (stream) that reports the dial
+	lost          bool // the dialler was told "lost"; later progress still routes
 }
 
 type loopHandle struct {
@@ -390,17 +391,21 @@ func (s *Service) stopForPin() {
 
 // onHello: a fresh stream. Progress for dials placed on an earlier stream
 // is not replayed (apps.md §8.2), so their dialler is told the call was
-// lost track of. The first hello since start loses nothing.
+// lost track of. The first hello since start loses nothing. The ref is
+// kept (until dialRefTTL) so that if the dial in fact went out on this
+// stream (the old one was already closed server-side when it was
+// tracked), its real progress still reaches the dialler.
 func (s *Service) onHello(epoch int) {
 	var lost []CallFromMsg
 	var users []string
 	s.mu.Lock()
 	for ref, d := range s.refs {
-		if d.epoch >= 1 && d.epoch < epoch {
+		if !d.lost && d.epoch >= 1 && d.epoch < epoch {
 			lost = append(lost, CallFromMsg{Ref: ref, State: CallLost, NetID: d.NetID, AssociationID: d.AssociationID,
 				RoleNumber: d.RoleNumber, RoleName: d.RoleName, From: d.From})
 			users = append(users, d.UserID)
-			delete(s.refs, ref)
+			d.lost = true
+			s.refs[ref] = d
 		}
 	}
 	s.mu.Unlock()
@@ -425,9 +430,24 @@ func (s *Service) onCallFrom(c CallFrom) {
 		return // not ours (or forgotten): nobody to tell
 	}
 	s.events.send(Event{Type: EventCallFrom, UserID: d.UserID, Data: CallFromMsg{
-		Ref: c.Ref, State: c.State, CallID: c.CallID, Error: c.Error,
+		Ref: c.Ref, State: c.State, CallID: c.CallID, Error: CallFromError(c.State, c.Error),
 		NetID: d.NetID, AssociationID: d.AssociationID, RoleNumber: d.RoleNumber, RoleName: d.RoleName, From: d.From,
 	}})
+}
+
+// CallFromError is the failure reason Nymeria passes on for a callfrom
+// frame: a failed dial's error is one of busy, unreachable, pbx_down or
+// internal, and any value Nymeria doesn't know is treated as internal
+// (apps.md §8.2). Other states carry no error.
+func CallFromError(state, err string) string {
+	if state != CallFailed {
+		return ""
+	}
+	switch err {
+	case CallErrBusy, CallErrUnreachable, CallErrPBXDown, CallErrInternal:
+		return err
+	}
+	return CallErrInternal
 }
 
 // onClientFlags: the client changed the transport flags (426 or

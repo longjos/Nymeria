@@ -193,6 +193,14 @@ const (
 	CallLost           = "lost" // Nymeria-only: the stream reconnected mid-dial
 )
 
+// Failed-dial errors (apps.md §8.2).
+const (
+	CallErrBusy        = "busy"
+	CallErrUnreachable = "unreachable"
+	CallErrPBXDown     = "pbx_down"
+	CallErrInternal    = "internal"
+)
+
 // DialRequest is POST /api/v1/app/dial (apps.md §8.1).
 type DialRequest struct {
 	From string `json:"from"`

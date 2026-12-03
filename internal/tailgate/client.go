@@ -116,14 +116,17 @@ func (c *Client) key() []byte {
 	return c.linkKey
 }
 
-func (c *Client) baseURL(forceTLS bool) string {
+// baseURL is the base URL for one request and whether it is the plain
+// port, read together under one lock so a concurrent flag change (a link
+// frame, a 426, SetTransport) cannot split them.
+func (c *Client) baseURL(forceTLS bool) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	l := &store.TailgateLink{Host: c.host, APIPort: c.apiPort, AppTLSPort: c.tlsPort, HostAllowsPlain: c.hostPlain, AppAllowsPlain: c.appPlain}
 	if forceTLS {
-		return TLSBaseURL(l)
+		return TLSBaseURL(l), false
 	}
-	return BaseURL(l)
+	return BaseURL(l), UsesPlain(l)
 }
 
 // moveToTLS follows a signed 426: Tailgate does not allow plain HTTP for
@@ -165,12 +168,12 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, for
 	if len(body) > maxBody {
 		return nil, errors.New("tailgate: request body too large")
 	}
-	plain := !forceTLS && c.Plain()
+	base, plain := c.baseURL(forceTLS)
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL(forceTLS)+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, rdr)
 	if err != nil {
 		return nil, fmt.Errorf("tailgate: %w", err)
 	}

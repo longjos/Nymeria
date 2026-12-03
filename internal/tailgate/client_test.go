@@ -312,6 +312,12 @@ func TestClientDialUnlinkTransport(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Status != 409 || ae.Message != "2101 is on a call." {
 		t.Errorf("busy dial err = %v", err)
 	}
+	// A refused ref is not kept (apps.md §8.1): once the phone is free the
+	// same ref is dialled for real.
+	f.DialFunc(nil)
+	if resp3, err := c.Dial(ctx, req); err != nil || resp3.Ref != "n-busy" {
+		t.Errorf("retried refused ref = %+v, %v", resp3, err)
+	}
 
 	// Turn plain on (must go over TLS); the link becomes plain.
 	tr, err := c.SetTransport(ctx, true)
@@ -344,7 +350,7 @@ func TestClientDialScope(t *testing.T) {
 	c, _, _ := pairedClient(t, f, false)
 	_, err := c.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "M"}, Ref: "r1"})
 	var ae *tailgate.APIError
-	if !errors.As(err, &ae) || ae.Status != 403 || !strings.Contains(ae.Message, "can't place calls") {
+	if !errors.As(err, &ae) || ae.Status != 403 || !strings.Contains(ae.Message, "can't place calls") || ae.Field != "scopes" {
 		t.Errorf("err = %v", err)
 	}
 }
