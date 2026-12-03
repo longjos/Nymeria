@@ -69,9 +69,9 @@
       "name": "snapshot ok",
       "status": 200,
       "req_mac": "55442aea546d629aef143fb69fc0691df031d4d3fa34591397da6c1033384cd2",
-      "body": "{\"as_of\":1764770712,\"node\":{\"name\":\"tg-ride\",\"prefix\":\"445\",\"pbx_up\":true,\"started_at\":1764740000},\"event\":null,\"roles\":[],\"presence\":[],\"calls\":[],\"phones\":[]}",
-      "mac": "5cde4d8bc6a027020fda13eec855b0ecc3bdf5049a48590046f9b33494ef8e7b",
-      "header": "mac=XN5Ni8agJwIP2hPuyFWw7MO99QSaSFkARvmzNJTvjns"
+      "body": "{\"as_of\":1764770712,\"link\":{\"label\":\"NYMERIA-NCS\",\"scopes\":[\"read\",\"dial\"],\"transport\":\"tls\",\"host_allows_plain\":false,\"app_allows_plain\":false},\"node\":{\"name\":\"tg-ride\",\"prefix\":\"445\",\"pbx_up\":true,\"started_at\":1764740000},\"event\":null,\"roles\":[],\"presence\":[],\"calls\":[],\"phones\":[]}\n",
+      "mac": "7e7e2cb6e789030b15c481331d49d454f57eb1b3b8e81bae34a87116e9fab950",
+      "header": "mac=fn4stueJAwsVxIEzHUnUVPV+sbO46BuuNKhxFun6uVA"
     },
     {
       "name": "stream open (event-stream: empty body)",
@@ -85,17 +85,17 @@
       "name": "dial accepted",
       "status": 202,
       "req_mac": "a3fed25c948a749e3b0c91b81124d03a13b34a33d3ce94b4b5cca22bc958daeb",
-      "body": "{\"ref\":\"n-7f3a\",\"ring_timeout\":30}",
-      "mac": "bed3a081c4d983cb147c9079dc17081f4b6f920aeccee5b2adf8e8fee1638964",
-      "header": "mac=vtOggcTZg8sUfJB53BcIH0tvkgrszuWyrfjo/uFjiWQ"
+      "body": "{\"ref\":\"n-7f3a\",\"ring_timeout\":30}\n",
+      "mac": "b67592e549f21ca1f1128440dc597d6f5b0ef2de909b1d87c22d463e49e77474",
+      "header": "mac=tnWS5UnyHKHxEoRA3Fl9b1sO8t6Qmx2Hwi1GPknndHQ"
     },
     {
       "name": "dial busy",
       "status": 409,
       "req_mac": "a3fed25c948a749e3b0c91b81124d03a13b34a33d3ce94b4b5cca22bc958daeb",
-      "body": "{\"error\":\"2101 is on a call.\"}",
-      "mac": "1472fd2266435b714ebc598865c31c3b6bc1a9e019a0bd31b1617d5a2dc3470d",
-      "header": "mac=FHL9ImZDW3FOvFmIZcMcO2vBqeAZoL0xsWF9Wi3DRw0"
+      "body": "{\"error\":\"2101 is on a call.\",\"field\":\"from\"}\n",
+      "mac": "6d8111333873a44ec10c22f6495e51bc577920eb8169dd9a7d17e045b2bae061",
+      "header": "mac=bYERMzhzpE7BDCL2SV5RvFd5IOuBad2afRfgRbK64GE"
     },
     {
       "name": "unlink",
@@ -104,6 +104,38 @@
       "body": "",
       "mac": "a7ded225ac214477d3df3e7cc815676e109591b043af158879715c0323d9a412",
       "header": "mac=p97SJawhRHfT3z58yBVnbhCVkbBDrxWIeXFcAyPZpBI"
+    },
+    {
+      "name": "transport changed",
+      "status": 200,
+      "req_mac": "fc96d4c4be868c2016e6a75472598ae5a74a01ee4ad37da2d75fdfec8e617025",
+      "body": "{\"transport\":\"tls\",\"host_allows_plain\":false,\"app_allows_plain\":true}\n",
+      "mac": "94a001be7452dd2e125df8873f27f067a7c0e799e3a18503c86efb76191ff8fd",
+      "header": "mac=lKABvnRS3S4SXfiHPyfwZ6fA55njoYUDyG77dhkf+P0"
+    },
+    {
+      "name": "stale seq",
+      "status": 409,
+      "req_mac": "55442aea546d629aef143fb69fc0691df031d4d3fa34591397da6c1033384cd2",
+      "body": "{\"error\":\"stale seq\",\"seq_in\":1041}\n",
+      "mac": "f6407ecfe320cbedabd095cfa0dacb810be15844e6b52ded14441e58b8c1515b",
+      "header": "mac=9kB+z+Mgy+2r0JXPoNrLgQvhWETmtS3tFEQeWLjBUVs"
+    },
+    {
+      "name": "encrypted link on the plain port",
+      "status": 426,
+      "req_mac": "55442aea546d629aef143fb69fc0691df031d4d3fa34591397da6c1033384cd2",
+      "body": "{\"app_tls_port\":8471,\"error\":\"this link is encrypted\"}\n",
+      "mac": "c349710ee5143275daeb85b30fb4685c1cc62cf2dd71d3f170bb5c0d057e6e3c",
+      "header": "mac=w0lxDuUUMnXa64WzD7RoXBzGLPLdcdPxcLtcDQV+bjw"
+    },
+    {
+      "name": "no dial scope",
+      "status": 403,
+      "req_mac": "a3fed25c948a749e3b0c91b81124d03a13b34a33d3ce94b4b5cca22bc958daeb",
+      "body": "{\"error\":\"This app link can't place calls.\",\"field\":\"scopes\"}\n",
+      "mac": "3605f1397bb1a3ec0a66c2e5eecd1985f223a117de9785a5e500792e244e94d8",
+      "header": "mac=NgXxOXuxo+wKZsLl7s0ZhfIjoRfel4Wl5QB5LiROlNg"
     }
   ],
   "stream": {
@@ -112,9 +144,9 @@
       {
         "seq": 1,
         "topic": "hello",
-        "data": "{\"node\":\"tg-ride\",\"ping_ms\":5000,\"snapshot\":{\"as_of\":1764770712,\"node\":{\"name\":\"tg-ride\",\"prefix\":\"445\",\"pbx_up\":true,\"started_at\":1764740000},\"event\":null,\"roles\":[],\"presence\":[],\"calls\":[],\"phones\":[]}}",
-        "mac": "9febb64cc53812ef85e2d45737ab255839bd4f29325e87ed0db6ef5a5fdd19c3",
-        "line": "{\"seq\":1,\"topic\":\"hello\",\"data\":{\"node\":\"tg-ride\",\"ping_ms\":5000,\"snapshot\":{\"as_of\":1764770712,\"node\":{\"name\":\"tg-ride\",\"prefix\":\"445\",\"pbx_up\":true,\"started_at\":1764740000},\"event\":null,\"roles\":[],\"presence\":[],\"calls\":[],\"phones\":[]}},\"mac\":\"n+u2TMU4Eu+F4tRXN6slWDm9TykyXoftDbbvWl/dGcM\"}"
+        "data": "{\"node\":\"tg-ride\",\"ping_ms\":5000,\"snapshot\":{\"as_of\":1764770712,\"link\":{\"label\":\"NYMERIA-NCS\",\"scopes\":[\"read\",\"dial\"],\"transport\":\"tls\",\"host_allows_plain\":false,\"app_allows_plain\":false},\"node\":{\"name\":\"tg-ride\",\"prefix\":\"445\",\"pbx_up\":true,\"started_at\":1764740000},\"event\":null,\"roles\":[],\"presence\":[],\"calls\":[],\"phones\":[]}}",
+        "mac": "3e7bfc3d3a5e0e04eb53fd4326e0f43befbe3ca9d7678c442cb5e021252fa9cf",
+        "line": "{\"seq\":1,\"topic\":\"hello\",\"data\":{\"node\":\"tg-ride\",\"ping_ms\":5000,\"snapshot\":{\"as_of\":1764770712,\"link\":{\"label\":\"NYMERIA-NCS\",\"scopes\":[\"read\",\"dial\"],\"transport\":\"tls\",\"host_allows_plain\":false,\"app_allows_plain\":false},\"node\":{\"name\":\"tg-ride\",\"prefix\":\"445\",\"pbx_up\":true,\"started_at\":1764740000},\"event\":null,\"roles\":[],\"presence\":[],\"calls\":[],\"phones\":[]}},\"mac\":\"Pnv8PTpeDgTrU/1DJuD0O+++PKnXZ4xELLXgISUvqc8\"}"
       },
       {
         "seq": 2,
@@ -175,16 +207,16 @@
       "kind": "response",
       "status": 200,
       "req_mac": "a3fed25c948a749e3b0c91b81124d03a13b34a33d3ce94b4b5cca22bc958daeb",
-      "body": "{\"ref\":\"n-7f3a\",\"ring_timeout\":30}",
-      "header": "mac=vtOggcTZg8sUfJB53BcIH0tvkgrszuWyrfjo/uFjiWQ"
+      "body": "{\"ref\":\"n-7f3a\",\"ring_timeout\":30}\n",
+      "header": "mac=tnWS5UnyHKHxEoRA3Fl9b1sO8t6Qmx2Hwi1GPknndHQ"
     },
     {
       "name": "response bound to another request",
       "kind": "response",
       "status": 202,
       "req_mac": "55442aea546d629aef143fb69fc0691df031d4d3fa34591397da6c1033384cd2",
-      "body": "{\"ref\":\"n-7f3a\",\"ring_timeout\":30}",
-      "header": "mac=vtOggcTZg8sUfJB53BcIH0tvkgrszuWyrfjo/uFjiWQ"
+      "body": "{\"ref\":\"n-7f3a\",\"ring_timeout\":30}\n",
+      "header": "mac=tnWS5UnyHKHxEoRA3Fl9b1sO8t6Qmx2Hwi1GPknndHQ"
     },
     {
       "name": "frame data tampered (offline -\u003e online)",

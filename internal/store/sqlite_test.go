@@ -6885,3 +6885,42 @@ func TestTailgateCallLogClaim(t *testing.T) {
 		t.Fatalf("other phase claim = %v, %v; want true", other, err)
 	}
 }
+
+func TestDeleteNetCascadesTailgate(t *testing.T) {
+	s, _ := newTestStore(t)
+	defer s.Close()
+
+	at := time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)
+	for _, id := range []string{"net-gone", "net-kept"} {
+		if err := s.SaveNet(Net{ID: id, Name: id, Status: "draft", PinnedStations: []string{}}); err != nil {
+			t.Fatalf("SaveNet(%s): %v", id, err)
+		}
+		if err := s.SaveTailgateNetLink(TailgateNetLink{NetID: id, EventID: 3, EventName: "Spring Ride", LinkedAt: at}); err != nil {
+			t.Fatalf("SaveTailgateNetLink(%s): %v", id, err)
+		}
+		if _, err := s.ApplyTailgateAssociations(id, []TailgateAssociation{{
+			ID: id + "-a", RoleID: 12, RoleNumber: "1012", RoleName: "SAG 2",
+			TargetKind: "tactical", TargetRef: "SAG 2", CreatedAt: at,
+		}}, nil); err != nil {
+			t.Fatalf("ApplyTailgateAssociations(%s): %v", id, err)
+		}
+	}
+
+	if err := s.DeleteNet("net-gone"); err != nil {
+		t.Fatalf("DeleteNet: %v", err)
+	}
+
+	if l, err := s.LoadTailgateNetLink("net-gone"); err != nil || l != nil {
+		t.Errorf("net link after DeleteNet = %+v, %v; want nil", l, err)
+	}
+	if got, err := s.LoadTailgateAssociations("net-gone"); err != nil || len(got) != 0 {
+		t.Errorf("associations after DeleteNet = %+v, %v; want none", got, err)
+	}
+	links, err := s.LoadTailgateNetLinks()
+	if err != nil || len(links) != 1 || links[0].NetID != "net-kept" {
+		t.Errorf("LoadTailgateNetLinks = %+v, %v; want only net-kept", links, err)
+	}
+	if got, err := s.LoadTailgateAssociations("net-kept"); err != nil || len(got) != 1 {
+		t.Errorf("other net's associations = %+v, %v; want 1", got, err)
+	}
+}

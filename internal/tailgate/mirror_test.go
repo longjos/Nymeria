@@ -387,3 +387,63 @@ func TestMirrorVectorStream(t *testing.T) {
 		t.Errorf("events = %v", got)
 	}
 }
+
+func TestMirrorSetLinkInfoSameLink(t *testing.T) {
+	tests := []struct {
+		name   string
+		hello  bool // before a hello the stored flags are what browsers see
+		change func(*LinkInfo)
+		want   []string
+		check  func(t *testing.T, st StateView)
+	}{
+		{"nothing changed", true, func(*LinkInfo) {}, nil, nil},
+		{"name changed", true, func(i *LinkInfo) { i.Name = "tg-ride-2" }, []string{EventLink}, func(t *testing.T, st StateView) {
+			if st.Link.Name != "tg-ride-2" {
+				t.Errorf("name = %q", st.Link.Name)
+			}
+		}},
+		{"scopes changed", false, func(i *LinkInfo) { i.Scopes = []string{"read"} }, []string{EventLink}, func(t *testing.T, st StateView) {
+			if len(st.Link.Scopes) != 1 {
+				t.Errorf("scopes = %v", st.Link.Scopes)
+			}
+		}},
+		{"plain flags changed", false, func(i *LinkInfo) { i.AppAllowsPlain = true }, []string{EventLink}, func(t *testing.T, st StateView) {
+			if !st.Link.AppAllowsPlain {
+				t.Errorf("appAllowsPlain not shown: %+v", st.Link)
+			}
+		}},
+		{"stop reason set", true, func(i *LinkInfo) { i.StopReason = "cert_changed" }, []string{EventLink}, func(t *testing.T, st StateView) {
+			if st.Link.State != LinkStopped || st.Link.StopReason != "cert_changed" {
+				t.Errorf("link = %+v", st.Link)
+			}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, log := newTestMirror(t)
+			if tc.hello {
+				mustApply(t, m, TopicHello, string(helloData(t, fullSnapshot, 1000)))
+			}
+			log.reset()
+			info := linkedInfo()
+			tc.change(&info)
+			m.SetLinkInfo(info)
+			got := log.types()
+			if len(got) != len(tc.want) {
+				t.Fatalf("events = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("events = %v, want %v", got, tc.want)
+				}
+			}
+			st := m.State()
+			if tc.hello && len(st.Roles) == 0 {
+				t.Errorf("same link must keep the mirror")
+			}
+			if tc.check != nil {
+				tc.check(t, st)
+			}
+		})
+	}
+}

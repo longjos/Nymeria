@@ -241,6 +241,10 @@ func TestClientPlainLinkMovesToTLSOn426(t *testing.T) {
 	if len(reqs) != 2 || reqs[0].Status != 426 || reqs[0].TLS || !reqs[1].TLS || reqs[1].Status != 200 {
 		t.Errorf("requests = %+v", reqs)
 	}
+	// A 426 uses up its seq (apps.md, bebb90f): the TLS resend is fresh.
+	if len(reqs) == 2 && reqs[1].Seq <= reqs[0].Seq {
+		t.Errorf("TLS resend reused seq %d after 426 at %d", reqs[1].Seq, reqs[0].Seq)
+	}
 	if c.Plain() {
 		t.Error("client still plain after 426")
 	}

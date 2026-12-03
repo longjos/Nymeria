@@ -10,6 +10,7 @@ import {
 	handleTailgateMessage,
 	refreshTailgateState,
 	resetTailgateStore,
+	isRefreshBuffering,
 	tgNow,
 	emptyTailgateState
 } from './tailgate';
@@ -209,6 +210,42 @@ describe('refreshTailgateState', () => {
 		const p2109 = get(tailgateState).presence.find((x) => x.number === '2109');
 		expect(p2109?.state).toBe('offline');
 		expect(get(tailgateState).roles).toHaveLength(1);
+	});
+
+	it('stops buffering when a newer refresh fails after an older one settled', async () => {
+		let resolveA!: (s: TailgateState) => void;
+		let rejectB!: (e: Error) => void;
+		vi.spyOn(api, 'tailgateState')
+			.mockReturnValueOnce(new Promise<TailgateState>((r) => (resolveA = r)))
+			.mockReturnValueOnce(new Promise<TailgateState>((_, j) => (rejectB = j)));
+		const a = refreshTailgateState();
+		const b = refreshTailgateState();
+		resolveA(linkedState());
+		await a;
+		rejectB(new Error('offline'));
+		await b;
+		expect(isRefreshBuffering()).toBe(false);
+	});
+
+	it('hands buffered messages to an older refresh that is still in flight', async () => {
+		let resolveA!: (s: TailgateState) => void;
+		let rejectB!: (e: Error) => void;
+		vi.spyOn(api, 'tailgateState')
+			.mockReturnValueOnce(new Promise<TailgateState>((r) => (resolveA = r)))
+			.mockReturnValueOnce(new Promise<TailgateState>((_, j) => (rejectB = j)));
+		const a = refreshTailgateState();
+		const b = refreshTailgateState();
+		handleTailgateMessage('tailgate_presence', {
+			presence: [{ number: '2109', state: 'offline', lastSeen: 1764770720, since: 1764770720 }],
+			asOf: 1764770720
+		});
+		rejectB(new Error('offline'));
+		await b;
+		expect(isRefreshBuffering()).toBe(true);
+		resolveA(linkedState());
+		await a;
+		expect(isRefreshBuffering()).toBe(false);
+		expect(get(tailgateState).presence.find((x) => x.number === '2109')?.state).toBe('offline');
 	});
 
 	it('keeps the current state when the fetch fails', async () => {

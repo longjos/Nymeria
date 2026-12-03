@@ -1,6 +1,6 @@
 // Package tailgatetest is a fake Tailgate node for tests: the server side
 // of tailgate-app-v1 (Tailgate docs/integration/apps.md, pinned at commit
-// 843e779). It serves discovery and pairing on a plain "API port" and the
+// bebb90f). It serves discovery and pairing on a plain "API port" and the
 // signed /api/v1/app/* routes on both that port and a pinned TLS "app TLS
 // port", with the seq rule, signed answers, scopes, the SSE stream with
 // frame MACs, dial, transport and unlink. Seeded from the vectors its
@@ -927,15 +927,7 @@ func (f *Fake) signed(isTLS bool) http.Handler {
 		}
 		sc := &signedCall{w: w, r: r, l: l, reqMAC: h.MAC, body: body, isTLS: isTLS}
 		f.mu.Lock()
-		// 4. the transport is allowed (the seq is not consumed).
-		if !isTLS && !(l.hostPlain && l.appPlain) {
-			f.reqs = append(f.reqs, Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 426})
-			f.mu.Unlock()
-			_, tlsPort := f.factsPorts()
-			sc.json(426, errBody("this link is encrypted", "app_tls_port", tlsPort))
-			return
-		}
-		// 5. seq > seq_in.
+		// 4. seq > seq_in.
 		if h.Seq <= l.seqIn {
 			seqIn := l.seqIn
 			f.reqs = append(f.reqs, Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 409})
@@ -943,8 +935,16 @@ func (f *Fake) signed(isTLS bool) http.Handler {
 			sc.json(409, errBody("stale seq", "seq_in", seqIn))
 			return
 		}
-		// 6. seq accepted and stored.
+		// 5. seq accepted and stored (a 426 below uses it up too).
 		l.seqIn = h.Seq
+		// 6. the transport is allowed.
+		if !isTLS && !(l.hostPlain && l.appPlain) {
+			f.reqs = append(f.reqs, Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 426})
+			f.mu.Unlock()
+			_, tlsPort := f.factsPorts()
+			sc.json(426, errBody("this link is encrypted", "app_tls_port", tlsPort))
+			return
+		}
 		req := Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 0}
 		f.reqs = append(f.reqs, req) // recorded now: a stream answers for its whole life
 		idx := len(f.reqs) - 1

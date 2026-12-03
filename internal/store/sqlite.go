@@ -1341,6 +1341,12 @@ func (s *SQLiteStore) DeleteNet(id string) error {
 	if err := s.DeleteRideTraffic(id); err != nil {
 		return err
 	}
+	if err := s.DeleteTailgateNetLink(id); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("DELETE FROM tailgate_associations WHERE net_id = ?", id); err != nil {
+		return fmt.Errorf("delete tailgate associations: %w", err)
+	}
 	return nil
 }
 

@@ -227,11 +227,15 @@ const MIRROR_TYPES = new Set([
  */
 let inFlight: { type: string; data: unknown }[] | null = null;
 
+/** Buffers of refreshes that have not settled yet. */
+const pendingBuffers = new Set<{ type: string; data: unknown }[]>();
+
 /** Fetch the whole mirror over REST (load and every WS reconnect). */
 export async function refreshTailgateState(): Promise<void> {
 	const buffered: { type: string; data: unknown }[] = [];
 	const outer = inFlight;
 	inFlight = buffered;
+	pendingBuffers.add(buffered);
 	try {
 		const s = await api.tailgateState();
 		if (inFlight !== buffered) return; // a newer refresh owns the store
@@ -243,10 +247,16 @@ export async function refreshTailgateState(): Promise<void> {
 	} catch {
 		// 503 (not set up) or the server is unreachable: keep what we have.
 	} finally {
+		pendingBuffers.delete(buffered);
 		if (inFlight === buffered) {
-			// Failed: an older refresh still in flight inherits what we saw.
-			if (outer) outer.push(...buffered);
-			inFlight = outer;
+			// Failed: an older refresh still in flight inherits what we saw;
+			// one that already settled must never collect messages again.
+			if (outer && pendingBuffers.has(outer)) {
+				outer.push(...buffered);
+				inFlight = outer;
+			} else {
+				inFlight = null;
+			}
 		}
 	}
 }
@@ -283,9 +293,15 @@ export function initTailgateStore(client: WSClient = wsClient): void {
 	void refreshTailgateState();
 }
 
+/** Test helper: whether WS mirror messages are being buffered for a refresh. */
+export function isRefreshBuffering(): boolean {
+	return inFlight !== null;
+}
+
 /** Test helper: back to an empty, unlinked store. */
 export function resetTailgateStore(): void {
 	inFlight = null;
+	pendingBuffers.clear();
 	tailgateState.set(emptyTailgateState());
 	tailgateClock.set({ asOf: 0, atMs: 0 });
 	tailgateNetLinks.set(new Map());

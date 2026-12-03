@@ -97,19 +97,43 @@ func (m *Mirror) SetLinkInfo(info LinkInfo) {
 	defer m.sendMu.Unlock()
 	m.mu.Lock()
 	changed := info.Linked != m.info.Linked || info.Fingerprint != m.info.Fingerprint || info.CertPin != m.info.CertPin
+	visible := !sameLinkInfo(info, m.info)
+	newStop := info.StopReason != "" && info.StopReason != m.info.StopReason
 	m.info = info
 	m.info.Scopes = append([]string{}, info.Scopes...)
 	var evs []Event
-	if changed {
+	switch {
+	case changed:
 		m.clearLocked()
 		m.ls.Reset(m.clock(), info.Linked, m.defaultPingLocked())
 		if info.StopReason != "" {
 			m.ls.Stop(m.clock(), info.StopReason)
 		}
 		evs = append(evs, Event{Type: EventSnapshot, Data: SnapshotMsg{State: m.stateLocked()}})
+	case visible:
+		// Same peer: keep the mirror, tell browsers what changed.
+		if newStop {
+			m.ls.Stop(m.clock(), info.StopReason)
+		}
+		evs = append(evs, m.linkEventLocked())
 	}
 	m.mu.Unlock()
 	m.send(evs)
+}
+
+// sameLinkInfo reports whether two LinkInfo values show the same thing.
+func sameLinkInfo(a, b LinkInfo) bool {
+	if a.Linked != b.Linked || a.Name != b.Name || a.Prefix != b.Prefix || a.Version != b.Version ||
+		a.Fingerprint != b.Fingerprint || a.CertPin != b.CertPin || a.HostAllowsPlain != b.HostAllowsPlain ||
+		a.AppAllowsPlain != b.AppAllowsPlain || a.StopReason != b.StopReason || len(a.Scopes) != len(b.Scopes) {
+		return false
+	}
+	for i := range a.Scopes {
+		if a.Scopes[i] != b.Scopes[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Reset empties the mirror and restarts the link state (a new link, or
