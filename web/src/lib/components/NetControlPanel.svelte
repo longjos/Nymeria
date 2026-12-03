@@ -4,7 +4,7 @@
 	import { timeAgo } from '#lib/utils.js';
 	import { openICS309, openSettings, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
 	import { get } from 'svelte/store';
-	import { canAdmin } from '#lib/stores/session.js';
+	import { canAdmin, canOperate } from '#lib/stores/session.js';
 	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion } from '#lib/types.js';
 	import {
 		activeNet, checkIns, missions, timeline, notes,
@@ -57,8 +57,10 @@
 	import TailgateEventChip from './tailgate/TailgateEventChip.svelte';
 	import TailgateMatchSheet from './tailgate/TailgateMatchSheet.svelte';
 	import { focusNetFallback } from '#lib/tailgate/focus.js';
-	import { loadNetTailgate, tailgateLink, tailgateMatchSheet, closeMatchSheet, phoneBook } from '#lib/stores/tailgate.js';
+	import { loadNetTailgate, tailgateLink, tailgateMatchSheet, closeMatchSheet, phoneBook, callBlocked, requestCall } from '#lib/stores/tailgate.js';
+	import { findCallTargets, seatCallLabel } from '#lib/tailgate/call.js';
 	import PhoneChip from './tailgate/PhoneChip.svelte';
+	import CallButton from './tailgate/CallButton.svelte';
 	import { holderDiffers } from '#lib/tailgate/chip.js';
 
 	let {
@@ -528,6 +530,18 @@
 		const missionTitles = getMissionTitles();
 		const ctx = getAutocompleteContext(quickAddInput, cis, missionTitles);
 
+		// "call …": suggest the net's matched roles, with their phone word
+		if (ctx?.phase === 'callsign' && /^call\s/i.test(quickAddInput.trimStart())) {
+			const partial = ctx.partial.trim();
+			const seats = partial ? findCallTargets(partial, $phoneBook.seats) : $phoneBook.seats.filter((x) => x.role);
+			const loose = partial
+				? $phoneBook.seats.filter((x) => x.role && seatCallLabel(x).toLowerCase().includes(partial.toLowerCase()))
+				: [];
+			const names = new Set<string>();
+			for (const x of [...seats, ...loose]) if (x.role) names.add(x.role.name);
+			ctx.suggestions = [...names].slice(0, 12);
+		}
+
 		// Inject location annotations into location-phase suggestions
 		if (ctx?.phase === 'location') {
 			const partial = ctx.partial.toLowerCase();
@@ -581,7 +595,9 @@
 		const ctx = cmdAutocomplete;
 		if (!ctx) return;
 
-		if (ctx.phase === 'callsign') {
+		if (ctx.phase === 'callsign' && /^call\s/i.test(quickAddInput.trimStart())) {
+			quickAddInput = 'call ' + suggestion;
+		} else if (ctx.phase === 'callsign') {
 			quickAddInput = suggestion + ' ';
 		} else if (ctx.phase === 'action' || ctx.phase === 'category') {
 			// Replace the last partial token
@@ -762,6 +778,27 @@
 					courseRequestedTab.set('riders');
 					showToast('Incidents aren’t one ride-mode record — opening the Riders log; use a note or mission for anything else.', 'info');
 					return;
+				case 'call': {
+					// Click-to-call by name (#130): "call sag 2", "call 1012", "KD4VVC call".
+					if (!$canOperate) { showToast('Only operators can place calls.', 'error'); break; }
+					if (!$phoneBook.on) { showToast('This net isn’t linked to the event on air in Tailgate.', 'error'); break; }
+					const hits = findCallTargets(parsed.target, $phoneBook.seats);
+					if (hits.length === 0) { showToast(`No Tailgate role matches “${parsed.target}” in this net.`, 'error'); break; }
+					if (hits.length > 1) {
+						showToast(`“${parsed.target}” matches ${hits.map(seatCallLabel).join(', ')}: type the number.`, 'error', 6000);
+						break;
+					}
+					if ($callBlocked) { showToast($callBlocked, 'error'); break; }
+					pushCmdHistory(quickAddInput);
+					quickAddInput = '';
+					searchResults = [];
+					cmdAutocomplete = null;
+					cmdModeLabel = '';
+					cmdParsed = { type: 'unknown', raw: '' };
+					// The confirm takes focus and gives it back to the command bar.
+					requestCall({ netId: $activeNet.id, associationId: hits[0].association.id, anchor: quickAddRef ?? null });
+					return;
+				}
 				case 'unknown':
 					showToast('Unrecognized command', 'error');
 					quickAddRef?.focus();
@@ -3151,6 +3188,7 @@
 									{/each}
 								</select>
 								<span class="bar-spacer"></span>
+								<CallButton chip={phone} netId={$activeNet?.id ?? ''} />
 								<button class="bar-btn" class:active={assigningCheckInId === ci.id} aria-expanded={assigningCheckInId === ci.id} title="Assign Mission" onclick={() => { assigningCheckInId = assigningCheckInId === ci.id ? null : ci.id; }}>Assign</button>
 								<button class="bar-btn" title="Note" onclick={() => { if (noteCheckInId === ci.id) { closeNoteComposer(); } else { openNoteComposer({ checkInId: ci.id }); } }}>Note</button>
 								<div class="overflow-wrap">

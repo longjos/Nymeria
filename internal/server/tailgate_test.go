@@ -52,7 +52,6 @@ const tgTestSnapshot = `{"as_of":1764770712,
 // service is not started: call env.svc.Start once WS clients are in.
 func newTestTailgateServer(t *testing.T, linked bool, frames ...tailgate.FakeFrame) *tgTestEnv {
 	t.Helper()
-	tracker := station.NewMemoryTracker(config.StationConfig{Callsign: "N0CALL", TrackMaxPoints: 10, StaleTimeout: time.Hour})
 	db := store.NewSQLiteStore(filepath.Join(t.TempDir(), "test.db"))
 	if err := db.Init(); err != nil {
 		t.Fatalf("store init: %v", err)
@@ -71,6 +70,15 @@ func newTestTailgateServer(t *testing.T, linked bool, frames ...tailgate.FakeFra
 	src := &tailgate.FakeSource{Block: true, Frames: frames}
 	svc := tailgate.NewService(tailgate.ServiceConfig{Store: db, Version: "test", Source: src, TickInterval: time.Hour})
 	t.Cleanup(svc.Stop)
+	env := newTailgateServerOn(t, db, svc)
+	env.src = src
+	return env
+}
+
+// newTailgateServerOn builds the server around a given store and service.
+func newTailgateServerOn(t *testing.T, db *store.SQLiteStore, svc *tailgate.Service) *tgTestEnv {
+	t.Helper()
+	tracker := station.NewMemoryTracker(config.StationConfig{Callsign: "N0CALL", TrackMaxPoints: 10, StaleTimeout: time.Hour})
 	sessMgr := session.NewMemoryManager(session.MemoryManagerConfig{InactivityTimeout: 30 * time.Minute})
 	netMgr := netcontrol.NewManager(db, tracker)
 	annMgr := annotation.NewManager(db)
@@ -82,7 +90,7 @@ func newTestTailgateServer(t *testing.T, linked bool, frames ...tailgate.FakeFra
 		WithCheckpointManager(cpMgr),
 		WithTailgate(svc),
 	)
-	return &tgTestEnv{srv: srv, db: db, sess: sessMgr, svc: svc, src: src, nets: netMgr, ann: annMgr, cps: cpMgr}
+	return &tgTestEnv{srv: srv, db: db, sess: sessMgr, svc: svc, nets: netMgr, ann: annMgr, cps: cpMgr}
 }
 
 func helloFrame(snapshot string) tailgate.FakeFrame {

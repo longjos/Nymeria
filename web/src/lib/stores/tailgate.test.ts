@@ -21,11 +21,20 @@ import {
 	tailgateMatchSheet,
 	openMatchSheet,
 	closeMatchSheet,
-	phoneBook
+	phoneBook,
+	callTray,
+	callRequest,
+	requestCall,
+	closeCallRequest,
+	placeCall,
+	retryCall,
+	myPhone,
+	loadMyPhone,
+	rememberMyPhone
 } from './tailgate';
 import { activeNet, checkIns } from './netcontrol';
 import type { TailgateState, TailgateRole, NetTailgateView } from '#lib/types.js';
-import { api } from '#lib/api.js';
+import { api, ApiError } from '#lib/api.js';
 
 const ROLE: TailgateRole = {
 	id: 12,
@@ -442,5 +451,108 @@ describe('phoneBook (active net)', () => {
 		expect(get(phoneBook).chips).toHaveLength(1);
 		handleTailgateMessage('tailgate_link', { link: { ...linkedState().link, linked: false, state: 'unlinked' }, node: null, event: null }, 0);
 		expect(get(phoneBook).chips).toEqual([]);
+	});
+});
+
+describe('click-to-call (#130)', () => {
+	const target = { netId: 'net-1', associationId: 'a1', roleName: 'SAG 2', roleNumber: '1012', holder: 'Rosa Diaz' };
+	beforeEach(() => resetTailgateStore());
+	afterEach(() => vi.restoreAllMocks());
+
+	it('placeCall dials through the server and follows progress for this user only', async () => {
+		const spy = vi.spyOn(api, 'tailgateCall').mockResolvedValue({ ref: 'n-1', ringTimeout: 25 });
+		const done = placeCall(target, '2101');
+		expect(get(callTray).phase).toBe('dialing');
+		await done;
+		expect(spy).toHaveBeenCalledWith('net-1', 'a1', '2101');
+		expect(get(callTray)).toMatchObject({ phase: 'ringing', ref: 'n-1', ringTimeout: 25 });
+
+		handleTailgateMessage('tailgate_callfrom', { ref: 'n-1', state: 'caller_answered', netId: 'net-1', associationId: 'a1', roleNumber: '1012', roleName: 'SAG 2', from: '2101' });
+		expect(get(callTray).phase).toBe('connecting');
+		handleTailgateMessage('tailgate_callfrom', { ref: 'n-1', state: 'bridged', callId: 'b-9', netId: 'net-1', associationId: 'a1', roleNumber: '1012', roleName: 'SAG 2', from: '2101' });
+		const parties = [
+			{ number: '2101', role: '', roleNumber: '', state: 'up' },
+			{ number: '2109', role: 'SAG 2', roleNumber: '1012', state: 'up' }
+		];
+		handleTailgateMessage('tailgate_calls', { calls: [{ id: 'b-9', parties, startedAt: 1 }], asOf: 2 });
+		expect(get(callTray).phase).toBe('on_call');
+		// A hello snapshot without the call ends it.
+		handleTailgateMessage('tailgate_snapshot', { state: { ...linkedState(), calls: [] } });
+		expect(get(callTray).phase).toBe('ended');
+	});
+
+	it('placeCall shows the server copy on refusal', async () => {
+		vi.spyOn(api, 'tailgateCall').mockRejectedValue(
+			new ApiError(422, "Can't reach 2101 right now: is it switched on?", { error: "Can't reach 2101 right now: is it switched on?", code: 'unreachable_phone' })
+		);
+		await placeCall(target, '2101');
+		expect(get(callTray)).toMatchObject({ phase: 'failed', message: "Can't reach 2101 right now: is it switched on?", action: 'change_phone' });
+	});
+
+	it('placeCall says Tailgate is unreachable when the server is', async () => {
+		vi.spyOn(api, 'tailgateCall').mockRejectedValue(new TypeError('Failed to fetch'));
+		await placeCall(target, '2101');
+		expect(get(callTray)).toMatchObject({ phase: 'failed', message: "Couldn't reach Nymeria's server: use the radio." });
+	});
+
+	it('retryCall dials the same target from the same phone', async () => {
+		const spy = vi.spyOn(api, 'tailgateCall').mockResolvedValue({ ref: 'n-1', ringTimeout: 30 });
+		await placeCall(target, '2101');
+		handleTailgateMessage('tailgate_callfrom', { ref: 'n-1', state: 'no_answer', netId: 'net-1', associationId: 'a1', roleNumber: '1012', roleName: 'SAG 2', from: '2101' });
+		expect(get(callTray).action).toBe('retry');
+		spy.mockResolvedValue({ ref: 'n-2', ringTimeout: 30 });
+		await retryCall();
+		expect(spy).toHaveBeenLastCalledWith('net-1', 'a1', '2101');
+		expect(get(callTray).ref).toBe('n-2');
+	});
+
+	it('a dial Tailgate answered too late keeps following its ref', async () => {
+		vi.spyOn(api, 'tailgateCall').mockRejectedValue(
+			new ApiError(504, "Tailgate didn't answer in time. If your phone rings, pick up; otherwise use the radio.", { code: 'dial_unknown', ref: 'n-7' })
+		);
+		const target = { netId: 'net-1', associationId: 'a1', roleName: 'SAG 2', roleNumber: '1012', holder: '' };
+		expect(await placeCall(target, '2101')).toBe(false);
+		expect(get(callTray)).toMatchObject({ phase: 'failed', ref: 'n-7' });
+		handleTailgateMessage('tailgate_callfrom', { ref: 'n-7', state: 'ringing_caller', netId: 'net-1', associationId: 'a1', roleNumber: '1012', roleName: 'SAG 2', from: '2101' });
+		expect(get(callTray).phase).toBe('ringing');
+	});
+
+	it('requestCall opens one confirm at a time', () => {
+		requestCall({ netId: 'net-1', associationId: 'a1' });
+		expect(get(callRequest)).toMatchObject({ netId: 'net-1', associationId: 'a1', pickPhone: false });
+		requestCall({ netId: 'net-1', associationId: 'a2', pickPhone: true });
+		expect(get(callRequest)?.associationId).toBe('a2');
+		closeCallRequest();
+		expect(get(callRequest)).toBeNull();
+	});
+
+	it('requestCall ignores a repeat for the same station within 1.5 s (every Call entry point)', () => {
+		requestCall({ netId: 'net-1', associationId: 'a1' }, 10_000);
+		closeCallRequest();
+		requestCall({ netId: 'net-1', associationId: 'a1' }, 11_000);
+		expect(get(callRequest)).toBeNull();
+		requestCall({ netId: 'net-1', associationId: 'a1' }, 11_600);
+		expect(get(callRequest)?.associationId).toBe('a1');
+		closeCallRequest();
+		// "Change phone" from the tray is never a double click.
+		requestCall({ netId: 'net-1', associationId: 'a1', pickPhone: true }, 11_700);
+		expect(get(callRequest)?.pickPhone).toBe(true);
+	});
+
+	it('my phone loads and remembers by callsign', async () => {
+		vi.spyOn(api, 'myPhone').mockResolvedValue({ callsign: 'KD4VVC', extension: null, canRemember: true });
+		await loadMyPhone();
+		expect(get(myPhone)).toEqual({ callsign: 'KD4VVC', extension: null, canRemember: true });
+		const put = vi.spyOn(api, 'setMyPhone').mockResolvedValue({ callsign: 'KD4VVC', extension: '2101', canRemember: true });
+		await rememberMyPhone('2101');
+		expect(put).toHaveBeenCalledWith('2101');
+		expect(get(myPhone).extension).toBe('2101');
+	});
+
+	it('loadMyPhone keeps what it had when the server refuses (Observer, Plotter)', async () => {
+		myPhone.set({ callsign: 'KD4VVC', extension: '2101', canRemember: true });
+		vi.spyOn(api, 'myPhone').mockRejectedValue(new ApiError(403, 'forbidden', {}));
+		await loadMyPhone();
+		expect(get(myPhone).extension).toBe('2101');
 	});
 });

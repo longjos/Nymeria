@@ -2,7 +2,9 @@
 // paired Tailgate node, kept current by tailgate_* WebSocket messages and
 // refetched over REST on every (re)connect (the hub has no on-connect push).
 import { writable, derived, get } from 'svelte/store';
-import { api } from '#lib/api.js';
+import { api, ApiError } from '#lib/api.js';
+import { idleTray, trayReducer, type TrayAction, type CallTarget } from '#lib/tailgate/callTray.js';
+import { callBlockedReason } from '#lib/tailgate/call.js';
 import type { WSClient } from '#lib/ws.js';
 import { wsClient } from './stations';
 import { connectionState } from './ui';
@@ -149,6 +151,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			const s = normalizeState(d.state);
 			tailgateState.set(s);
 			anchor(s.asOf, nowMs);
+			dispatchTray({ type: 'calls', calls: s.calls, at: nowMs });
 			break;
 		}
 		case 'tailgate_link': {
@@ -183,6 +186,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			if (!Array.isArray(d.calls)) return;
 			tailgateState.update((s) => ({ ...s, calls: d.calls, asOf: d.asOf || s.asOf }));
 			anchor(d.asOf, nowMs);
+			dispatchTray({ type: 'calls', calls: d.calls, at: nowMs });
 			break;
 		}
 		case 'tailgate_phones': {
@@ -196,6 +200,7 @@ export function handleTailgateMessage(type: string, data: unknown, nowMs = Date.
 			const d = data as unknown as TailgateCallFrom;
 			if (typeof d.ref !== 'string' || typeof d.state !== 'string') return;
 			lastCallFrom.set(d);
+			dispatchTray({ type: 'callfrom', msg: d, calls: get(tailgateState).calls, at: nowMs });
 			break;
 		}
 		case 'tailgate_net_link': {
@@ -248,8 +253,10 @@ export async function refreshTailgateState(): Promise<void> {
 		const s = await api.tailgateState();
 		if (inFlight !== buffered) return; // a newer refresh owns the store
 		const nowMs = Date.now();
-		tailgateState.set(normalizeState(s));
+		const next = normalizeState(s);
+		tailgateState.set(next);
 		anchor(s.asOf, nowMs);
+		dispatchTray({ type: 'calls', calls: next.calls, at: nowMs });
 		inFlight = null;
 		for (const m of buffered) handleTailgateMessage(m.type, m.data, nowMs);
 	} catch {
@@ -395,6 +402,110 @@ export function phoneClock(iso: string): string {
 	return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
+// --- Click-to-call (#130) ---
+
+/** Why Call can't work now (link down, no dial scope, phone system off), or null. */
+export const callBlocked = derived(tailgateState, ($s) => callBlockedReason($s.link, $s.node));
+
+/** The call tray: one call at a time for this user (callTray.ts). */
+export const callTray = writable(idleTray());
+
+export function dispatchTray(a: TrayAction): void {
+	callTray.update((s) => trayReducer(s, a));
+}
+
+export interface CallRequestInput {
+	netId: string;
+	associationId: string;
+	/** Open with the phone picker expanded ("Change phone"). */
+	pickPhone?: boolean;
+	/** The control that asked: the desktop popover anchors to it and focus returns to it. */
+	anchor?: HTMLElement | null;
+}
+
+export type CallRequest = Required<CallRequestInput>;
+
+/** The open call confirm (one at a time, app-wide), or null. */
+export const callRequest = writable<CallRequest | null>(null);
+
+/** A Call is inert this long after a click (the SAG dock's double-advance rule). */
+export const CALL_INERT_MS = 1500;
+
+let lastRequest: { key: string; at: number } | null = null;
+
+/**
+ * Open the call confirm. A repeat for the same station within CALL_INERT_MS
+ * is a double click and is ignored, whichever control asked (roster button,
+ * SAG dock menu, palette D). "Change phone" (pickPhone) always opens.
+ */
+export function requestCall(r: CallRequestInput, nowMs = Date.now()): void {
+	const key = `${r.netId}\u0000${r.associationId}`;
+	if (!r.pickPhone && lastRequest && lastRequest.key === key && nowMs - lastRequest.at < CALL_INERT_MS) return;
+	lastRequest = { key, at: nowMs };
+	callRequest.set({ netId: r.netId, associationId: r.associationId, pickPhone: r.pickPhone ?? false, anchor: r.anchor ?? null });
+}
+
+export function closeCallRequest(): void {
+	callRequest.set(null);
+}
+
+/** The "My Tailgate phone" editor (user menu) is open. */
+export const myPhoneEditor = writable(false);
+
+/** What the last dial was, for "Try again". */
+let lastDial: { target: CallTarget; from: string } | null = null;
+
+/**
+ * Ask Tailgate (through Nymeria's server) to ring `from`, then the role.
+ * The tray follows: progress arrives as tailgate_callfrom for this user
+ * only. Never throws; a refusal shows in the tray with the server's copy.
+ */
+export async function placeCall(target: CallTarget, from: string): Promise<boolean> {
+	lastDial = { target, from };
+	dispatchTray({ type: 'dial', target, from, at: Date.now() });
+	try {
+		const res = await api.tailgateCall(target.netId, target.associationId, from);
+		dispatchTray({ type: 'accepted', ref: res.ref, ringTimeout: res.ringTimeout, at: Date.now() });
+		return true;
+	} catch (e) {
+		if (e instanceof ApiError) {
+			const code = typeof e.body.code === 'string' ? e.body.code : '';
+			const ref = typeof e.body.ref === 'string' ? e.body.ref : undefined; // dial_unknown keeps following it
+			dispatchTray({ type: 'refused', code, message: e.message, ref, at: Date.now() });
+		} else {
+			dispatchTray({ type: 'refused', code: 'offline', message: "Couldn't reach Nymeria's server: use the radio.", at: Date.now() });
+		}
+		return false;
+	}
+}
+
+/** "Try again": the last call, same phone. */
+export async function retryCall(): Promise<boolean> {
+	if (!lastDial) return false;
+	return placeCall(lastDial.target, lastDial.from);
+}
+
+/** The target and phone of the last dial (for "Change phone"). */
+export function lastCallTarget(): CallTarget | null {
+	return lastDial?.target ?? null;
+}
+
+/** Fetch the remembered phone (Operator+). A refusal keeps what we have. */
+export async function loadMyPhone(): Promise<void> {
+	try {
+		const v = await api.myPhone();
+		myPhone.set({ callsign: v.callsign ?? '', extension: v.extension ?? null, canRemember: !!v.canRemember });
+	} catch {
+		// 403 for Observer/Plotter, or offline.
+	}
+}
+
+/** Remember a phone for the operator's call sign ('' forgets). Errors propagate. */
+export async function rememberMyPhone(extension: string): Promise<void> {
+	const v = await api.setMyPhone(extension);
+	myPhone.set({ callsign: v.callsign ?? '', extension: v.extension ?? null, canRemember: !!v.canRemember });
+}
+
 /** Test helper: whether WS mirror messages are being buffered for a refresh. */
 export function isRefreshBuffering(): boolean {
 	return inFlight !== null;
@@ -412,4 +523,9 @@ export function resetTailgateStore(): void {
 	tailgateMatchSheet.set(null);
 	myPhone.set({ callsign: '', extension: null, canRemember: false });
 	lastCallFrom.set(null);
+	callTray.set(idleTray());
+	callRequest.set(null);
+	myPhoneEditor.set(false);
+	lastDial = null;
+	lastRequest = null;
 }

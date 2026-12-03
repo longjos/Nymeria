@@ -29,6 +29,7 @@
 	let {
 		title,
 		titleId,
+		describedBy,
 		onClose,
 		closeDisabled = false,
 		children,
@@ -37,6 +38,8 @@
 		title: string;
 		/** Must match the id the caller wants announced; wired to aria-labelledby. */
 		titleId: string;
+		/** Optional id of the sentence that describes the dialog (aria-describedby). */
+		describedBy?: string;
 		onClose: () => void;
 		/** Blocks backdrop press, Escape and the × while a submit is in flight. */
 		closeDisabled?: boolean;
@@ -71,6 +74,7 @@
 	use:modalDialog
 	data-blocks-escape="true"
 	aria-labelledby={titleId}
+	aria-describedby={describedBy}
 	oncancel={(e) => {
 		e.preventDefault();
 		requestClose();

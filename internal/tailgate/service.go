@@ -306,6 +306,27 @@ func (s *Service) trackDial(ref string, d DialRef) (existed bool) {
 	return existed
 }
 
+// dialPendingWindow bounds how long a dial without a final callfrom is
+// taken as still running: Tailgate gives up 15 s after ring_timeout
+// (apps.md §8.2), and its usual ring_timeout is 30 s.
+const dialPendingWindow = 2 * time.Minute
+
+// DialPendingFrom reports whether Nymeria placed a dial from the phone
+// from that has had no final callfrom yet (Tailgate keeps from in flight
+// until then and refuses another dial from it with 429). Dials Tailgate
+// refused are never pending.
+func (s *Service) DialPendingFrom(from string) bool {
+	now := s.cfg.Clock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.refs {
+		if d.From == from && now.Sub(d.at) < dialPendingWindow {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) forgetDial(ref string) {
 	s.mu.Lock()
 	delete(s.refs, ref)

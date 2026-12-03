@@ -47,7 +47,7 @@
 	import RideTierGlyph from '../RideTierGlyph.svelte';
 	import ReasonDialog from '../ReasonDialog.svelte';
 	import PhoneChip from '../tailgate/PhoneChip.svelte';
-	import { phoneBook } from '#lib/stores/tailgate.js';
+	import { phoneBook, callBlocked, requestCall } from '#lib/stores/tailgate.js';
 
 	let {
 		onPlaceRequest,
@@ -1012,6 +1012,20 @@
 				{/if}
 				{#if leg.status !== 'loaded'}
 					<button class="sd-act sd-menu sd-menu--danger" onclick={() => { panel = null; releaseTarget = { r, leg }; }}>Release {vname(leg)}…</button>
+				{/if}
+				{@const legPhone = $phoneBook.forCheckIn(leg.vehicleCheckInId)}
+				{#if legPhone}
+					<!-- Click-to-call (#130): the unit's Tailgate role; Operator+ only (this panel is). -->
+					<button
+						class="sd-act sd-menu"
+						aria-disabled={$callBlocked ? 'true' : undefined}
+						title={$callBlocked ?? `Ring your phone, then ${legPhone.roleName} ${legPhone.roleNumber}`}
+						onclick={(e) => {
+							if ($callBlocked) return;
+							const anchor = e.currentTarget as HTMLElement;
+							requestCall({ netId, associationId: legPhone.id, anchor });
+						}}
+					>☎ Call {legPhone.roleName}{$callBlocked ? ` (${$callBlocked})` : ''}</button>
 				{/if}
 				<button class="sd-act sd-menu sd-menu--quiet" onclick={() => { focusSagRequest(r.id, 'select'); navigateZone('sag'); }}>Open on the SAG board</button>
 			{:else if open.kind === 'confirm'}

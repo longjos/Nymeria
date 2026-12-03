@@ -609,3 +609,47 @@ func TestServiceRevokedThenRestoredIsLogged(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceDialPendingFrom: Nymeria knows a phone it dialled from is
+// still on that request until the dial's final callfrom (apps.md §8.1 429
+// "a dial from from is still in progress"); refused dials never count.
+func TestServiceDialPendingFrom(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	f.SetSnapshot(tailgatetest.DialableSnapshot())
+	svc, _, _ := linkedService(t, f, false, nil)
+	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+	if svc.DialPendingFrom("2101") {
+		t.Fatal("pending before any dial")
+	}
+	f.DialFunc(func(tailgate.DialRequest) (int, any) {
+		return 422, map[string]string{"error": "2101 isn't registered: its phone is off or out of range.", "field": "from"}
+	})
+	by := tailgate.DialBy{Name: "Maria"}
+	if _, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: by}, tailgate.DialRef{UserID: "u1", From: "2101"}); err == nil {
+		t.Fatal("want the refusal")
+	}
+	if svc.DialPendingFrom("2101") {
+		t.Error("a refused dial counts as pending")
+	}
+	f.DialFunc(nil)
+	resp, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: by}, tailgate.DialRef{UserID: "u1", From: "2101"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.DialPendingFrom("2101") || svc.DialPendingFrom("2102") {
+		t.Error("pending: want 2101 only")
+	}
+	for _, st := range []string{tailgate.CallRingingCaller, tailgate.CallCallerAnswered} {
+		f.PushCallFrom(tailgate.CallFrom{Ref: resp.Ref, State: st})
+		nextCallFrom(t, svc)
+		if !svc.DialPendingFrom("2101") {
+			t.Errorf("not pending after %s", st)
+		}
+	}
+	f.PushCallFrom(tailgate.CallFrom{Ref: resp.Ref, State: tailgate.CallBridged, CallID: "b-1"})
+	nextCallFrom(t, svc)
+	if svc.DialPendingFrom("2101") {
+		t.Error("still pending after bridged")
+	}
+}

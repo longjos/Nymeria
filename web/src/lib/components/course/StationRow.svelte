@@ -13,6 +13,8 @@
 	import { annotationCentroid } from '#lib/geo.js';
 	import { phoneBook } from '#lib/stores/tailgate.js';
 	import PhoneChip from '../tailgate/PhoneChip.svelte';
+	import CallButton from '../tailgate/CallButton.svelte';
+	import { activeNetId } from '#lib/stores/netcontrol.js';
 
 	let {
 		station, config, cleared, canOperate, isNcs, ncsCallsign, onFlyTo
@@ -174,7 +176,10 @@
 	{#if phones.length > 0}
 		<div class="phone-line">
 			{#each phones as p (p.id)}
-				<PhoneChip chip={p} size="sm" />
+				<span class="phone-item">
+					<PhoneChip chip={p} size="sm" />
+					<CallButton chip={p} netId={$activeNetId} variant="row" />
+				</span>
 			{/each}
 		</div>
 	{/if}
@@ -224,8 +229,15 @@
 	.phone-line {
 		display: flex;
 		flex-wrap: wrap;
-		gap: var(--space-xs);
+		gap: var(--space-xs) var(--space-sm);
 		margin-top: var(--space-xs);
+	}
+
+	.phone-item {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
+		min-width: 0;
 	}
 
 	.station-row {

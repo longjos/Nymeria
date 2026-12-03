@@ -30,6 +30,7 @@
 	import GpsStatusPill from '#lib/components/GpsStatusPill.svelte';
 	import WxLinkPill from '#lib/components/WxLinkPill.svelte';
 	import TailgateLinkPill from '#lib/components/tailgate/TailgateLinkPill.svelte';
+	import TailgateCallLayer from '#lib/components/tailgate/TailgateCallLayer.svelte';
 	import WxInterruptBanner from '#lib/components/WxInterruptBanner.svelte';
 	import RideInterruptBanner from '#lib/components/RideInterruptBanner.svelte';
 	import RideStrip from '#lib/components/RideStrip.svelte';
@@ -1172,6 +1173,9 @@
 			</div>
 		{/if}
 	</div>
+
+	<!-- Click-to-call through Tailgate: confirm, tray, my-phone editor -->
+	<TailgateCallLayer />
 
 	<!-- Desktop: Activity Rail (right edge) -->
 	{#if isDesktop}

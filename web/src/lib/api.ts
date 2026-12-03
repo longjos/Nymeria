@@ -20,7 +20,7 @@ import type {
 	OnSceneInput, DepartInput, ReleaseInput,
 	HandoffItem, ShiftHandoff, ShiftBriefing, CloseoutStatus, Accounting,
 	StationClosure, CourseConfig, ShutoffPoint, RiderException, SweepReport, StationView, SweepPosition,
-	TailgateState, NetTailgateView, TailgateSuggestion, TailgateAssociationAdd, TailgateAssociationsMsg, TailgateSettingsView, TailgatePreview, TailgateUnlinkResult, TailgateLinkView
+	TailgateState, NetTailgateView, TailgateSuggestion, TailgateAssociationAdd, TailgateAssociationsMsg, TailgateSettingsView, TailgatePreview, TailgateUnlinkResult, TailgateLinkView, TailgateCallAccepted, MyPhoneView
 } from './types';
 
 const BASE = '/api';
@@ -361,6 +361,11 @@ export const api = {
 	tailgateUnlink: () => del<TailgateUnlinkResult>('/settings/tailgate'),
 	tailgateCheck: () => post<{ link: TailgateLinkView }>('/settings/tailgate/check', {}),
 	tailgateTransport: (usePlain: boolean) => put<TailgateSettingsView>('/settings/tailgate/transport', { usePlain }),
+	// Click-to-call (Operator+): ring my phone, then the matched role
+	tailgateCall: (netId: string, associationId: string, myPhone: string) =>
+		post<TailgateCallAccepted>(`/nets/${encodeURIComponent(netId)}/tailgate/call`, { associationId, myPhone }),
+	myPhone: () => get<MyPhoneView>('/users/me/phone'),
+	setMyPhone: (extension: string) => put<MyPhoneView>('/users/me/phone', { extension }),
 	wxAlert: (id: string) => get<{ alert: WxAlert; history: WxAlert[] }>(`/wx/alerts/${encodeURIComponent(id)}`),
 	ackWxAlert: (id: string) => post<void>(`/wx/alerts/${encodeURIComponent(id)}/ack`, {}),
 	ackWxAlertForNet: (id: string) => post<WxAlert>(`/wx/alerts/${encodeURIComponent(id)}/ack-net`, {}),

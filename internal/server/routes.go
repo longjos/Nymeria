@@ -244,6 +244,9 @@ func (s *Server) routes() {
 			r.Delete("/nets/{id}/tailgate", s.handleDeleteNetTailgate)
 			r.Get("/nets/{id}/tailgate/suggestions", s.handleGetTailgateSuggestions)
 			r.Put("/nets/{id}/tailgate/associations", s.handlePutTailgateAssociations)
+			r.Post("/nets/{id}/tailgate/call", s.handleTailgateCall)
+			r.Get("/users/me/phone", s.handleGetMyPhone)
+			r.Put("/users/me/phone", s.handlePutMyPhone)
 			r.Put("/nets/{id}/pins", s.handleReorderPins)
 
 			// NWS weather alerts — changing the watch area is net-control

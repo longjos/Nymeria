@@ -2093,6 +2093,12 @@ export interface MyPhoneView {
 	canRemember: boolean;
 }
 
+/** POST /api/nets/{id}/tailgate/call: Tailgate is ringing the caller's phone. */
+export interface TailgateCallAccepted {
+	ref: string;
+	ringTimeout: number; // seconds the caller's phone rings
+}
+
 export type PhoneStatusKey = 'down' | 'not_up' | 'on_call' | 'ringing' | 'ready' | 'unknown' | 'unstaffed' | 'off' | 'outside';
 
 /** A role's phone status, in Tailgate's own words (apps.md §7.3). */

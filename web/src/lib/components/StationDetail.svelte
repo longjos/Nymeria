@@ -16,6 +16,8 @@
 	import type { DetailTab } from '#lib/stores/ui.js';
 	import { phoneBook } from '#lib/stores/tailgate.js';
 	import PhoneChip from './tailgate/PhoneChip.svelte';
+	import CallButton from './tailgate/CallButton.svelte';
+	import { activeNet } from '#lib/stores/netcontrol.js';
 
 	let {
 		stationKey,
@@ -286,6 +288,7 @@
 		{#if stationPhone}
 			<div class="phone-row">
 				<PhoneChip chip={stationPhone} size="row" />
+				<CallButton chip={stationPhone} netId={$activeNet?.id ?? ''} />
 			</div>
 		{/if}
 
@@ -507,6 +510,9 @@
 
 	.phone-row {
 		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-sm);
 		padding: var(--space-xs) var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
 		min-width: 0;
