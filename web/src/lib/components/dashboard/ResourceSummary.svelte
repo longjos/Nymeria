@@ -2,14 +2,20 @@
 	import type { NetCheckIn, StationCategory } from '#lib/types.js';
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { statusLabels, humanName } from '#lib/agencyTranslations.js';
+	import { phoneSummary, type PhoneCounts } from '#lib/tailgate/chip.js';
 
 	let {
 		checkIns,
 		presentationMode = false,
+		phones = null,
 	}: {
 		checkIns: NetCheckIn[];
 		presentationMode?: boolean;
+		/** Tailgate phones for matched stations (#129); null: no line. Read only. */
+		phones?: PhoneCounts | null;
 	} = $props();
+
+	let phoneLine = $derived(phones ? phoneSummary(phones) : '');
 
 	const STALE_MS = 20 * 60 * 1000;
 
@@ -85,6 +91,9 @@
 
 <section class="resource-summary" class:presentation={presentationMode}>
 	<h2 class="section-title">Resources</h2>
+	{#if phoneLine}
+		<p class="phone-line">{phoneLine}</p>
+	{/if}
 
 	{#if groups.length === 0}
 		<p class="empty">No active operators</p>
@@ -156,6 +165,18 @@
 		letter-spacing: 0.06em;
 		color: var(--color-text-muted);
 		margin-bottom: var(--space-md);
+	}
+
+	/* One quiet line: Tailgate's phone counts, never a widget. */
+	.phone-line {
+		margin: 0 0 var(--space-sm);
+		font-size: 0.8rem;
+		color: var(--color-text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.presentation .phone-line {
+		font-size: 0.95rem;
 	}
 
 	.presentation .section-title {

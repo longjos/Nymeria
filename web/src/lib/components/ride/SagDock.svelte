@@ -46,6 +46,8 @@
 	import type { SAGLeg, SAGLocation, SAGRequest } from '#lib/types.js';
 	import RideTierGlyph from '../RideTierGlyph.svelte';
 	import ReasonDialog from '../ReasonDialog.svelte';
+	import PhoneChip from '../tailgate/PhoneChip.svelte';
+	import { phoneBook } from '#lib/stores/tailgate.js';
 
 	let {
 		onPlaceRequest,
@@ -761,6 +763,7 @@
 		const v = g.vehicle;
 		const jobs = jobsByUnit.get(v.checkInId) ?? [];
 		const pos = posText(g);
+		const phone = $phoneBook.forCheckIn(v.checkInId);
 		const posWords =
 			pos.state === 'never' ? 'position never set' : pos.state === 'stale' ? `position stale, last fix ${ageText(g.lastHeard, clock)} ago` : `position ${ageText(g.lastHeard, clock)} old`;
 		return [
@@ -768,6 +771,8 @@
 			jobs.length === 0 ? 'free' : `${jobs.length} job${jobs.length === 1 ? '' : 's'}`,
 			`${v.availableSeats} of ${v.seats} seats free, ${v.availableRacks} of ${v.rackSlots} racks free`,
 			posWords,
+			// Tailgate phone (#129): the card's name replaces its content's.
+			...(phone ? [phone.aria] : []),
 			pos.state === 'never' ? 'Press p to place it on the map' : 'Enter or z to zoom the map to it'
 		].join(', ');
 	}
@@ -1098,6 +1103,7 @@
 	{@const v = g.vehicle}
 	{@const jobs = jobsByUnit.get(v.checkInId) ?? []}
 	{@const pos = posText(g)}
+	{@const phone = $phoneBook.forCheckIn(v.checkInId)}
 	<div class="sd-card sd-card--unit" class:sd-card--focused={$sagFocus?.vehicleCheckInId === v.checkInId}>
 		<div
 			class="sd-item sd-card-hit"
@@ -1109,6 +1115,7 @@
 		>
 			<div class="sd-row">
 				<span class="sd-unit sd-unit--big">{unitLabel(v)}</span>
+				{#if phone}<PhoneChip chip={phone} size="xs" />{/if}
 				{#if v.tacticalCall}<span class="sd-call">{v.callsign}</span>{/if}
 				<span class="sd-age sd-pos" data-pos={pos.state}>{pos.text}</span>
 			</div>

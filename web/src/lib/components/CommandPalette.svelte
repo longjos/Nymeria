@@ -14,6 +14,8 @@
 	import type { NoteCategory, NoteSeverity, TrafficType, StationCategory, NetMission, NetNote, PriorityTier } from '#lib/types.js';
 	import { rideLadder } from '#lib/stores/ride.js';
 	import { tierById, tierStyle } from '#lib/rideMeta.js';
+	import { phoneBook } from '#lib/stores/tailgate.js';
+	import PhoneChip from './tailgate/PhoneChip.svelte';
 
 	let {
 		onFlyTo,
@@ -442,6 +444,7 @@
 			<div class="cp-results">
 				{#if results.length > 0}
 					{#each results as result, i}
+						{@const phone = result.type === 'checkin' ? $phoneBook.forCheckIn(result.id) : $phoneBook.forStation(result.callsign)}
 						<button
 							class="cp-result-row"
 							class:highlighted={i === highlightIndex}
@@ -465,6 +468,9 @@
 									<span class="cp-result-badge" style="background: {rCat.color}">{rCat.short}</span>
 								{/if}
 							{/if}
+							{#if phone}
+								<span class="cp-result-phone"><PhoneChip chip={phone} size="xs" showRole /></span>
+							{/if}
 							<span class="cp-result-time">{timeAgo(result.lastHeard)}</span>
 						</button>
 					{/each}
@@ -475,6 +481,7 @@
 							<div class="cp-empty-section">
 								<span class="cp-empty-label">Active operators</span>
 								{#each empty.activeOperators as op}
+									{@const opPhone = $phoneBook.forCheckIn(op.id)}
 									<button class="cp-result-row" onclick={() => {
 										const r: PaletteResult = {
 											type: 'checkin', id: op.id, callsign: op.callsign,
@@ -491,6 +498,9 @@
 											<span class="cp-result-tactical">"{op.tacticalCall}"</span>
 										{/if}
 										<span class="cp-result-badge" style="background: {statusColors[op.status] ?? '#555'}">{op.status}</span>
+										{#if opPhone}
+											<span class="cp-result-phone"><PhoneChip chip={opPhone} size="xs" showRole /></span>
+										{/if}
 										<span class="cp-result-time">{timeAgo(op.lastHeard)}</span>
 									</button>
 								{/each}
@@ -1042,6 +1052,18 @@
 		text-transform: uppercase;
 		letter-spacing: 0.03em;
 		flex-shrink: 0;
+	}
+
+	/* Tailgate phone chip (#129), right-aligned before the age. */
+	.cp-result-phone {
+		margin-left: auto;
+		display: inline-flex;
+		min-width: 0;
+		flex-shrink: 1;
+	}
+
+	.cp-result-phone + .cp-result-time {
+		margin-left: var(--space-sm);
 	}
 
 	.cp-result-time {

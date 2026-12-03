@@ -63,7 +63,7 @@
 		wxFootprint, wxFootprintPreview, wxFocusAlertId, wxSelectedAlertId, openWxAlert, wxMinute,
 		wxAlertsById
 	} from '#lib/stores/wxAlerts.js';
-	import { initTailgateStore } from '#lib/stores/tailgate.js';
+	import { initTailgateStore, phoneBook } from '#lib/stores/tailgate.js';
 	import { tierMeta } from '#lib/wxAlertMeta.js';
 	import { countdown } from '#lib/wxAlertTime.js';
 	import WxTierGlyph from '#lib/components/WxTierGlyph.svelte';
@@ -1018,6 +1018,8 @@
 			{editingAnnotationId}
 			onGeometryEdit={handleGeometryEdit}
 			onPreviewGeometryChange={handlePreviewGeometryChange}
+			phones={$phoneBook}
+			showPhoneBadges={$mapSettings.showPhoneBadges}
 			netOperators={$operatorsWithPosition}
 			netMissions={$missionsWithPosition}
 			netAssignmentLines={$assignmentLines}

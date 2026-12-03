@@ -7,6 +7,7 @@
 	} from '#lib/stores/mapSettings.js';
 	import { rideMode, sagBoard, rideSagSummary } from '#lib/stores/ride.js';
 	import type { WxMapMode } from '#lib/types.js';
+	import { tailgateLink } from '#lib/stores/tailgate.js';
 
 	let {
 		filteredCount = 0,
@@ -62,7 +63,8 @@
 		// about — the indicator dot's job is to say "the map is hiding
 		// something", and a hidden SAG layer is the worst case of that.
 		($mapSettings.showSagOverlay === false && $rideMode) ||
-		($mapSettings.sagLegLines !== 'selected' && $rideMode)
+		($mapSettings.sagLegLines !== 'selected' && $rideMode) ||
+		($mapSettings.showPhoneBadges === false && $tailgateLink.linked)
 	);
 
 	// The whole section exists only for a bike-ride net that actually has a SAG
@@ -278,6 +280,20 @@
 						DF overlay
 					</label>
 				</div>
+				{#if $tailgateLink.linked}
+					<div class="palette-row">
+						<label class="palette-checkbox">
+							<input
+								type="checkbox"
+								checked={$mapSettings.showPhoneBadges}
+								onchange={() => updateMapSetting('showPhoneBadges', !$mapSettings.showPhoneBadges)}
+								aria-describedby="phone-badges-note"
+							/>
+							Phone problems (Tailgate)
+						</label>
+					</div>
+					<div class="palette-info" id="phone-badges-note">DOWN, Not up and On call badges, from zoom 12</div>
+				{/if}
 				<div class="palette-row">
 					<label class="palette-label" for="wx-alerts-mode">NWS alerts</label>
 					<select

@@ -57,7 +57,9 @@
 	import TailgateEventChip from './tailgate/TailgateEventChip.svelte';
 	import TailgateMatchSheet from './tailgate/TailgateMatchSheet.svelte';
 	import { focusNetFallback } from '#lib/tailgate/focus.js';
-	import { loadNetTailgate, tailgateLink, tailgateMatchSheet, closeMatchSheet } from '#lib/stores/tailgate.js';
+	import { loadNetTailgate, tailgateLink, tailgateMatchSheet, closeMatchSheet, phoneBook } from '#lib/stores/tailgate.js';
+	import PhoneChip from './tailgate/PhoneChip.svelte';
+	import { holderDiffers } from '#lib/tailgate/chip.js';
 
 	let {
 		onFlyTo,
@@ -3011,6 +3013,8 @@
 				<!-- Roster -->
 				<div class="roster">
 					{#each displayedCheckIns as ci (ci.id)}
+						{@const phone = $phoneBook.forCheckIn(ci.id)}
+						{@const phoneHolder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
 						<div class="operator-card" data-callsign={ci.callsign} class:released={ci.status === 'released'} class:highlighted={highlightedCheckInId === ci.id} class:mission-highlighted={$highlightedCheckIns.has(ci.id)}>
 							<div class="op-status-bar" class:wx-warning={$weatherCheckInIds.has(ci.id)} style="background: {statusColors[ci.status]}"></div>
 							<div class="op-main">
@@ -3021,6 +3025,9 @@
 									{/if}
 									{#if ci.tacticalCall}
 										<span class="op-tactical">"{ci.tacticalCall}"</span>
+									{/if}
+									{#if phone}
+										<PhoneChip chip={phone} size="sm" />
 									{/if}
 									{#if ci.source === 'voice'}
 										<span class="source-badge vox">VOX</span>
@@ -3048,6 +3055,9 @@
 											<span class="op-location">{ci.location}</span>
 										{/if}
 									</div>
+								{/if}
+								{#if phone && phoneHolder && holderDiffers(phoneHolder, ci)}
+									<div class="op-detail op-phone-holder">Phone: {phone.holder}</div>
 								{/if}
 								<div class="op-position">
 									{#if ci.lat != null && ci.lon != null}
@@ -5036,6 +5046,14 @@
 	}
 
 	.op-location { font-style: italic; }
+
+	/* Tailgate's holder when it isn't the check-in's operator (#129). */
+	.op-phone-holder {
+		margin-top: 1px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 
 	.op-position {
 		display: flex;

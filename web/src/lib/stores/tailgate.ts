@@ -6,6 +6,9 @@ import { api } from '#lib/api.js';
 import type { WSClient } from '#lib/ws.js';
 import { wsClient } from './stations';
 import { connectionState } from './ui';
+import { activeNet, checkIns } from './netcontrol';
+import { secondClock, startClock } from './clock';
+import { buildPhoneBook, emptyPhoneBook, type PhoneBook } from '#lib/tailgate/chip.js';
 import type {
 	TailgateState,
 	TailgateLinkView,
@@ -287,6 +290,7 @@ const initialized = new WeakSet<WSClient>();
 export function initTailgateStore(client: WSClient = wsClient): void {
 	if (initialized.has(client)) return;
 	initialized.add(client);
+	startClock(); // phone chip ages and "Not up" follow Tailgate's clock
 	for (const t of TYPES) {
 		client.on(t, (msg) => handleTailgateMessage(t, msg.data));
 	}
@@ -356,6 +360,39 @@ export async function changeAssociations(
 	const next = list(res.associations);
 	tailgateAssociations.update((m) => new Map(m).set(netId, next));
 	return next;
+}
+
+/**
+ * Tailgate's clock for phone chips, stepped once a minute: "Not up" (5 min)
+ * and chip ages ("DOWN 4m") never need finer steps, and a per-second
+ * rebuild of every chip would be wasted work.
+ */
+const phoneMinute = derived(secondClock, ($t) => Math.floor($t / 60000));
+
+/**
+ * Phone chips for the active net (#129): empty unless Tailgate is linked
+ * and heard, the net is linked and its event is on air. Every placement
+ * reads this; none works a status out itself.
+ */
+export const phoneBook = derived(
+	[tailgateState, tailgateNetLinks, tailgateAssociations, activeNet, checkIns, tailgateClock, phoneMinute],
+	([$s, $links, $assocs, $net, $cis, $clock]): PhoneBook => {
+		if (!$net) return emptyPhoneBook();
+		return buildPhoneBook({
+			state: $s,
+			netLink: $links.get($net.id) ?? null,
+			associations: $assocs.get($net.id) ?? [],
+			checkIns: $cis,
+			nowSec: tgNow($clock),
+			fmt: phoneClock
+		});
+	}
+);
+
+/** "13:05" in the browser's zone. */
+export function phoneClock(iso: string): string {
+	const d = new Date(iso);
+	return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 /** Test helper: whether WS mirror messages are being buffered for a refresh. */

@@ -20,8 +20,10 @@ import {
 	changeAssociations,
 	tailgateMatchSheet,
 	openMatchSheet,
-	closeMatchSheet
+	closeMatchSheet,
+	phoneBook
 } from './tailgate';
+import { activeNet, checkIns } from './netcontrol';
 import type { TailgateState, TailgateRole, NetTailgateView } from '#lib/types.js';
 import { api } from '#lib/api.js';
 
@@ -369,5 +371,76 @@ describe('station matching', () => {
 		openMatchSheet('net-1');
 		resetTailgateStore();
 		expect(get(tailgateMatchSheet)).toBeNull();
+	});
+});
+
+describe('phoneBook (active net)', () => {
+	const assoc = {
+		id: 'a1',
+		netId: 'net-1',
+		roleId: 12,
+		roleNumber: '1012',
+		roleName: 'SAG 2',
+		targetKind: 'tactical' as const,
+		targetRef: 'SAG 2',
+		reason: 'tactical',
+		createdBy: '',
+		createdAt: ''
+	};
+	const ci = {
+		id: 'c1',
+		netId: 'net-1',
+		callsign: 'W4ABC-9',
+		tacticalCall: 'Sag-2',
+		operatorName: 'Rosa',
+		status: 'available',
+		traffic: 'none',
+		source: 'aprs',
+		category: 'sag',
+		location: '',
+		missionIds: [],
+		trackedStations: [],
+		checkedInAt: '2026-12-03T12:00:00Z',
+		lastHeard: '2026-12-03T12:00:00Z',
+		missedRollCalls: 0
+	} as unknown as import('#lib/types.js').NetCheckIn;
+
+	afterEach(() => {
+		activeNet.set(null);
+		checkIns.set([]);
+	});
+
+	function setup() {
+		activeNet.set({ id: 'net-1' } as unknown as import('#lib/types.js').Net);
+		checkIns.set([ci]);
+		handleTailgateMessage('tailgate_snapshot', { state: linkedState() }, Date.now());
+		handleTailgateMessage('tailgate_associations', { netId: 'net-1', associations: [assoc] }, 0);
+	}
+
+	it('is empty until the active net is linked to the on-air event', () => {
+		setup();
+		expect(get(phoneBook).on).toBe(false);
+		expect(get(phoneBook).forCheckIn('c1')).toBeNull();
+		handleTailgateMessage(
+			'tailgate_net_link',
+			{ netId: 'net-1', eventLink: { netId: 'net-1', eventId: 3, eventName: 'Spring Ride 2026', eventShort: 'SPRING RIDE', linkedBy: '', linkedAt: '' } },
+			0
+		);
+		const b = get(phoneBook);
+		expect(b.on).toBe(true);
+		expect(b.forCheckIn('c1')?.word).toBe('Ready');
+		expect(b.forStation('W4ABC-9')?.roleName).toBe('SAG 2');
+	});
+
+	it('goes away when the app link is removed', () => {
+		setup();
+		handleTailgateMessage(
+			'tailgate_net_link',
+			{ netId: 'net-1', eventLink: { netId: 'net-1', eventId: 3, eventName: '', eventShort: '', linkedBy: '', linkedAt: '' } },
+			0
+		);
+		expect(get(phoneBook).chips).toHaveLength(1);
+		handleTailgateMessage('tailgate_link', { link: { ...linkedState().link, linked: false, state: 'unlinked' }, node: null, event: null }, 0);
+		expect(get(phoneBook).chips).toEqual([]);
 	});
 });

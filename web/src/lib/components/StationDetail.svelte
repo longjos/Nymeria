@@ -14,6 +14,8 @@
 	import { formatTemp as fmtTemp, formatWindSpeed as fmtWind, formatPressure as fmtPressure, formatRain as fmtRain, pressureLabel } from '#lib/units.js';
 	import type { Station } from '#lib/types.js';
 	import type { DetailTab } from '#lib/stores/ui.js';
+	import { phoneBook } from '#lib/stores/tailgate.js';
+	import PhoneChip from './tailgate/PhoneChip.svelte';
 
 	let {
 		stationKey,
@@ -44,6 +46,10 @@
 		 */
 		onDistance?: (stationKey: string, lat: number, lon: number, label: string) => void;
 	} = $props();
+
+	// Tailgate phone for a station that is a matched check-in or one of its
+	// tracked devices (#129); null when the net isn't linked or no match.
+	let stationPhone = $derived($phoneBook.forStation(stationKey));
 
 	let station = $state<Station | null>(null);
 	let loaded = $state(false);
@@ -277,6 +283,11 @@
 			</div>
 			<span class="last-heard">{timeAgo(station.lastHeard)}</span>
 		</div>
+		{#if stationPhone}
+			<div class="phone-row">
+				<PhoneChip chip={stationPhone} size="row" />
+			</div>
+		{/if}
 
 		<div class="tab-bar" role="tablist">
 			{#each tabs as tab}
@@ -491,6 +502,14 @@
 		gap: 0.75rem;
 		padding: var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
+		flex-shrink: 0;
+	}
+
+	.phone-row {
+		display: flex;
+		padding: var(--space-xs) var(--space-md);
+		border-bottom: 1px solid var(--color-primary);
+		min-width: 0;
 		flex-shrink: 0;
 	}
 

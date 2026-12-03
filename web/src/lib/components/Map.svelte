@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import type { Station, Annotation, NetCheckIn, NetMission } from '#lib/types.js';
 	import { categoryMeta } from '#lib/annotationMeta.js';
 	import { symbolInfo } from '#lib/symbols.js';
@@ -30,6 +30,7 @@
 	import type { PlacedRequest } from '#lib/stores/sagMap.js';
 	import type { RankResult, SagCandidate, SagVehicleGeo } from '#lib/sagDispatch.js';
 	import type { SagLegLines } from '#lib/stores/mapSettings.js';
+	import type { PhoneBook } from '#lib/tailgate/chip.js';
 
 	const DEFAULT_ANN_COLOR = '#e63946';
 
@@ -120,6 +121,8 @@
 		onSagVehicleClick,
 		onSagLocationPlaced,
 		onSagPlaceCancelled,
+		phones = null,
+		showPhoneBadges = true,
 	}: {
 		stations?: Station[];
 		annotations?: Annotation[];
@@ -170,6 +173,10 @@
 		placingSagLocation?: { requestId: string; which: 'pickup' | 'dropoff'; label: string } | null;
 		onSagLocationPlaced?: (requestId: string, which: 'pickup' | 'dropoff', lat: number, lon: number) => void;
 		onSagPlaceCancelled?: () => void;
+		/** Tailgate phone chips for the active net (#129): tooltip text and problem badges. */
+		phones?: PhoneBook | null;
+		/** Map layer toggle: problem-only phone badges (DOWN / Not up / On call). */
+		showPhoneBadges?: boolean;
 		onAnnotationPlaced?: (lat: number, lon: number) => void;
 		onAnnotationPlaceCancelled?: () => void;
 		placingMissionLocation?: { label: string } | null;
@@ -353,6 +360,10 @@
 
 	// Net overlay layers
 	let netHalos: Map<string, L.CircleMarker | L.Marker> = new Map();
+	/** Tailgate phone problem badges (#129): own layer, rebuilt on change. */
+	let phoneBadgeLayer: L.LayerGroup | null = null;
+	let mapZoom = $state(0);
+	const PHONE_BADGE_MIN_ZOOM = 12;
 	let netMissionFlags: Map<string, L.Marker> = new Map();
 	let netAssignLines: L.Polyline[] = [];
 	// Highlight overlay layers for hovered mission
@@ -530,6 +541,11 @@
 		// Chip visibility (hide < z8) is zoom-driven only — no need to rebuild
 		// the whole alert layer set for it.
 		map.on('zoomend', applyWxChipVisibility);
+		// Phone badges hide below PHONE_BADGE_MIN_ZOOM (#129).
+		mapZoom = map.getZoom();
+		map.on('zoomend', () => {
+			if (map) mapZoom = map.getZoom();
+		});
 
 		// Fix Leaflet icon path issue with bundlers
 		delete (L.Icon.Default.prototype as Record<string, unknown>)._getIconUrl;
@@ -715,6 +731,10 @@
 		// A SAG vehicle's station marker is replaced by its chit (spec §3.3), so
 		// the set of suppressed keys is an input to the station pass.
 		const _sagSuppressed = sagChitStationKeys;
+		// Tailgate phone status rides on the station tooltip text (#129). The
+		// phone book is rebuilt on every Tailgate frame; only a change in the
+		// tooltip text it yields re-runs the station pass.
+		const _phoneTips = stationPhoneTips;
 		// Read unconditionally so the effect always re-subscribes to it: while
 		// hidden the effect stops touching `stations`, and unhiding is the only
 		// thing that can bring it back.
@@ -1076,12 +1096,65 @@
 		}
 	});
 
+	// Tailgate phone problem badges (#129): DOWN / Not up / On call only, a
+	// small phone disc at the marker's top-right. aria-hidden: the same fact
+	// is in the roster and StationDetail. Hidden below zoom 12 and by the
+	// "Phone problems" layer toggle. Never interactive (clicks reach the
+	// marker underneath).
+	$effect(() => {
+		if (!map) return;
+		const book = phones;
+		const on = showPhoneBadges;
+		const zoom = mapZoom;
+		const sts = stations;
+		const ops = netOperators;
+		if (!phoneBadgeLayer) phoneBadgeLayer = L.layerGroup().addTo(map);
+		phoneBadgeLayer.clearLayers();
+		if (!on || !book || !book.on || zoom < PHONE_BADGE_MIN_ZOOM) return;
+		const add = (lat: number, lon: number, badge: 'down' | 'not_up' | 'on_call') => {
+			const glyph = badge === 'down' ? '✕' : badge === 'not_up' ? '!' : '☎';
+			const m = L.marker([lat, lon], {
+				icon: L.divIcon({
+					className: `phone-badge phone-badge--${badge}`,
+					html: `<span aria-hidden="true">${glyph}</span>`,
+					iconSize: [14, 14],
+					iconAnchor: [-6, 22]
+				}),
+				interactive: false,
+				keyboard: false,
+				zIndexOffset: 600
+			});
+			m.addTo(phoneBadgeLayer!);
+			m.getElement()?.setAttribute('aria-hidden', 'true');
+		};
+		// A SAG chit replaces these stations' markers (and voice pins' halos):
+		// no marker to anchor a badge to, so skip them like updateMarkers() does.
+		const chitKeys = sagChitStationKeys;
+		const chitIds = sagChitCheckInIds;
+		for (const st of sts) {
+			if (!st.position) continue;
+			if (chitKeys.has(stationKey(st).toUpperCase())) continue;
+			const chip = book.forStation(stationKey(st));
+			if (chip?.badge) add(st.position.lat, st.position.lon, chip.badge);
+		}
+		// Voice check-ins have no station marker: badge their pin.
+		for (const ci of ops) {
+			if (ci.source !== 'voice' || ci.lat == null || ci.lon == null) continue;
+			if (chitIds.has(ci.id)) continue;
+			const chip = book.forCheckIn(ci.id);
+			if (chip?.badge) add(ci.lat, ci.lon, chip.badge);
+		}
+	});
+
 	// Net operator halos
 	$effect(() => {
 		if (!map) return;
 		const ops = netOperators;
 		const _netId = activeNetId;
 		const _labels = showCallsigns;
+		// Re-bind halos only when a halo's phone tooltip text changes (#129).
+		const _haloTips = haloPhoneTips;
+		const book = untrack(() => phones);
 
 		// Clear old halos
 		for (const [, layer] of netHalos) layer.remove();
@@ -1130,8 +1203,10 @@
 			// Voice-only pins are the station's only marker, so they honour the
 			// call-sign label toggle. APRS operators already have a labelled
 			// station marker under the halo — don't double up.
+			const haloPhone = book?.forCheckIn(ci.id);
+			const haloName = ci.tacticalCall ? `${ci.callsign} "${ci.tacticalCall}"` : ci.callsign;
 			(layer as L.Layer & { bindTooltip: Function }).bindTooltip(
-				ci.tacticalCall ? `${ci.callsign} "${ci.tacticalCall}"` : ci.callsign,
+				haloPhone ? `${haloName} · ${haloPhone.tip}` : haloName,
 				ci.source === 'voice'
 					? stationTooltipOpts()
 					: { permanent: false, direction: 'top', className: 'station-tooltip' }
@@ -2182,6 +2257,8 @@
 		// derived store, so get() would subscribe/recompute/unsubscribe once per
 		// station per packet. It cannot change while this loop runs.
 		const aliasFor = get(getTacticalAlias);
+		// Untracked: the station effect depends on stationPhoneTips instead.
+		const phonesNow = untrack(() => phones);
 		// Hoisted out of the per-station track filter below — one clock read for
 		// the whole pass instead of one per station.
 		const trackCutoff = trackDurationMs === Infinity ? -Infinity : Date.now() - trackDurationMs;
@@ -2212,7 +2289,10 @@
 			const info = symbolInfo(st.symbol);
 			const baseName = stationDisplayName(st.callsign, st.ssid);
 			const tacAlias = aliasFor(key);
-			const name = tacAlias ? `${tacAlias} (${baseName})` : baseName;
+			const label = tacAlias ? `${tacAlias} (${baseName})` : baseName;
+			// Tailgate phone (#129): " · ☎ SAG 2 · Ready" on the tooltip text.
+			const phoneTip = phonesNow?.forStation(key);
+			const name = phoneTip ? `${label} · ${phoneTip.tip}` : label;
 			const isSelected = key === selectedCallsign;
 
 			// Enumerates every input createStationIcon() has plus everything
@@ -2260,7 +2340,7 @@
 				stationMarker.on('click', (e: L.LeafletMouseEvent) => {
 					layerClick(
 						e,
-						{ kind: 'station', callsign: key, label: name },
+						{ kind: 'station', callsign: key, label },
 						stationMarker.getLatLng(),
 						() => onStationClick?.(key)
 					);
@@ -2905,6 +2985,30 @@
 	function onSagTouchChange(e: MediaQueryListEvent): void {
 		sagTouch = e.matches;
 	}
+
+	/** Phone tooltip text per station: changes only when a tooltip would (#129). */
+	const stationPhoneTips = $derived.by(() => {
+		const book = phones;
+		if (!book || !book.on) return '';
+		let sig = '';
+		for (const st of stations) {
+			const tip = book.forStation(stationKey(st))?.tip;
+			if (tip) sig += `${stationKey(st)}\u0001${tip}\u0002`;
+		}
+		return sig;
+	});
+
+	/** Phone tooltip text per net operator halo (#129). */
+	const haloPhoneTips = $derived.by(() => {
+		const book = phones;
+		if (!book || !book.on) return '';
+		let sig = '';
+		for (const ci of netOperators) {
+			const tip = book.forCheckIn(ci.id)?.tip;
+			if (tip) sig += `${ci.id}\u0001${tip}\u0002`;
+		}
+		return sig;
+	});
 
 	/** Station keys whose APRS marker the chit replaces (spec §3.3). */
 	const sagChitStationKeys = $derived.by(() => {
@@ -3783,6 +3887,33 @@
 	:global(.vertex-handle) {
 		background: transparent !important;
 		border: none !important;
+	}
+
+	/* Tailgate phone problem badge (#129). DOWN is an outline, never a red
+	   fill (ride red is one tier); the glyph inside says which problem. */
+	:global(.phone-badge) {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		border-radius: 50%;
+		border: 2px solid var(--color-text);
+		background: var(--color-surface);
+		color: var(--color-text);
+		font-size: 9px;
+		font-weight: 700;
+		line-height: 1;
+		box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+		pointer-events: none;
+	}
+	:global(.phone-badge--down) {
+		border-color: var(--color-error);
+		color: var(--color-error-text);
+	}
+	:global(.phone-badge--not_up) {
+		border-color: var(--color-warning);
+		background: var(--color-warning);
+		color: var(--color-on-warning);
 	}
 
 	:global(.station-tooltip) {
