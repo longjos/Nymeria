@@ -27,6 +27,11 @@ var (
 	ErrStreamIdle = errors.New("tailgate: stream went quiet")
 	// ErrStreamClosed: Tailgate ended the stream.
 	ErrStreamClosed = errors.New("tailgate: stream closed")
+	// ErrTransportMoved: a frame (the hello's or a link frame's link
+	// facts) changed the link's transport from the one this stream was
+	// opened on; the stream is closed so the service reconnects on the new
+	// base URL with that transport's ping (apps.md §9.2).
+	ErrTransportMoved = errors.New("tailgate: the link's transport changed; reconnecting on the new port")
 )
 
 // maxFrameLine caps one SSE line (a 60-role hello is ~20 KiB; apps read up
@@ -103,7 +108,8 @@ func (s *StreamSource) Run(ctx context.Context, sink FrameSink) (err error) {
 		}
 		watchdog.Reset(idleFor)
 	}
-	err = readFrames(conn.Body, s.Client.key(), conn.ReqMAC, sink, onLine)
+	guard := &transportGuard{FrameSink: sink, client: s.Client, plain: conn.Plain}
+	err = readFrames(conn.Body, s.Client.key(), conn.ReqMAC, guard, onLine)
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -111,6 +117,26 @@ func (s *StreamSource) Run(ctx context.Context, sink FrameSink) (err error) {
 		return ErrStreamIdle
 	}
 	return err
+}
+
+// transportGuard ends the stream when an applied frame moved the link to
+// the other transport. Tailgate closes the stream on a transport change,
+// but it may do so before any link frame, so the reconnect can open on the
+// old base URL with the old flags; the hello then says where the link is.
+type transportGuard struct {
+	FrameSink
+	client *Client
+	plain  bool
+}
+
+func (g *transportGuard) ApplyFrame(topic string, data json.RawMessage) error {
+	if err := g.FrameSink.ApplyFrame(topic, data); err != nil {
+		return err
+	}
+	if g.client.Plain() != g.plain {
+		return ErrTransportMoved
+	}
+	return nil
 }
 
 // readFrames reads SSE from r and applies each verified frame to sink.

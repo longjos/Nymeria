@@ -570,6 +570,42 @@ func TestServiceStreamPingFollowsTLSMove(t *testing.T) {
 	}
 }
 
+// TestServiceStreamFollowsHostPlainOn: the Tailgate admin allows plain on a
+// link whose app side already does. Tailgate closes the stream without a
+// link frame first, so Nymeria reconnects on TLS with its old flags; the
+// hello then says the link is plain. Nymeria must move the stream to the
+// plain port with the plain ping (apps.md §9.2: "the app reconnects on the
+// new base URL"), not keep a TLS stream with 1 s pings while it shows the
+// link as plain (live interop pass at ca66b76).
+func TestServiceStreamFollowsHostPlainOn(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{HostAllowsPlain: false})
+	svc, _, _ := linkedService(t, f, true, nil)
+	waitFor(t, "tls hello", func() bool {
+		s := svc.State()
+		return s.Link.State == tailgate.LinkOK && s.Link.Transport == tailgate.TransportTLS
+	})
+	f.SetHostAllowsPlain(true)
+	lastStream := func() tailgatetest.Request {
+		var last tailgatetest.Request
+		for _, r := range f.Requests() {
+			if strings.HasPrefix(r.Target, "/api/v1/app/stream") {
+				last = r
+			}
+		}
+		return last
+	}
+	waitFor(t, "plain stream", func() bool {
+		s := svc.State()
+		last := lastStream()
+		return s.Link.State == tailgate.LinkOK && s.Link.Transport == tailgate.TransportPlain &&
+			!last.TLS && last.Target == "/api/v1/app/stream?ping=5"
+	})
+	if s := svc.State(); s.Link.PingMs != 5000 {
+		t.Errorf("pingMs = %d, want 5000 on a plain stream", s.Link.PingMs)
+	}
+}
+
 // S4e review: once revoked, the slow retries were silent and a restored
 // link left no trace in the log; a non-410 error between 410s also
 // re-logged the revoked line. A hello after a revoke is logged once as the
