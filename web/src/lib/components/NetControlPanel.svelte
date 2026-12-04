@@ -11,7 +11,6 @@
 		activeCheckIns,
 		notesByCheckIn, notesByMission, pinnedNotes, pinnedCheckIns,
 		netMetrics, categoryCounts,
-		attentionItems,
 		initNetControlStore, loadNetData, clearNetControl,
 		opsView,
 		hoveredMissionId, highlightedCheckIns,
@@ -29,10 +28,16 @@
 	import { showToast, announce } from '#lib/stores/toast.js';
 	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS } from '#lib/rosterAction.js';
 	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
-	import { matchesMetricsFilter, sortRoster, rosterSortNow, type MetricsFilter } from '#lib/rosterOrder.js';
-	import { staleClass, ageLabel, isStaleCheckIn } from '#lib/staleness.js';
+	import { sortRoster, rosterSortNow, attentionTone } from '#lib/rosterOrder.js';
+	import {
+		NO_FILTER, isFiltered, toggleStatusFilter, toggleCategoryFilter, statusFilterFromSitBoard,
+		applyRosterFilter, filterCount, filterDescription, categoryChips, showCategoryRow,
+		needsUnfilterToShow, pinnedNotesLabel, pinStripOrder, STATUS_FILTER_LABEL, type RosterFilter, type StatusFilter
+	} from '#lib/rosterChrome.js';
+	import RosterCommandHelp from './RosterCommandHelp.svelte';
+	import { staleClass, ageLabel, ageShort, isStaleCheckIn, staleLevel } from '#lib/staleness.js';
 	import { ageClock } from '#lib/stores/clock.js';
-	import { ROSTER_STATUSES, TRAFFIC_TYPES, statusColor, statusLabel, trafficColor, trafficLabel, trafficMeta } from '#lib/rosterMeta.js';
+	import { ROSTER_STATUSES, TRAFFIC_TYPES, statusColor, statusLabel, statusTextColor, trafficColor, trafficLabel, trafficMeta, stationIdentity } from '#lib/rosterMeta.js';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
@@ -53,7 +58,7 @@
 	import { rideMode, rideOpenItems, sagComposerSeed } from '#lib/stores/ride.js';
 	import WxWatchAreaSheet from './WxWatchAreaSheet.svelte';
 	import WxTierGlyph from './WxTierGlyph.svelte';
-	import { wxActiveWarningIn, wxUnackedWarningsIn, wxIsNcs, openWxAlert, weatherCheckInIds, wxClock } from '#lib/stores/wxAlerts.js';
+	import { wxActiveWarningIn, wxUnackedWarningsIn, wxIsNcs, openWxAlert, weatherCheckInIds, wxClock, netAttentionItems } from '#lib/stores/wxAlerts.js';
 	import { clock, countdown } from '#lib/wxAlertTime.js';
 	import CoursePanel from './course/CoursePanel.svelte';
 	import RideConfigSheet from './RideConfigSheet.svelte';
@@ -146,11 +151,13 @@
 		}
 	});
 
-	// Metrics bar filter — clicking a metric filters the roster
-	let metricsFilter = $state<MetricsFilter>(null);
-
-	// Category filter — clicking a category chip filters the roster (AND with metricsFilter)
-	let categoryFilter = $state<StationCategory | null>(null);
+	// The roster's ONE filter (lib/rosterChrome.ts): the metrics bar sets its
+	// status half, the category row its category half, and the row's
+	// "N of M · Clear" clears both. Switching tabs shows the tab unfiltered.
+	let rosterFilter = $state<RosterFilter>(NO_FILTER);
+	let pinnedNotesOpen = $state(false);
+	let cmdHelpOpen = $state(false);
+	let cmdHelpBtn = $state<HTMLButtonElement>();
 
 	// Station category metadata imported from shared module (stationCategoryMeta)
 
@@ -548,7 +555,7 @@
 	function updateParsedCommand() {
 		const cis = getCheckedInCallsigns();
 		cmdParsed = parseCommand(quickAddInput, cis);
-		cmdModeLabel = getModeIndicator(cmdParsed);
+		cmdModeLabel = getModeIndicator(cmdParsed, cis);
 
 		// Autocomplete context
 		const missionTitles = getMissionTitles();
@@ -657,7 +664,7 @@
 					// Dedup: highlight existing operator instead of creating duplicate
 					const existing = findCheckInByCallsign(parsed.callsign);
 					if (existing) {
-						void flashCheckIn(existing.id);
+						void goToStation(existing);
 						pushCmdHistory(quickAddInput);
 						quickAddInput = '';
 						searchResults = [];
@@ -938,6 +945,8 @@
 		return '';
 	}
 
+	const cmdHint = $derived(getCmdHint(cmdParsed, cmdAutocomplete));
+
 	/** Check-in ids (and "pins") with a roster request in flight. */
 	let rosterBusy = $state<Set<string>>(new Set());
 	function setRosterBusy(id: string, on: boolean) {
@@ -1109,9 +1118,24 @@
 		});
 	}
 
-	function scrollToOperator(callsign: string) {
-		const el = document.querySelector(`[data-callsign="${callsign}"]`);
-		if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+	/**
+	 * Take the NCS to a station's row (pin chip, command-bar "Find"): clear the
+	 * filter if it hides the row, scroll it in below the sticky command bar,
+	 * and flash it. Rows carry scroll-margin-top for the sticky bar.
+	 */
+	async function goToStation(ci: NetCheckIn) {
+		if (currentTab !== 'roster') currentTab = 'roster';
+		if (needsUnfilterToShow(ci, rosterFilter, $ageClock, attentionIds)) {
+			rosterFilter = NO_FILTER;
+			announce(`Filter cleared to show ${ci.callsign}`);
+		}
+		await tick();
+		const el = document.querySelector(`.operator-card[data-callsign="${ci.callsign}"]`);
+		if (el) {
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+		}
+		void flashCheckIn(ci.id);
 	}
 
 	function isPinned(callsign: string): boolean {
@@ -2412,29 +2436,41 @@
 	}
 	let sortedCheckIns = $derived(sortRoster($checkIns, rosterSortNow($ageClock, sortHeldAt)));
 
-	// Roster filtered by metrics bar click + category filter (AND logic). The
-	// stale filter reads ageClock, so a station going quiet joins it on the tick.
-	let displayedCheckIns = $derived.by(() => {
+	// SitBoard's "Needs attention" stations: the Attention metric counts them
+	// and the Attention filter shows them, so the three always agree.
+	let attentionIds = $derived(new Set($netAttentionItems.map((i) => i.checkIn.id)));
+	/** SitBoard tab badge: the Attention metric's stations plus unacknowledged in-area NWS warnings. */
+	let sitBoardCount = $derived($netAttentionItems.length + $wxUnackedWarningsIn.length);
+	let sitBoardCountLabel = $derived(
+		[
+			$netAttentionItems.length > 0 ? `${$netAttentionItems.length} ${$netAttentionItems.length === 1 ? 'station needs' : 'stations need'} attention` : '',
+			$wxUnackedWarningsIn.length > 0 ? `${$wxUnackedWarningsIn.length} ${$wxUnackedWarningsIn.length === 1 ? 'warning' : 'warnings'} to acknowledge` : ''
+		].filter(Boolean).join(', ')
+	);
+	let attentionLevel = $derived(attentionTone($netAttentionItems, $ageClock));
+
+	// The roster after the filter. The stale filter reads ageClock, so a
+	// station going quiet joins it on the tick.
+	let displayedCheckIns = $derived(
 		// A checked-out station shows once, and not at all once it is back.
-		let list = rosterVisible(sortedCheckIns);
+		applyRosterFilter(rosterVisible(sortedCheckIns), rosterFilter, $ageClock, attentionIds)
+	);
+	let rosterFiltered = $derived(isFiltered(rosterFilter));
+	let catChips = $derived(categoryChips($categoryCounts));
 
-		// Apply category filter first
-		if (categoryFilter) {
-			list = list.filter((ci) => (ci.category || 'general') === categoryFilter);
-		}
+	function handleMetricClick(filter: StatusFilter) {
+		rosterFilter = toggleStatusFilter(rosterFilter, filter);
+		currentTab = 'roster';
+	}
 
-		if (!metricsFilter) return list;
-		const now = $ageClock;
-		return list.filter((ci) => matchesMetricsFilter(ci, metricsFilter, now));
-	});
+	function showTab(tab: Tab) {
+		currentTab = tab;
+		rosterFilter = NO_FILTER;
+	}
 
-	function handleMetricClick(filter: MetricsFilter) {
-		if (metricsFilter === filter) {
-			metricsFilter = null; // toggle off
-		} else {
-			metricsFilter = filter;
-			currentTab = 'roster'; // switch to roster when filtering
-		}
+	function clearRosterFilter() {
+		rosterFilter = NO_FILTER;
+		announce('Filter cleared');
 	}
 
 	function missionElapsed(m: NetMission): string {
@@ -2867,6 +2903,21 @@
 					<span>ICS-309 Log</span>
 				</button>
 
+				<!-- Moved here from the roster's header band (review F1). A real link,
+				     so the browser downloads it. -->
+				<a
+					class="pop-row"
+					role="menuitem"
+					href={api.rosterExportUrl($activeNet.id)}
+					download
+					onclick={() => { closePopovers(); showToast('Roster export (CSV) downloading.', 'info'); }}
+				>
+					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+						<path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+					</svg>
+					<span>Export roster (CSV)</span>
+				</a>
+
 				<!-- Stays a real link: middle-click and copy-link matter when handing a
 				     URL to an agency rep. -->
 				<a
@@ -2909,79 +2960,70 @@
 		<!-- Metrics bar -->
 		{#if $activeCheckIns.length > 0 || $missions.length > 0}
 			<!-- Also a group, not a toolbar — same reason as .header-actions. -->
-			<div class="metrics-bar" role="group" aria-label="Net status metrics">
+			<div class="metrics-bar" role="group" aria-label="Net status and roster filter">
+				<!-- "In" is every station: it shows the roster unfiltered. The other
+				     station metrics are the roster's status filter (aria-pressed);
+				     a selected metric is a neutral fill, never the accent (F22). -->
 				<button
 					class="metric"
-					class:active={metricsFilter === null && currentTab === 'roster'}
-					onclick={() => { metricsFilter = null; currentTab = 'roster'; }}
-					title="Total checked-in operators"
+					onclick={() => showTab('roster')}
+					title="Every checked-in station: show the roster unfiltered"
 				>
 					<span class="metric-value">{$netMetrics.totalIn}</span>
 					<span class="metric-label">In</span>
 				</button>
 				<button
 					class="metric metric-available"
-					class:active={metricsFilter === 'available'}
+					class:active={rosterFilter.status === 'available'}
+					aria-pressed={rosterFilter.status === 'available'}
 					onclick={() => handleMetricClick('available')}
-					title="Available for tasking"
+					title="Available for tasking: filter the roster"
 				>
 					<span class="metric-value">{$netMetrics.available}</span>
-					<span class="metric-label">Avail</span>
+					<span class="metric-label">{STATUS_FILTER_LABEL.available}</span>
 				</button>
 				<button
-					class="metric metric-assigned"
-					class:active={metricsFilter === 'assigned'}
-					onclick={() => handleMetricClick('assigned')}
-					title="Assigned / en route / on scene"
+					class="metric metric-tasked"
+					class:active={rosterFilter.status === 'tasked'}
+					aria-pressed={rosterFilter.status === 'tasked'}
+					onclick={() => handleMetricClick('tasked')}
+					title="Assigned, en route or on scene: filter the roster"
 				>
 					<span class="metric-value">{$netMetrics.assigned}</span>
-					<span class="metric-label">Tasked</span>
+					<span class="metric-label">{STATUS_FILTER_LABEL.tasked}</span>
 				</button>
 				<button
-					class="metric metric-missing"
-					class:active={metricsFilter === 'missing'}
-					class:alert={$netMetrics.missing > 0}
-					onclick={() => handleMetricClick('missing')}
-					title="Missing or emergency traffic"
+					class="metric metric-attention metric-tone-{attentionLevel}"
+					class:active={rosterFilter.status === 'attention'}
+					aria-pressed={rosterFilter.status === 'attention'}
+					onclick={() => handleMetricClick('attention')}
+					title="Needs attention, as listed on SitBoard (missing, emergency, weather, stale, missed roll calls): filter the roster"
 				>
-					<span class="metric-value">{$netMetrics.missing}</span>
-					<span class="metric-label">Alert</span>
+					<span class="metric-value">{$netAttentionItems.length}</span>
+					<span class="metric-label">{STATUS_FILTER_LABEL.attention}</span>
 				</button>
-				{#if $netMetrics.stale > 0}
+				{#if $netMetrics.stale > 0 || rosterFilter.status === 'stale'}
 					<button
 						class="metric metric-stale"
-						class:active={metricsFilter === 'stale'}
+						class:active={rosterFilter.status === 'stale'}
+						aria-pressed={rosterFilter.status === 'stale'}
 						onclick={() => handleMetricClick('stale')}
-						title="Not heard from in 20+ minutes"
+						title="Not heard from in 20+ minutes: filter the roster"
 					>
 						<span class="metric-value">{$netMetrics.stale}</span>
-						<span class="metric-label">Stale</span>
+						<span class="metric-label">{STATUS_FILTER_LABEL.stale}</span>
 					</button>
 				{/if}
-				<span class="metric-divider"></span>
+				<span class="metric-divider" aria-hidden="true"></span>
 				<button
 					class="metric metric-missions"
-					onclick={() => { metricsFilter = null; currentTab = 'missions'; missionFilter = 'active'; }}
-					title="Active missions"
+					onclick={() => { showTab('missions'); missionFilter = $netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'complete' : 'active'; }}
+					aria-label="Missions: {$netMetrics.missionsActive} active, {$netMetrics.missionsDone} done"
+					title={$netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'Open the Missions tab on completed missions' : 'Open the Missions tab'}
 				>
 					<span class="metric-value">{$netMetrics.missionsActive}</span>
-					<span class="metric-label">Active</span>
+					<span class="metric-label">Missions{#if $netMetrics.missionsDone > 0}<span class="metric-sub"> · {$netMetrics.missionsDone} done</span>{/if}</span>
 				</button>
-				<button
-					class="metric metric-done"
-					onclick={() => { metricsFilter = null; currentTab = 'missions'; missionFilter = 'complete'; }}
-					title="Completed missions"
-				>
-					<span class="metric-value">{$netMetrics.missionsDone}</span>
-					<span class="metric-label">Done</span>
-				</button>
-				{#if metricsFilter}
-					<button
-						class="metric-clear"
-						onclick={() => (metricsFilter = null)}
-						title="Clear filter"
-					>&times;</button>
-				{/if}
 			</div>
 		{/if}
 
@@ -3002,33 +3044,34 @@
 
 		<!-- Tabs -->
 		<div class="tabs" role="tablist" aria-label="Net control sections">
-			<button class="tab" role="tab" aria-selected={currentTab === 'situation'} class:active={currentTab === 'situation'} onclick={() => { currentTab = 'situation'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'situation'} class:active={currentTab === 'situation'} onclick={() => showTab('situation')}>
 				<span class="tab-label">SitBoard</span>
-				{#if $attentionItems.length + $wxUnackedWarningsIn.length > 0}<span class="tab-count tab-count-alert" aria-label="{$attentionItems.length + $wxUnackedWarningsIn.length} items need attention">{$attentionItems.length + $wxUnackedWarningsIn.length}</span>{/if}
+				<!-- Stations needing attention (the Attention metric's number) plus NWS warnings still to acknowledge. -->
+				{#if sitBoardCount > 0}<span class="tab-count tab-count-alert" aria-label={sitBoardCountLabel}>{sitBoardCount}</span>{/if}
 			</button>
 			{#if $rideMode}
-				<button class="tab" role="tab" aria-selected={currentTab === 'sag'} class:active={currentTab === 'sag'} onclick={() => { currentTab = 'sag'; metricsFilter = null; }}>
+				<button class="tab" role="tab" aria-selected={currentTab === 'sag'} class:active={currentTab === 'sag'} onclick={() => showTab('sag')}>
 					<span class="tab-label">SAG</span>
 					{#if $rideOpenItems.length > 0}<span class="tab-count" aria-label="{$rideOpenItems.length} open ride records">{$rideOpenItems.length}</span>{/if}
 				</button>
-				<button class="tab" role="tab" aria-selected={currentTab === 'course'} class:active={currentTab === 'course'} onclick={() => { currentTab = 'course'; metricsFilter = null; }}>
+				<button class="tab" role="tab" aria-selected={currentTab === 'course'} class:active={currentTab === 'course'} onclick={() => showTab('course')}>
 					<span class="tab-label">Course</span>
 					{#if $stationsAwaitingSweep.length > 0}<span class="tab-count tab-count-alert" aria-label="{$stationsAwaitingSweep.length} stops awaiting sweep">{$stationsAwaitingSweep.length}</span>{:else if $plannedShutoffCount > 0}<span class="tab-count">{$plannedShutoffCount}</span>{/if}
 				</button>
 			{/if}
-			<button class="tab" role="tab" aria-selected={currentTab === 'roster'} class:active={currentTab === 'roster'} onclick={() => { currentTab = 'roster'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'roster'} class:active={currentTab === 'roster'} onclick={() => showTab('roster')}>
 				<span class="tab-label">Roster</span>
 				<span class="tab-count">{$activeCheckIns.length}</span>
 			</button>
-			<button class="tab" role="tab" aria-selected={currentTab === 'missions'} class:active={currentTab === 'missions'} onclick={() => { currentTab = 'missions'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'missions'} class:active={currentTab === 'missions'} onclick={() => showTab('missions')}>
 				<span class="tab-label">Missions</span>
 				{#if activeMissionCount > 0}<span class="tab-count">{activeMissionCount}</span>{/if}
 			</button>
-			<button class="tab" role="tab" aria-selected={currentTab === 'locations'} class:active={currentTab === 'locations'} onclick={() => { currentTab = 'locations'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'locations'} class:active={currentTab === 'locations'} onclick={() => showTab('locations')}>
 				<span class="tab-label">Locations</span>
 				{#if $netAnnotations.length > 0}<span class="tab-count">{$netAnnotations.length}</span>{/if}
 			</button>
-			<button class="tab" role="tab" aria-selected={currentTab === 'timeline'} class:active={currentTab === 'timeline'} onclick={() => { currentTab = 'timeline'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'timeline'} class:active={currentTab === 'timeline'} onclick={() => showTab('timeline')}>
 				<span class="tab-label">Timeline</span>
 			</button>
 		</div>
@@ -3039,9 +3082,7 @@
 				<SituationBoard
 					onNavigateTab={(tab, filter) => {
 						currentTab = tab;
-						if (filter === 'missing') metricsFilter = 'missing';
-						else if (filter === 'stale') metricsFilter = 'stale';
-						else metricsFilter = null;
+						rosterFilter = { ...NO_FILTER, status: statusFilterFromSitBoard(filter) };
 					}}
 					onFlyTo={(lat, lon) => onFlyTo?.(lat, lon)}
 					{isDesktop}
@@ -3051,43 +3092,14 @@
 			{:else if currentTab === 'course'}
 				<CoursePanel onFlyTo={(lat, lon, zoom) => onFlyTo?.(lat, lon, zoom)} onNavigateTab={(tab) => { currentTab = tab as Tab; }} />
 			{:else if currentTab === 'roster'}
-				<!-- Tailgate degraded mode (#131): said once, above the roster -->
-				<TailgateDegradedLine />
-				<!-- Roster header with export -->
-				{#if $activeNet && $checkIns.length > 0}
-					<div class="roster-header">
-						<span class="roster-count">{#if metricsFilter || categoryFilter}{displayedCheckIns.length} of {$activeCheckIns.length}{:else}{$activeCheckIns.length} active{/if}</span>
-						<a href={api.rosterExportUrl($activeNet.id)} class="export-link" download>CSV</a>
-					</div>
-				{/if}
-				<!-- Category filter chips -->
-				{#if $categoryCounts.size > 1 || ($categoryCounts.size === 1 && !$categoryCounts.has('general'))}
-					<div class="category-chips">
-						<button class="cat-chip" class:active={categoryFilter === null} aria-pressed={categoryFilter === null}
-							onclick={() => { categoryFilter = null; }}>
-							All
-						</button>
-						{#each [...$categoryCounts.entries()].sort((a, b) => a[0].localeCompare(b[0])) as [cat, count]}
-							{@const meta = stationCategoryMeta[cat]}
-							<button class="cat-chip" class:active={categoryFilter === cat} aria-pressed={categoryFilter === cat} aria-label="{meta.label}: {count}"
-								style="--cat-chip-color: {meta.color}"
-								onclick={() => { categoryFilter = categoryFilter === cat ? null : cat; currentTab = 'roster'; }}>
-								{meta.short} <span class="cat-chip-count">{count}</span>
-							</button>
-						{/each}
-						{#if categoryFilter}
-							<button class="cat-chip-clear" onclick={() => (categoryFilter = null)} title="Clear category filter" aria-label="Clear category filter">&times;</button>
-						{/if}
-					</div>
-				{/if}
-				<!-- Command Palette (Enhanced Quick Add). Every command writes, so
-				     Observers get a one-line explanation instead (review F13). -->
+				<!-- Roster chrome (review §3.1): A command bar (sticky), B filter row,
+				     C+D pinned stations and notes, E Tailgate degraded line. Only A
+				     stays on screen while the list scrolls. -->
 				{#if $canOperate}
+				<!-- A: command bar. Every command writes, so Observers get a one-line
+				     explanation instead (review F13). -->
 				<div class="quick-add">
 					<div class="quick-add-wrap">
-						{#if cmdModeLabel}
-							<span class="cmd-mode-badge">{cmdModeLabel}</span>
-						{/if}
 						<input
 							bind:this={quickAddRef}
 							type="text"
@@ -3095,30 +3107,35 @@
 							oninput={handleQuickAddInput}
 							onkeydown={handleCmdKeydown}
 							aria-label="Roster command: check in or command a station"
-							placeholder="KD7BBC R medical  ·  KD7BBC assigned  ·  mission Search Grid A"
+							aria-describedby={cmdModeLabel || cmdHint ? 'roster-cmd-mode' : undefined}
+							placeholder={isDesktop ? 'Check in or command a station — e.g. KD7BBC R' : 'Callsign or command…'}
+							autocomplete="off"
+							autocapitalize="characters"
+							spellcheck="false"
 							class="quick-add-input"
 						/>
-						<button class="quick-add-btn" onclick={handleQuickAdd} disabled={!quickAddInput.trim()} aria-label="Submit command">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+						<button class="quick-add-btn" onclick={handleQuickAdd} disabled={!quickAddInput.trim()} aria-label={cmdModeLabel ? `Run: ${cmdModeLabel}` : 'Run command'}>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
 						</button>
+						<button
+							bind:this={cmdHelpBtn}
+							class="quick-add-help"
+							onclick={() => (cmdHelpOpen = true)}
+							aria-haspopup="dialog"
+							aria-label="Command bar help"
+							title="Command bar help"
+						>?</button>
 					</div>
-					<div class="quick-add-hint">
-						{#if !quickAddInput.trim()}
-							<span class="hint-key">R</span>outine
-							<span class="hint-key">P</span>riority
-							<span class="hint-key">W</span>elfare
-							<span class="hint-key">E</span>mergency
-							<span class="hint-sep">&middot;</span>
-							<span class="hint-muted">status · note · assign · loc · out · mission</span>
-						{:else}
-							{@const hint = getCmdHint(cmdParsed, cmdAutocomplete)}
-							{#if hint}
-								<span class="hint-muted">{hint}</span>
-							{/if}
-							<span class="hint-kbd">Tab</span> complete
-							<span class="hint-kbd">&uarr;&darr;</span> history
-						{/if}
-					</div>
+					{#if cmdModeLabel || cmdHint}
+						<!-- What Enter will do ("Check in · Routine", "Find", "Status → En route")
+						     and what to type next, on its own line under the input so the text
+						     field keeps the full row while typing. Read on focus through
+						     aria-describedby, not announced per keystroke. -->
+						<div class="cmd-status" id="roster-cmd-mode">
+							{#if cmdModeLabel}<span class="cmd-mode-badge">{cmdModeLabel}</span>{/if}
+							{#if cmdHint}<span class="cmd-hint">{cmdHint}</span>{/if}
+						</div>
+					{/if}
 					{#if cmdAutocomplete?.suggestions.length && quickAddInput.trim()}
 						<div class="search-dropdown">
 							{#each cmdAutocomplete.suggestions.slice(0, 8) as suggestion, i}
@@ -3152,35 +3169,56 @@
 						</div>
 					{/if}
 				</div>
-
 				{:else if $activeNet}
 					<p class="roster-readonly">View only. Sign in as an operator to check stations in or change the roster.</p>
 				{/if}
+				{#if cmdHelpOpen}
+					<RosterCommandHelp
+						rideMode={$rideMode}
+						onClose={async () => { cmdHelpOpen = false; await tick(); cmdHelpBtn?.focus(); }}
+					/>
+				{/if}
 
-				<!-- Pinned/urgent notes banner -->
-				{#if $pinnedNotes.length > 0}
-					<div class="pinned-banner">
-						{#each $pinnedNotes as pn}
-							{@const pnCat = noteCategoryMeta[pn.category as NoteCategory]}
-							<div class="pinned-note" style="--note-border-color: {pnCat?.color ?? 'var(--color-tag-neutral)'}">
-								<span class="pinned-icon">📌</span>
-								<span class="pinned-cat" style="background: {pnCat?.color ?? 'var(--color-tag-neutral)'}">{pn.category}</span>
-								<span class="pinned-text">{pn.content}</span>
-								<span class="pinned-age">{timeAgo(pn.createdAt)}</span>
-								{#if $canOperate}
-									<button class="pinned-remove" title="Unpin note" aria-label="Unpin note: {pn.content}" onclick={() => handleTogglePin(pn.id)}>✕</button>
-								{/if}
+				<!-- B, C, D share one band and one hairline under it. -->
+				{#if showCategoryRow($categoryCounts, rosterFilter) || $pinnedCheckIns.length > 0 || $pinnedNotes.length > 0}
+				<div class="roster-chrome">
+				<!-- B: one filter row. Category chips scroll sideways; the count and
+				     Clear stay put and clear the metrics-bar status filter too (F22). -->
+				{#if showCategoryRow($categoryCounts, rosterFilter)}
+					<div class="filter-row">
+						<div class="filter-scroll" role="group" aria-label="Filter the roster by category">
+							<button class="cat-chip" class:active={rosterFilter.category === null} aria-pressed={rosterFilter.category === null}
+								onclick={() => { rosterFilter = toggleCategoryFilter(rosterFilter, null); }}>
+								All
+							</button>
+							{#each catChips as chip (chip.category)}
+								<button class="cat-chip" class:active={rosterFilter.category === chip.category} aria-pressed={rosterFilter.category === chip.category}
+									aria-label="{chip.label}: {chip.count}"
+									onclick={() => { rosterFilter = toggleCategoryFilter(rosterFilter, chip.category); }}>
+									{chip.short} <span class="cat-chip-count" aria-hidden="true">{chip.count}</span>
+								</button>
+							{/each}
+						</div>
+						{#if rosterFiltered}
+							<div class="filter-summary">
+								<span class="filter-count" role="status" aria-label="Showing {filterCount(displayedCheckIns, $activeCheckIns.length)} stations: {filterDescription(rosterFilter)}">{filterCount(displayedCheckIns, $activeCheckIns.length)}</span>
+								<span class="filter-dot" aria-hidden="true">·</span>
+								<button class="filter-clear" onclick={clearRosterFilter} aria-label="Clear filter: {filterDescription(rosterFilter)}">Clear</button>
 							</div>
-						{/each}
+						{/if}
 					</div>
 				{/if}
 
-				<!-- Pinned stations strip -->
+				<!-- C: pinned stations, a line of their own so the strip gets the full
+				     width (review §3.1 C). -->
 				{#if $pinnedCheckIns.length > 0}
-					<div class="pin-strip">
-						{#each $pinnedCheckIns as pci (pci.callsign)}
+					<div class="pin-strip" role="group" aria-label="Pinned stations">
+						<!-- Urgent, then stale, first (pinStripOrder); the NCS's order holds within each. -->
+						{#each pinStripOrder($pinnedCheckIns, $ageClock) as pci (pci.callsign)}
 							{@const isStale = isStaleCheckIn(pci, $ageClock)}
-							{@const isUrgent = pci.status === 'missing' || pci.traffic === 'emergency'}
+							{@const isUrgent = pci.status === 'missing' || pci.traffic === 'emergency' || staleLevel(pci.lastHeard, $ageClock) === 'overdue'}
+							{@const who = stationIdentity(pci, $rideMode)}
+							{@const age = ageShort(pci.lastHeard, $ageClock)}
 							<!-- The chip is a group of two real buttons (go to the row, unpin), so
 							     Enter and Space both work and no button nests in another (F14).
 							     Dragging to reorder is an Operator write. -->
@@ -3197,24 +3235,65 @@
 							>
 								<button
 									class="pin-chip-main"
-									aria-label="Go to {pci.callsign}{pci.tacticalCall ? ` (${pci.tacticalCall})` : ''}, {statusLabel(pci.status)}, heard {ageLabel(pci.lastHeard, $ageClock)}"
-									title="{pci.callsign} — {statusLabel(pci.status)} — go to row"
-									onclick={() => scrollToOperator(pci.callsign)}
+									aria-label="Go to {who.primary}{who.secondary ? ` (${who.secondary})` : ''}, {statusLabel(pci.status)}{pci.traffic === 'emergency' ? ', emergency traffic' : ''}, heard {ageLabel(pci.lastHeard, $ageClock)}"
+									onclick={() => goToStation(pci)}
 								>
 									<span class="pin-dot" style="background: {statusColor(pci.status)}" aria-hidden="true"></span>
-									<span class="pin-call">{pci.callsign}</span>
-									{#if pci.tacticalCall}
-										<span class="pin-tactical">{pci.tacticalCall}</span>
+									<span class="pin-call" class:mono={who.primaryIsCallsign}>{who.primary}</span>
+									{#if who.secondary}
+										<span class="pin-tactical">{who.secondary}</span>
 									{/if}
-									<span class="pin-age {staleClass(pci.lastHeard, $ageClock)}">{ageLabel(pci.lastHeard, $ageClock)}</span>
+									<span class="pin-status" style="color: {statusTextColor(pci.status)}">{statusLabel(pci.status)}</span>
+									{#if age}<span class="pin-age {staleClass(pci.lastHeard, $ageClock)}">{age}</span>{/if}
 								</button>
 								{#if $canOperate}
-									<button class="pin-remove" title="Unpin {pci.callsign}" aria-label="Unpin {pci.callsign}" aria-disabled={rosterBusy.has(pci.id)} onclick={() => handleUnpinStation(pci.callsign)}>✕</button>
+									<button class="pin-remove" aria-label="Unpin {pci.callsign}" title="Unpin {pci.callsign}" aria-disabled={rosterBusy.has(pci.id)} onclick={() => handleUnpinStation(pci.callsign)}>
+										<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+									</button>
 								{/if}
 							</div>
 						{/each}
 					</div>
 				{/if}
+
+				<!-- D: pinned notes, one line with a preview of the first, expands in
+				     place (review §3.1 D). -->
+				{#if $pinnedNotes.length > 0}
+					<button
+						class="pinned-notes-toggle"
+						aria-expanded={pinnedNotesOpen}
+						aria-controls="roster-pinned-notes"
+						onclick={() => (pinnedNotesOpen = !pinnedNotesOpen)}
+					>
+						<svg class="pnt-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						<span class="pnt-label">{pinnedNotesLabel($pinnedNotes.length)}</span>
+						{#if !pinnedNotesOpen}
+							<span class="pnt-preview">— {$pinnedNotes[0].content}</span>
+						{/if}
+					</button>
+					{#if pinnedNotesOpen}
+						<div class="pinned-banner" id="roster-pinned-notes">
+							{#each $pinnedNotes as pn (pn.id)}
+								{@const pnCat = noteCategoryMeta[pn.category as NoteCategory]}
+								<div class="pinned-note" style="--note-border-color: {pnCat?.color ?? 'var(--color-tag-neutral)'}">
+									<span class="pinned-cat">{pnCat?.label ?? pn.category}</span>
+									<span class="pinned-text">{pn.content}</span>
+									<span class="pinned-age">{timeAgo(pn.createdAt)}</span>
+									{#if $canOperate}
+										<button class="pinned-remove" title="Unpin note" aria-label="Unpin note: {pn.content}" onclick={() => handleTogglePin(pn.id)}>
+											<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+										</button>
+									{/if}
+								</div>
+							{/each}
+						</div>
+					{/if}
+				{/if}
+				</div>
+				{/if}
+
+				<!-- E: Tailgate degraded mode (#131), said once above the roster -->
+				<TailgateDegradedLine />
 
 				<!-- Roster -->
 				<div class="roster" onfocusin={rosterFocusIn} onfocusout={rosterFocusOut}>
@@ -3537,9 +3616,21 @@
 						</div>
 					{/each}
 					{#if $checkIns.length === 0}
-						<p class="empty">No operators checked in. Use the input above to add.</p>
-					{:else if displayedCheckIns.length === 0 && (metricsFilter || categoryFilter)}
-						<p class="empty">No operators match filter. <button class="link-btn" onclick={() => { metricsFilter = null; categoryFilter = null; }}>Clear filters</button></p>
+						<div class="roster-empty">
+							<p class="roster-empty-title">No stations checked in yet</p>
+							{#if $canOperate}
+								<p class="roster-empty-body">Type a callsign above and press Enter. Add R, P, W or E for traffic: <kbd>KD7BBC R</kbd></p>
+								<button class="roster-empty-btn" onclick={() => quickAddRef?.focus()}>Check in a station</button>
+							{:else}
+								<p class="roster-empty-body">Stations appear here as net control checks them in.</p>
+							{/if}
+						</div>
+					{:else if displayedCheckIns.length === 0 && rosterFiltered}
+						<div class="roster-empty">
+							<p class="roster-empty-title">No stations match {filterDescription(rosterFilter)}</p>
+							<p class="roster-empty-body">{$activeCheckIns.length} station{$activeCheckIns.length === 1 ? ' is' : 's are'} checked in.</p>
+							<button class="roster-empty-btn" onclick={clearRosterFilter}>Clear filter</button>
+						</div>
 					{/if}
 				</div>
 
@@ -4879,9 +4970,10 @@
 		line-height: 1;
 		transition: background var(--duration-fast), color var(--duration-fast);
 	}
+	/* Only alert counts are red; the active tab's count stays neutral (§3.1). */
 	.tab.active .tab-count {
-		background: var(--color-accent);
-		color: #fff;
+		background: var(--color-raised-strong);
+		color: var(--color-text);
 	}
 
 	.tab-count-alert,
@@ -4907,6 +4999,9 @@
 		flex: 1;
 		overflow-y: auto;
 		overflow-x: hidden;
+		/* The sticky roster command bar: 44 px control, padding, hairline. */
+		--roster-control-height: 44px;
+		--roster-cmd-height: calc(var(--roster-control-height) + 2 * var(--space-xs) + 1px);
 	}
 
 	/* Metrics bar */
@@ -4956,22 +5051,33 @@
 	}
 
 	.metric-label {
-		font-size: 0.6rem;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		opacity: 0.7;
+		font-size: 0.6875rem;
+		letter-spacing: 0.02em;
+		color: var(--color-text-muted);
+		white-space: nowrap;
+	}
+
+	.metric:hover .metric-label,
+	.metric.active .metric-label {
+		color: var(--color-text);
+	}
+
+	.metric-sub {
+		font-weight: 400;
 	}
 
 	.metric-available .metric-value { color: var(--status-available-text); }
-	.metric-assigned .metric-value { color: var(--status-working-text); }
-	.metric-missing .metric-value { color: var(--color-text-muted); }
-	.metric-missing.alert .metric-value { color: var(--status-missing-text); }
-	.metric-missing.alert {
+	.metric-tasked .metric-value { color: var(--status-working-text); }
+	/* Attention: red only when the list holds Missing, emergency traffic or an
+	   overdue station (rosterOrder.ts attentionTone); amber otherwise. */
+	.metric-tone-neutral .metric-value { color: var(--color-text-muted); }
+	.metric-tone-caution .metric-value { color: var(--color-warning); }
+	.metric-tone-alert .metric-value { color: var(--status-missing-text); }
+	.metric-tone-alert:not(.active) {
 		animation: pulse-alert 2s ease-in-out infinite;
 	}
 	.metric-stale .metric-value { color: var(--color-warning); }
 	.metric-missions .metric-value { color: var(--color-text); }
-	.metric-done .metric-value { color: var(--color-text-muted); }
 
 	.metric-divider {
 		width: 1px;
@@ -4981,48 +5087,20 @@
 		flex-shrink: 0;
 	}
 
-	.metric-clear {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 22px;
-		height: 22px;
-		background: none;
-		border: 1px solid color-mix(in srgb, var(--color-error) 40%, transparent);
-		border-radius: var(--radius-sm);
-		color: var(--color-error-text);
-		cursor: pointer;
-		font-size: 0.9rem;
-		line-height: 1;
-		margin-left: auto;
-		transition: all var(--duration-fast);
-	}
-
-	.metric-clear:hover {
-		background: var(--status-missing-soft);
-		border-color: var(--color-error);
-	}
-
 	@keyframes pulse-alert {
 		0%, 100% { background: transparent; }
 		50% { background: var(--status-missing-soft); }
 	}
 
-	.link-btn {
-		background: none;
-		border: none;
-		color: var(--color-accent);
-		cursor: pointer;
-		font-size: inherit;
-		text-decoration: underline;
-		padding: 0;
-	}
-
-	/* Command Palette (Quick Add) */
+	/* Command bar (review §3.1 A): sticky at the top of the tab's scroll area,
+	   44 px controls, so it never scrolls away while everything else can. */
 	.quick-add {
-		position: relative;
-		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
+		position: sticky;
+		top: 0;
+		z-index: var(--z-roster-sticky);
+		padding: var(--space-xs) var(--space-md);
+		background: var(--color-bg);
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	.quick-add-wrap {
@@ -5031,15 +5109,56 @@
 		gap: var(--space-xs);
 	}
 
-	.cmd-mode-badge {
-		flex-shrink: 0;
-		padding: 3px 8px;
-		font-size: 0.6rem;
-		font-weight: 700;
+	.quick-add-input {
+		flex: 1;
+		height: 44px;
+		box-sizing: border-box;
+		background: var(--color-surface);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font-family: monospace;
+		font-size: 1rem;
+		padding: 0 var(--space-sm);
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		/* Neutral: the word names the mode; colour is kept for status (review §3.5). */
-		background: var(--color-primary);
+		min-width: 0;
+	}
+
+	.quick-add-input:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -1px;
+		border-color: transparent;
+	}
+
+	/* Sentence-case sans placeholder: it fits the 480 px panel unclipped. */
+	.quick-add-input::placeholder {
+		text-transform: none;
+		font-family: var(--font-sans);
+		font-size: 0.875rem;
+		color: var(--color-text-muted);
+		opacity: 1;
+	}
+
+	/* What Enter will do, plus the next-step hint: a thin line under the
+	   input, shown only while typing. Neutral: the word names the mode. */
+	.cmd-status {
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		min-width: 0;
+		margin-top: var(--space-xs);
+		font-size: 0.75rem;
+		line-height: 1.4;
+	}
+
+	.cmd-mode-badge {
+		flex-shrink: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		padding: 0 var(--space-xs);
+		font-weight: 600;
+		background: var(--color-raised-strong);
 		border: 1px solid var(--color-control-border);
 		color: var(--color-text);
 		border-radius: var(--radius-sm);
@@ -5047,71 +5166,18 @@
 		animation: cmd-badge-in 150ms ease-out;
 	}
 
+	.cmd-hint {
+		flex-shrink: 2;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--color-text-muted);
+	}
+
 	@keyframes cmd-badge-in {
 		from { opacity: 0; transform: scale(0.9); }
 		to { opacity: 1; transform: scale(1); }
-	}
-
-	.quick-add-input {
-		flex: 1;
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		color: var(--color-text);
-		font-family: monospace;
-		font-size: 1rem;
-		padding: 10px 12px;
-		outline: none;
-		text-transform: uppercase;
-		min-width: 0;
-	}
-
-	.quick-add-input:focus {
-		border-color: var(--color-accent);
-	}
-
-	.quick-add-input::placeholder {
-		text-transform: none;
-		color: var(--color-text-muted);
-		font-size: 0.8rem;
-	}
-
-	.quick-add-hint {
-		font-size: 0.6rem;
-		color: var(--color-text-muted);
-		padding: 2px var(--space-sm) 0;
-		opacity: 0.7;
-		letter-spacing: 0.01em;
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		flex-wrap: wrap;
-	}
-
-	.hint-key {
-		font-weight: 700;
-		color: var(--color-accent);
-	}
-
-	.hint-sep {
-		opacity: 0.4;
-	}
-
-	.hint-muted {
-		color: var(--color-text-muted);
-		opacity: 0.6;
-	}
-
-	.hint-kbd {
-		display: inline-flex;
-		align-items: center;
-		padding: 0 4px;
-		font-size: 0.55rem;
-		font-family: inherit;
-		color: var(--color-text-muted);
-		background: var(--color-primary);
-		border-radius: 3px;
-		margin-left: 4px;
 	}
 
 	.quick-add-btn {
@@ -5120,8 +5186,7 @@
 		background: var(--color-accent);
 		border: none;
 		border-radius: var(--radius-sm);
-		color: white;
-		font-size: 1.2rem;
+		color: var(--color-on-accent);
 		cursor: pointer;
 		flex-shrink: 0;
 		display: flex;
@@ -5130,8 +5195,25 @@
 	}
 
 	.quick-add-btn:disabled {
-		opacity: 0.4;
+		opacity: 0.55;
 		cursor: default;
+	}
+
+	.quick-add-help {
+		width: 44px;
+		height: 44px;
+		flex-shrink: 0;
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font-size: 1rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.quick-add-help:hover {
+		background: var(--color-raised-strong);
 	}
 
 	.search-dropdown {
@@ -5181,28 +5263,6 @@
 		color: var(--color-text-muted);
 	}
 
-	/* Roster header */
-	.roster-header {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		padding: 6px var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-	}
-
-	.export-link {
-		color: var(--color-accent);
-		text-decoration: none;
-		font-weight: 600;
-		font-size: 0.75rem;
-	}
-
-	.export-link:hover {
-		text-decoration: underline;
-	}
-
 	/* Roster */
 	.roster {
 		padding: 0;
@@ -5211,6 +5271,8 @@
 	.operator-card {
 		display: flex;
 		flex-wrap: wrap;
+		/* Clear the sticky command bar when a row is scrolled into view. */
+		scroll-margin-top: calc(var(--roster-cmd-height) + var(--space-sm));
 		border-bottom: 1px solid var(--color-primary);
 		transition: opacity var(--duration-fast), background var(--duration-fast);
 	}
@@ -6766,6 +6828,64 @@
 		font-size: 0.85rem;
 	}
 
+	/* Roster empty and filtered-empty states (review F24). */
+	.roster-empty {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-sm);
+		padding: var(--space-xl) var(--space-md);
+		text-align: center;
+	}
+
+	.roster-empty-title {
+		margin: 0;
+		font-size: 0.875rem;
+		font-weight: 600;
+		color: var(--color-text);
+	}
+
+	.roster-empty-body {
+		margin: 0;
+		max-width: 40ch;
+		font-size: 0.75rem;
+		line-height: 1.5;
+		color: var(--color-text-muted);
+	}
+
+	.roster-empty-body kbd {
+		white-space: nowrap;
+		font-family: monospace;
+		font-size: 0.75rem;
+		padding: 0 var(--space-xs);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+	}
+
+	.roster-empty-btn {
+		margin-top: var(--space-xs);
+		height: 32px;
+		padding: 0 var(--space-md);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font-size: 0.875rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.roster-empty-btn:hover {
+		background: var(--color-raised-strong);
+	}
+
+	@media (pointer: coarse) {
+		.roster-empty-btn {
+			height: 44px;
+		}
+	}
+
 	/* Forms */
 	.create-form {
 		padding: var(--space-md);
@@ -6978,98 +7098,156 @@
 		word-break: break-word;
 	}
 
-	/* --- Pinned notes banner --- */
+	/* --- B + C + D band (review §3.1): filter row, pinned stations, pinned
+	   notes. One hairline under the band; each chip line carries 2 px above
+	   and below, so lines sit 4 px apart and A-D total 150 px. --- */
+	.roster-chrome {
+		border-bottom: 1px solid var(--color-hairline);
+	}
+
+	/* D: one full-width line; the first note's preview shows while closed. */
+	.pinned-notes-toggle {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs);
+		width: 100%;
+		height: 24px;
+		padding: 0 var(--space-md);
+		background: transparent;
+		border: none;
+		color: var(--color-text);
+		font-size: 0.75rem;
+		font-weight: 600;
+		text-align: left;
+		cursor: pointer;
+		min-width: 0;
+	}
+
+	.pinned-notes-toggle:hover {
+		background: var(--color-raised-strong);
+	}
+
+	.pinned-notes-toggle:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -2px;
+	}
+
+	.pnt-chevron {
+		flex-shrink: 0;
+		transition: transform var(--duration-fast);
+	}
+
+	.pinned-notes-toggle[aria-expanded='true'] .pnt-chevron {
+		transform: rotate(90deg);
+	}
+
+	.pnt-label {
+		white-space: nowrap;
+	}
+
+	.pnt-preview {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-weight: 400;
+		color: var(--color-text-muted);
+	}
+
 	.pinned-banner {
-		border-bottom: 1px solid var(--color-primary);
-		background: color-mix(in srgb, var(--color-error) 4%, transparent);
+		border-top: 1px solid var(--color-hairline);
 	}
 
 	.pinned-note {
 		display: flex;
-		align-items: flex-start;
-		gap: 6px;
-		padding: 8px var(--space-md);
-		border-left: 3px solid var(--note-border-color, var(--color-error));
-		border-bottom: 1px solid var(--color-primary);
+		align-items: baseline;
+		gap: var(--space-sm);
+		padding: var(--space-sm) var(--space-md);
+		border-left: 3px solid var(--note-border-color, var(--color-control-border));
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	.pinned-note:last-child {
 		border-bottom: none;
 	}
 
-	.pinned-icon {
-		font-size: 0.8rem;
-		flex-shrink: 0;
-	}
-
 	.pinned-cat {
-		font-size: 0.6rem;
+		font-size: 0.6875rem;
 		font-weight: 700;
 		text-transform: uppercase;
-		padding: 1px 5px;
-		border-radius: 3px;
-		color: #fff;
+		letter-spacing: 0.05em;
+		color: var(--color-text-muted);
 		flex-shrink: 0;
-		letter-spacing: 0.03em;
 	}
 
 	.pinned-text {
 		flex: 1;
 		min-width: 0;
-		font-size: 0.8rem;
+		font-size: 0.875rem;
 		color: var(--color-text);
-		line-height: 1.3;
+		line-height: 1.35;
 		word-break: break-word;
 	}
 
 	.pinned-age {
-		font-size: 0.65rem;
+		font-size: 0.75rem;
 		color: var(--color-text-muted);
 		flex-shrink: 0;
-		margin-top: 1px;
 	}
 
 	.pinned-remove {
 		flex-shrink: 0;
+		align-self: center;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
 		background: none;
-		border: none;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		cursor: pointer;
-		font-size: 0.75rem;
-		padding: 0 2px;
-		line-height: 1;
-		opacity: 0.5;
-		transition: opacity 0.15s, color 0.15s;
 	}
 
-	.pinned-remove:hover {
-		opacity: 1;
+	.pinned-remove:hover,
+	.pinned-remove:focus-visible {
 		color: var(--color-text);
+		border-color: var(--color-control-border);
 	}
 
-	/* --- Pinned stations strip --- */
+	/* Pinned stations: sideways scroll without a native scrollbar; the fade
+	   on the right edge says there is more (review F23). */
 	.pin-strip {
 		display: flex;
-		gap: 6px;
-		padding: 6px var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		background: color-mix(in srgb, var(--color-info) 4%, transparent);
+		gap: var(--space-sm);
+		padding: var(--space-2xs) var(--space-md);
+		min-width: 0;
 		overflow-x: auto;
-		flex-shrink: 0;
-		scrollbar-width: thin;
+		scrollbar-width: none;
+		mask-image: var(--fade-right-edge);
+	}
+
+	.pin-strip::-webkit-scrollbar {
+		display: none;
 	}
 
 	.pin-chip {
 		display: flex;
-		align-items: center;
-		background: var(--color-raised-strong);
-		border: 1px solid var(--color-hairline);
+		align-items: stretch;
+		height: 32px;
+		background: var(--color-raised);
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
 		font-size: 0.75rem;
 		white-space: nowrap;
-		transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+		transition: background var(--duration-fast), border-color var(--duration-fast), opacity var(--duration-fast);
 		flex-shrink: 0;
 		color: var(--color-text);
+	}
+
+	.pin-chip:last-child {
+		margin-right: var(--fade-edge-width); /* scroll past the fade */
 	}
 
 	.pin-chip.pin-busy {
@@ -7080,7 +7258,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-xs);
-		padding: var(--space-xs) var(--space-sm);
+		padding: 0 var(--space-sm);
 		background: none;
 		border: none;
 		border-radius: inherit;
@@ -7090,28 +7268,21 @@
 	}
 
 	.pin-chip:hover {
-		background: var(--color-raised-hover);
-		border-color: color-mix(in srgb, var(--color-text) 20%, transparent);
+		background: var(--color-raised-strong);
 	}
 
 	.pin-chip.pin-stale {
 		border-color: var(--color-warning);
-		opacity: 0.75;
 	}
 
 	.pin-chip.pin-urgent {
 		border-color: var(--color-error);
-		animation: pin-pulse 1.5s ease-in-out infinite;
-	}
-
-	@keyframes pin-pulse {
-		0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-error) 40%, transparent); }
-		50% { box-shadow: 0 0 0 4px transparent; }
+		background: var(--status-missing-soft);
 	}
 
 	.pin-dot {
-		width: 6px;
-		height: 6px;
+		width: 8px;
+		height: 8px;
 		border-radius: 50%;
 		flex-shrink: 0;
 	}
@@ -7119,116 +7290,137 @@
 	.pin-call {
 		font-weight: 700;
 		font-size: 0.75rem;
-		letter-spacing: 0.02em;
 	}
 
-	.pin-tactical {
-		font-size: 0.65rem;
-		color: var(--color-text-muted);
-		font-style: italic;
+	.pin-call.mono {
+		font-family: monospace;
+		font-size: 0.8125rem;
 	}
 
+	.pin-tactical,
 	.pin-age {
-		font-size: 0.6rem;
+		font-size: 0.75rem;
 		color: var(--color-text-muted);
 	}
 
-	/* Unpin shows on hover, whenever the chip holds keyboard focus, and always
-	   on touch, where there is no hover (review F14). */
+	.pin-status {
+		font-size: 0.75rem;
+		font-weight: 600;
+	}
+
+	/* Unpin is always visible (review F23): hover-only hid it on touch. */
 	.pin-remove {
-		align-self: stretch;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
 		background: none;
 		border: none;
-		border-radius: inherit;
+		border-left: 1px solid var(--color-hairline);
+		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 		color: var(--color-text-muted);
 		cursor: pointer;
-		font-size: 0.75rem;
-		padding: 0 var(--space-sm) 0 var(--space-2xs);
-		line-height: 1;
-		opacity: 0;
-		transition: opacity 0.15s, color 0.15s;
-	}
-
-	.pin-chip:hover .pin-remove,
-	.pin-chip:focus-within .pin-remove {
-		opacity: 1;
 	}
 
 	.pin-remove:hover,
 	.pin-remove:focus-visible {
 		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
 	@media (pointer: coarse) {
 		.pin-remove {
-			opacity: 1;
-			min-width: 32px;
+			width: 36px;
 		}
 	}
 
-	/* --- Category filter chips --- */
-	.category-chips {
+	/* --- Filter row (review §3.1 B): one line, chips scroll sideways --- */
+	.filter-row {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		padding: 4px var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		background: color-mix(in srgb, var(--color-primary) 15%, transparent);
-		flex-wrap: wrap;
-		flex-shrink: 0;
+		gap: var(--space-sm);
+		padding: var(--space-2xs) var(--space-md);
+		min-width: 0;
+	}
+
+	.filter-scroll {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs);
+		flex: 1;
+		min-width: 0;
+		overflow-x: auto;
+		scrollbar-width: none;
+		mask-image: var(--fade-right-edge);
+	}
+
+	.filter-scroll::-webkit-scrollbar {
+		display: none;
+	}
+
+	.filter-scroll > :last-child {
+		margin-right: var(--fade-edge-width);
 	}
 
 	.cat-chip {
 		display: inline-flex;
 		align-items: center;
-		gap: 4px;
-		padding: 2px 8px;
-		border: 1px solid transparent;
+		gap: var(--space-xs);
+		height: 32px;
+		padding: 0 var(--space-sm);
+		flex-shrink: 0;
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		background: var(--color-raised-strong);
+		background: transparent;
 		color: var(--color-text-muted);
-		font-size: 0.7rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.03em;
 		cursor: pointer;
-		transition: all var(--duration-fast);
+		transition: background var(--duration-fast), color var(--duration-fast);
 	}
 
 	.cat-chip:hover {
-		background: var(--color-raised-hover);
+		background: var(--color-raised-strong);
 		color: var(--color-text);
 	}
 
+	/* Selected: neutral fill and a text-colour border, never the accent (F4). */
 	.cat-chip.active {
-		background: color-mix(in srgb, var(--cat-chip-color, var(--color-accent)) 20%, transparent);
-		border-color: var(--cat-chip-color, var(--color-accent));
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
 		color: var(--color-text);
 	}
 
 	.cat-chip-count {
-		font-size: 0.6rem;
-		opacity: 0.7;
+		font-weight: 400;
+		font-variant-numeric: tabular-nums;
 	}
 
-	.cat-chip-clear {
+	.filter-summary {
 		display: inline-flex;
 		align-items: center;
-		justify-content: center;
-		width: 18px;
-		height: 18px;
-		padding: 0;
-		border: none;
-		border-radius: 50%;
-		background: var(--color-raised-hover);
-		color: var(--color-text-muted);
+		gap: var(--space-xs);
+		flex-shrink: 0;
 		font-size: 0.75rem;
-		cursor: pointer;
-		transition: all var(--duration-fast);
+		color: var(--color-text-muted);
+		font-variant-numeric: tabular-nums;
 	}
 
-	.cat-chip-clear:hover {
-		background: var(--color-accent);
+	.filter-clear {
+		height: 32px;
+		padding: 0 var(--space-sm);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text);
+		font-size: 0.75rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.filter-clear:hover {
+		background: var(--color-raised-strong);
 	}
 
 	/* Category badge on operator card */

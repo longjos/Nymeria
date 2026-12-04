@@ -122,3 +122,25 @@ export function trafficColor(traffic: string | null | undefined): string {
 export function trafficTextColor(traffic: string | null | undefined): string {
 	return cssVar(trafficMeta(traffic).textVar);
 }
+
+export interface StationIdentity {
+	/** The name that leads (bold, monospace when it is the callsign). */
+	primary: string;
+	/** The other name, or '' when the station has no tactical call. */
+	secondary: string;
+	primaryIsCallsign: boolean;
+}
+
+/**
+ * Which name leads a roster row or pin chip. Callsign first ("KD4VVC-9  SAG 1"),
+ * because the command bar is callsign-driven; in a bike-ride net the tactical
+ * call leads when there is one ("SAG 1 · KD4VVC-9"), because riders and SAG
+ * crews are called by role on the air.
+ */
+export function stationIdentity(ci: { callsign: string; tacticalCall?: string | null }, leadTactical: boolean): StationIdentity {
+	const tactical = (ci.tacticalCall ?? '').trim();
+	if (!tactical) return { primary: ci.callsign, secondary: '', primaryIsCallsign: true };
+	return leadTactical
+		? { primary: tactical, secondary: ci.callsign, primaryIsCallsign: false }
+		: { primary: ci.callsign, secondary: tactical, primaryIsCallsign: true };
+}

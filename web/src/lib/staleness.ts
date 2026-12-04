@@ -61,6 +61,19 @@ export function ageLabel(iso: string, now: number): string {
 }
 
 /**
+ * The compact age for chips and rows: "9m", "1h 35m overdue". Empty when the
+ * time is missing or unparseable (show nothing rather than "0m").
+ */
+export function ageShort(iso: string, now: number): string {
+	if (!Number.isFinite(elapsed(iso, now))) return '';
+	const mins = minutesSince(iso, now);
+	const h = Math.floor(mins / 60);
+	const m = mins % 60;
+	const text = h === 0 ? `${m}m` : m === 0 ? `${h}h` : `${h}h ${m}m`;
+	return staleLevel(iso, now) === 'overdue' ? `${text} overdue` : text;
+}
+
+/**
  * Counts as Stale: heard 20+ min ago, still checked in, and not already
  * Missing (a missing station is counted there instead).
  */

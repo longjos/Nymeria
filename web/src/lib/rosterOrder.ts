@@ -4,7 +4,7 @@
 // `ageClock` and a station going quiet changes its group, the Stale count and
 // the filter without any check-in being written.
 import type { NetCheckIn, NetMission } from './types';
-import { isStaleCheckIn, minutesSince } from './staleness';
+import { isStaleCheckIn, minutesSince, staleLevel } from './staleness';
 
 /** Smart sort: missing > emergency > stale > available > working > standing by > out. */
 export function rosterPriority(ci: NetCheckIn, now: number): number {
@@ -75,19 +75,6 @@ export function computeNetMetrics(cis: readonly NetCheckIn[], ms: readonly NetMi
 	};
 }
 
-export type MetricsFilter = null | 'available' | 'assigned' | 'missing' | 'stale';
-
-/** The metrics bar as a roster filter. */
-export function matchesMetricsFilter(ci: NetCheckIn, filter: MetricsFilter, now: number): boolean {
-	switch (filter) {
-		case 'available': return ci.status === 'available';
-		case 'assigned': return ci.status === 'assigned' || ci.status === 'enroute' || ci.status === 'onscene';
-		case 'missing': return ci.status === 'missing' || ci.traffic === 'emergency';
-		case 'stale': return isStaleCheckIn(ci, now);
-		default: return true;
-	}
-}
-
 // 'weather' items are produced by stores/wxAlerts.ts and merged by callers
 // (SituationBoard.svelte) using ATTENTION_REASON_ORDER.
 export type AttentionReason = 'missing' | 'emergency' | 'weather' | 'stale' | 'rollcall';
@@ -120,4 +107,37 @@ export function attentionItemsAt(cis: readonly NetCheckIn[], now: number): Atten
 	}
 	items.sort((a, b) => ATTENTION_REASON_ORDER[a.reason] - ATTENTION_REASON_ORDER[b.reason]);
 	return items;
+}
+
+/**
+ * SitBoard's "Needs attention" list and the metrics bar's Attention count:
+ * the roster items plus stations inside an active NWS warning
+ * (stores/wxAlerts.ts wxWeatherAttentionItems), one item per station for its
+ * most urgent reason. A stale station inside a warning is one station that
+ * needs attention, not two, so the count matches the rows SitBoard lists and
+ * the stations the Attention filter shows.
+ */
+export function mergeAttention(rosterItems: readonly AttentionItem[], weatherItems: readonly AttentionItem[]): AttentionItem[] {
+	const best = new Map<string, AttentionItem>();
+	for (const item of [...rosterItems, ...weatherItems]) {
+		const cur = best.get(item.checkIn.id);
+		if (!cur || ATTENTION_REASON_ORDER[item.reason] < ATTENTION_REASON_ORDER[cur.reason]) best.set(item.checkIn.id, item);
+	}
+	return [...best.values()].sort((a, b) => ATTENTION_REASON_ORDER[a.reason] - ATTENTION_REASON_ORDER[b.reason]);
+}
+
+/**
+ * The Attention metric's colour: red only when something on the list is
+ * Missing, emergency traffic or overdue (review §3.5); amber for anything
+ * else on it (stale, roll call, weather); neutral when it is empty.
+ */
+export function attentionTone(items: readonly AttentionItem[], now: number): 'alert' | 'caution' | 'neutral' {
+	if (items.length === 0) return 'neutral';
+	const alert = items.some(
+		(i) =>
+			i.checkIn.status === 'missing' ||
+			i.checkIn.traffic === 'emergency' ||
+			staleLevel(i.checkIn.lastHeard, now) === 'overdue'
+	);
+	return alert ? 'alert' : 'caution';
 }

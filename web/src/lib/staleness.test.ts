@@ -8,6 +8,7 @@ import {
 	staleClass,
 	minutesSince,
 	ageLabel,
+	ageShort,
 	isStaleCheckIn
 } from './staleness';
 
@@ -110,5 +111,23 @@ describe('isStaleCheckIn', () => {
 	it('never counts a checked-out or missing station', () => {
 		expect(isStaleCheckIn(ci({ status: 'released', lastHeard: ago(40 * MIN) }), NOW)).toBe(false);
 		expect(isStaleCheckIn(ci({ status: 'missing', lastHeard: ago(40 * MIN) }), NOW)).toBe(false);
+	});
+});
+
+describe('ageShort: the compact age for chips and rows', () => {
+	it.each([
+		[0, '0m'],
+		[9, '9m'],
+		[21, '21m'],
+		[31, '31m overdue'],
+		[59, '59m overdue'],
+		[60, '1h overdue'],
+		[95, '1h 35m overdue']
+	] as const)('%i min → %s', (mins, label) => {
+		expect(ageShort(ago(mins * MIN), NOW)).toBe(label);
+	});
+
+	it('is empty for a missing time', () => {
+		expect(ageShort('', NOW)).toBe('');
 	});
 });

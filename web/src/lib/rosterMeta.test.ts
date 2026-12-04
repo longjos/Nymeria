@@ -15,7 +15,8 @@ import {
 	statusLabel,
 	trafficColor,
 	trafficLabel,
-	cssVar
+	cssVar,
+	stationIdentity
 } from './rosterMeta';
 
 // Every custom property app.css defines on :root (the token sheet).
@@ -161,5 +162,20 @@ describe('rosterMeta: lookups', () => {
 		expect(trafficMeta('')).toBe(TRAFFIC_META.none);
 		// Mission priorities share the traffic scale; "urgent" is not a traffic level.
 		expect(trafficMeta('urgent').tone).toBe('neutral');
+	});
+});
+
+describe('stationIdentity: which name leads a row or chip', () => {
+	it('leads with the callsign by default', () => {
+		expect(stationIdentity({ callsign: 'KD4VVC-9', tacticalCall: 'SAG 1' }, false)).toEqual({ primary: 'KD4VVC-9', secondary: 'SAG 1', primaryIsCallsign: true });
+	});
+
+	it('leads with the tactical call in a bike-ride net', () => {
+		expect(stationIdentity({ callsign: 'KD4VVC-9', tacticalCall: 'SAG 1' }, true)).toEqual({ primary: 'SAG 1', secondary: 'KD4VVC-9', primaryIsCallsign: false });
+	});
+
+	it('falls back to the callsign alone when there is no tactical call', () => {
+		expect(stationIdentity({ callsign: 'N4GEN', tacticalCall: '' }, true)).toEqual({ primary: 'N4GEN', secondary: '', primaryIsCallsign: true });
+		expect(stationIdentity({ callsign: 'N4GEN', tacticalCall: '   ' }, false)).toEqual({ primary: 'N4GEN', secondary: '', primaryIsCallsign: true });
 	});
 });

@@ -4,11 +4,11 @@
 	import type { NetCheckIn, NetMission } from '#lib/types.js';
 	import {
 		activeNet, checkIns,
-		attentionItems, activeMissions, recentSignificantEvents,
-		pinnedNotes, hasCheckpoints, ATTENTION_REASON_ORDER,
+		activeMissions, recentSignificantEvents,
+		pinnedNotes, hasCheckpoints,
 	} from '#lib/stores/netcontrol.js';
 	import type { AttentionItem } from '#lib/stores/netcontrol.js';
-	import { wxInAreaAlerts, wxIsAcked, wxMuted, wxLinkStatus, wxWeatherAttentionItems, ackAlert, openWxAlert } from '#lib/stores/wxAlerts.js';
+	import { wxInAreaAlerts, wxIsAcked, wxMuted, wxLinkStatus, netAttentionItems, ackAlert, openWxAlert } from '#lib/stores/wxAlerts.js';
 	import { tierRank } from '#lib/wxAlertMeta.js';
 	import { clock } from '#lib/wxAlertTime.js';
 	import { rideMode } from '#lib/stores/ride.js';
@@ -45,14 +45,9 @@
 		rollcall: '\u{26A0}\u{FE0F}',   // warning
 	};
 
-	// Merges netcontrol's roster reasons with the weather reason computed in
-	// stores/wxAlerts.ts (kept there to avoid a circular store import — see
-	// that file's comment on wxWeatherAttentionItems).
-	let mergedAttention = $derived(
-		[...$attentionItems, ...$wxWeatherAttentionItems].sort(
-			(a, b) => ATTENTION_REASON_ORDER[a.reason] - ATTENTION_REASON_ORDER[b.reason]
-		)
-	);
+	// Roster reasons plus weather, one item per station (stores/wxAlerts.ts
+	// netAttentionItems): the same list the metrics bar's Attention counts.
+	let mergedAttention = $derived($netAttentionItems);
 
 	// Advisory and up, IN the watch area — the standalone Weather section
 	// below "Needs Attention" (UX §8.2). Statements are noise for a net.

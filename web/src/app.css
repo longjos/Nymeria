@@ -37,6 +37,18 @@
 	--z-overlay: 400;
 	--z-command-palette: 500;
 	--z-toast: calc(var(--z-overlay) + 1);
+	/* Sticky bands inside a scrolling panel (roster command bar). Local to the
+	   panel's stacking context, above rows, below its own dropdowns. */
+	--z-roster-sticky: 4;
+
+	/* Sideways-scrolling strips (roster filter row, pin strip): the right edge
+	   fades out to say there is more. The mask uses alpha only. */
+	--fade-edge-width: var(--space-lg);
+	--fade-right-edge: linear-gradient(to right, black calc(100% - var(--fade-edge-width)), transparent);
+
+	/* Type: the UI face. Inputs that type callsigns stay monospace but use
+	   this for placeholders and prose. */
+	--font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 
 	/* Animation */
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -323,7 +335,7 @@ dialog {
 }
 
 body {
-	font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+	font-family: var(--font-sans);
 	background: var(--color-bg);
 	color: var(--color-text);
 }

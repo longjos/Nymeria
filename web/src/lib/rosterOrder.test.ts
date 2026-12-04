@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { NetCheckIn, NetMission } from './types';
-import { rosterPriority, sortRoster, computeNetMetrics, matchesMetricsFilter, attentionItemsAt, rosterSortNow } from './rosterOrder';
+import { rosterPriority, sortRoster, computeNetMetrics, attentionItemsAt, rosterSortNow, mergeAttention, attentionTone, type AttentionItem } from './rosterOrder';
 
 const NOW = Date.parse('2026-12-04T15:00:00Z');
 const MIN = 60_000;
@@ -106,25 +106,6 @@ describe('computeNetMetrics', () => {
 	});
 });
 
-describe('matchesMetricsFilter', () => {
-	it('the stale filter follows the clock', () => {
-		const quiet = ci('QUIET', { lastHeard: ago(9 * MIN) });
-		expect([0, 2, 12, 22].map((m) => matchesMetricsFilter(quiet, 'stale', NOW + m * MIN))).toEqual([false, false, true, true]);
-	});
-
-	it.each([
-		['available', ci('A'), true],
-		['available', ci('B', { status: 'assigned' }), false],
-		['assigned', ci('C', { status: 'enroute' }), true],
-		['missing', ci('D', { traffic: 'emergency' }), true],
-		['missing', ci('E', { status: 'missing' }), true],
-		['stale', ci('F', { status: 'missing', lastHeard: ago(40 * MIN) }), false],
-		[null, ci('G', { status: 'brb' }), true]
-	] as const)('%s filter on %#', (filter, station, want) => {
-		expect(matchesMetricsFilter(station, filter, NOW)).toBe(want);
-	});
-});
-
 describe('attentionItemsAt', () => {
 	it('a quiet station becomes a stale attention item at 20 minutes, with a live age', () => {
 		const list = [ci('QUIET', { lastHeard: ago(9 * MIN) })];
@@ -170,5 +151,43 @@ describe('rosterSortNow: a clock tick never moves the row the operator is workin
 	it('while held, a data change still re-sorts', () => {
 		const changed = list.map((c) => (c.callsign === 'FRESH' ? { ...c, status: 'onscene' as const } : c));
 		expect(calls(sortRoster(changed, rosterSortNow(later, NOW)))).toEqual(['QUIET', 'ASGN', 'FRESH']);
+	});
+});
+
+describe('mergeAttention: the one "needs attention" list (SitBoard and the Attention metric)', () => {
+	const wx = (c: NetCheckIn): AttentionItem => ({ checkIn: c, reason: 'weather', detail: 'Inside Tornado Warning', action: 'Contact' });
+
+	it('one item per station, for its most urgent reason, in reason order', () => {
+		const stale = ci('STALE', { lastHeard: ago(25 * MIN) });
+		const rc = ci('RC', { missedRollCalls: 2 });
+		const miss = ci('MISS', { status: 'missing' });
+		const roster = attentionItemsAt([stale, rc, miss], NOW);
+		// STALE and RC are also inside a warning: weather outranks stale and roll call.
+		const merged = mergeAttention(roster, [wx(stale), wx(rc)]);
+		expect(merged.map((i) => `${i.checkIn.callsign}:${i.reason}`)).toEqual(['MISS:missing', 'STALE:weather', 'RC:weather']);
+	});
+
+	it('keeps a roster reason that outranks weather', () => {
+		const miss = ci('MISS', { status: 'missing' });
+		const merged = mergeAttention(attentionItemsAt([miss], NOW), [wx(miss)]);
+		expect(merged.map((i) => i.reason)).toEqual(['missing']);
+	});
+});
+
+describe('attentionTone: red only for missing, emergency and overdue', () => {
+	it.each([
+		['nothing', [], 'neutral'],
+		['roll call only', [ci('RC', { missedRollCalls: 2 })], 'caution'],
+		['stale 25 min', [ci('S', { lastHeard: ago(25 * MIN) })], 'caution'],
+		['overdue 31 min', [ci('O', { lastHeard: ago(31 * MIN) })], 'alert'],
+		['missing', [ci('M', { status: 'missing' })], 'alert'],
+		['emergency', [ci('E', { traffic: 'emergency' })], 'alert']
+	] as const)('%s', (_name, list, want) => {
+		expect(attentionTone(attentionItemsAt([...list], NOW), NOW)).toBe(want);
+	});
+
+	it('a weather item alone is caution', () => {
+		const c = ci('W');
+		expect(attentionTone([{ checkIn: c, reason: 'weather', detail: '', action: '' }], NOW)).toBe('caution');
 	});
 });
