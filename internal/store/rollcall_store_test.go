@@ -88,15 +88,32 @@ func TestNetRollCallOpen(t *testing.T) {
 
 // TestMigrateV33FromV32 simulates a v32 database: Init adds the roll-call
 // columns, existing rows load with no roll call, and a rerun is harmless.
+//
+// Before v33, starting a roll call counted an instant miss for every
+// station, so a v32 missed_roll_calls count is not a count of completed
+// misses. Left in place, one real miss after the upgrade would reach the
+// two-miss Missing threshold. v33 therefore resets the legacy counts of
+// every net that has no roll call recorded under the new model.
 func TestMigrateV33FromV32(t *testing.T) {
 	s, path := newTestStore(t)
 	now := time.Now().Truncate(time.Second).UTC()
-	if err := s.SaveNet(Net{ID: "net-1", Name: "Old", Type: "tactical", Status: "open"}); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"net-1", "net-2"} {
+		if err := s.SaveNet(Net{ID: id, Name: "Old " + id, Type: "tactical", Status: "open"}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := s.SaveNetCheckIn(NetCheckIn{ID: "ci-1", NetID: "net-1", Callsign: "W1AW", Status: "available",
-		Traffic: "none", CheckedInAt: now, LastHeard: now, MissedRollCalls: 1}); err != nil {
-		t.Fatal(err)
+	for _, ci := range []NetCheckIn{
+		{ID: "ci-1", NetID: "net-1", Callsign: "W1AW", MissedRollCalls: 1},
+		{ID: "ci-2", NetID: "net-1", Callsign: "K4ABC", MissedRollCalls: 3, Status: "missing"},
+		{ID: "ci-3", NetID: "net-2", Callsign: "N4XYZ"},
+	} {
+		if ci.Status == "" {
+			ci.Status = "available"
+		}
+		ci.Traffic, ci.CheckedInAt, ci.LastHeard = "none", now, now
+		if err := s.SaveNetCheckIn(ci); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, stmt := range []string{
 		`ALTER TABLE nets DROP COLUMN roll_call_started_at`,
@@ -124,11 +141,47 @@ func TestMigrateV33FromV32(t *testing.T) {
 		t.Errorf("LoadNet after upgrade = %+v, %v", n, err)
 	}
 	cis, err := s2.LoadNetCheckIns("net-1")
-	if err != nil || len(cis) != 1 || cis[0].RollCallPending || cis[0].RollCallAnsweredAt != nil || cis[0].MissedRollCalls != 1 {
-		t.Errorf("LoadNetCheckIns after upgrade = %+v, %v", cis, err)
+	if err != nil || len(cis) != 2 {
+		t.Fatalf("LoadNetCheckIns after upgrade = %+v, %v", cis, err)
+	}
+	for _, ci := range cis {
+		if ci.RollCallPending || ci.RollCallAnsweredAt != nil {
+			t.Errorf("%s: roll call after upgrade = pending %v answered %v", ci.Callsign, ci.RollCallPending, ci.RollCallAnsweredAt)
+		}
+		if ci.MissedRollCalls != 0 {
+			t.Errorf("%s: legacy missed_roll_calls = %d after upgrade, want 0", ci.Callsign, ci.MissedRollCalls)
+		}
+	}
+	// The reset touches the count only; a status set before the upgrade
+	// (here Missing) is the operator's and stays.
+	for _, ci := range cis {
+		if ci.Callsign == "K4ABC" && ci.Status != "missing" {
+			t.Errorf("K4ABC status = %q after upgrade, want missing", ci.Status)
+		}
+	}
+
+	// A net that has since run a roll call under the new model keeps its
+	// counts when the migration is rerun.
+	closedAt := now.Add(time.Minute)
+	n.RollCallStartedAt, n.RollCallClosedAt = &now, &closedAt
+	if err := s2.SaveNet(*n); err != nil {
+		t.Fatal(err)
+	}
+	cis[0].MissedRollCalls = 1
+	if err := s2.SaveNetCheckIn(cis[0]); err != nil {
+		t.Fatal(err)
 	}
 	if err := s2.migrateV33(); err != nil {
 		t.Errorf("migrateV33 rerun: %v", err)
+	}
+	after, err := s2.LoadNetCheckIns("net-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ci := range after {
+		if ci.ID == cis[0].ID && ci.MissedRollCalls != 1 {
+			t.Errorf("rerun reset a new-model count: %s missed_roll_calls = %d, want 1", ci.Callsign, ci.MissedRollCalls)
+		}
 	}
 }
 

@@ -5254,6 +5254,26 @@ func (s *SQLiteStore) migrateV33() error {
 			return fmt.Errorf("migrate v33: %w", err)
 		}
 	}
+	// Before v33 starting a roll call counted an instant miss for every
+	// station, so those counts are not completed misses: kept, one real
+	// miss after the upgrade would reach the Missing threshold. Reset them
+	// for every net with no roll call recorded under the new model. A net's
+	// roll_call_started_at is never cleared once set, so a rerun leaves
+	// new-model counts alone. Statuses are not touched.
+	// Narrow upgrade fixtures may lack the tables or the column.
+	var cols int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM pragma_table_info('net_check_ins') WHERE name = 'missed_roll_calls') +
+		(SELECT COUNT(*) FROM pragma_table_info('nets') WHERE name = 'roll_call_started_at')`).Scan(&cols); err != nil {
+		return fmt.Errorf("migrate v33 check columns: %w", err)
+	}
+	if cols == 2 {
+		if _, err := s.db.Exec(`UPDATE net_check_ins SET missed_roll_calls = 0
+			WHERE missed_roll_calls <> 0
+			  AND net_id IN (SELECT id FROM nets WHERE roll_call_started_at IS NULL)`); err != nil {
+			return fmt.Errorf("migrate v33 reset legacy missed roll calls: %w", err)
+		}
+	}
 	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
 		return fmt.Errorf("clear schema version: %w", err)
 	}
