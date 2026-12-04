@@ -43,6 +43,9 @@ export type ParsedCommand =
 	// Typed stubs for WP7's composers — recognized here so the ride strip's
 	// e/n/s/c accelerators can seed the palette, but not yet executable.
 	| { type: 'sag' | 'incident' | 'close'; rest: string }
+	// Click-to-call through Tailgate (#130): 'call sag 2', 'call 1012',
+	// 'KD4VVC call'. target is resolved against the net's matched seats.
+	| { type: 'call'; target: string }
 	| { type: 'unknown'; raw: string };
 
 export interface AutocompleteContext {
@@ -101,6 +104,13 @@ export function parseCommand(
 		return { type: firstLower, rest: parts.slice(1).join(' ').trim() };
 	}
 
+	// Click-to-call: "call <role, number, tactical or callsign>"
+	if (firstLower === 'call') {
+		const target = parts.slice(1).join(' ').trim();
+		if (!target) return { type: 'unknown', raw };
+		return { type: 'call', target };
+	}
+
 	// Everything else: first token is a callsign
 	const callsign = firstToken.toUpperCase();
 	const checkedInSet = new Set(checkedInCallsigns.map((c) => c.toUpperCase()));
@@ -113,6 +123,11 @@ export function parseCommand(
 
 	const secondToken = parts[1];
 	const secondLower = secondToken.toLowerCase();
+
+	// Click-to-call: "CALL call" (exactly two words)
+	if (secondLower === 'call' && parts.length === 2) {
+		return { type: 'call', target: callsign };
+	}
 
 	// Checkout: "CALL out"
 	if (secondLower === 'out') {
@@ -204,6 +219,8 @@ export function getModeIndicator(parsed: ParsedCommand): string {
 			return '[INCIDENT]';
 		case 'close':
 			return '[CLOSE]';
+		case 'call':
+			return `[CALL \u2192 ${parsed.target}]`;
 		case 'unknown':
 			return '';
 	}
@@ -231,6 +248,9 @@ export function getAutocompleteContext(
 		const suggestions: string[] = [];
 		if ('mission'.startsWith(partialLower)) {
 			suggestions.push('mission');
+		}
+		if (partialLower.length >= 2 && 'call'.startsWith(partialLower)) {
+			suggestions.push('call');
 		}
 		// Suggest cpN if partial starts with "cp"
 		if (partialLower.startsWith('cp') || 'cp'.startsWith(partialLower)) {
@@ -261,6 +281,11 @@ export function getAutocompleteContext(
 		return { phase: 'action', partial: labelPartial, suggestions };
 	}
 
+	// After "call ": the palette lists the net's matched seats itself
+	if (parts[0].toLowerCase() === 'call') {
+		return { phase: 'callsign', partial: parts.slice(1).join(' '), suggestions: [] };
+	}
+
 	// After "mission ": suggest nothing (free-form title)
 	if (parts[0].toLowerCase() === 'mission') {
 		return {
@@ -277,7 +302,7 @@ export function getAutocompleteContext(
 	// Second token: action keyword
 	if (parts.length === 1 && endsWithSpace) {
 		// User typed callsign + space, suggest actions
-		const actions = ['out', 'note', 'n', 'assign', 'loc'];
+		const actions = ['out', 'note', 'n', 'assign', 'loc', 'call'];
 		if (isCheckedIn) {
 			actions.push(...['assigned', 'enroute', 'onscene', 'brb', 'missing']);
 		}
@@ -293,7 +318,7 @@ export function getAutocompleteContext(
 		const suggestions: string[] = [];
 
 		// Action keywords
-		for (const kw of ['out', 'note', 'n', 'assign', 'loc']) {
+		for (const kw of ['out', 'note', 'n', 'assign', 'loc', 'call']) {
 			if (kw.startsWith(partialLower)) suggestions.push(kw);
 		}
 

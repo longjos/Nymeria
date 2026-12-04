@@ -1917,3 +1917,300 @@ export interface RawPacket {
 	path: APRSAddress[];
 	packet: Record<string, unknown>;
 }
+
+// --- Tailgate (internal/tailgate, tailgate-app-v1 link) ---
+// camelCase views of Tailgate's live state, served by GET /api/tailgate/state
+// and the tailgate_* WebSocket messages. Lists are never null.
+
+export type TailgateLinkState = 'unlinked' | 'connecting' | 'ok' | 'reconnecting' | 'down' | 'revoked' | 'stopped';
+
+export interface TailgateLinkView {
+	linked: boolean;
+	state: TailgateLinkState;
+	stopReason: string;
+	name: string;
+	prefix: string;
+	version: string;
+	fingerprint: string; // Tailgate's key, XXXX-XXXX
+	transport: 'tls' | 'plain' | '';
+	encrypted: boolean;
+	certPin: string; // display XXXX-XXXX
+	hostAllowsPlain: boolean;
+	appAllowsPlain: boolean;
+	scopes: string[];
+	pingMs: number;
+	lastFrameAt: string | null; // Nymeria clock
+	lastHelloAt: string | null;
+	rttMs: number;
+	notice: string;
+}
+
+export interface TailgateNode {
+	name: string;
+	prefix: string;
+	pbxUp: boolean;
+	startedAt: number; // Tailgate clock, unix s
+}
+
+export interface TailgateEvent {
+	id: number;
+	name: string;
+	short: string;
+	active: boolean;
+	day: number; // 1-based today, 0 outside the event's days
+	days: number;
+}
+
+export type TailgateHolderKind = 'extension' | 'person' | 'outside';
+
+export interface TailgateHolder {
+	kind: TailgateHolderKind;
+	extension: string;
+	operator: string;
+	callsign: string;
+	licensed: boolean;
+	label: string; // outside
+	state: string; // outside: up | down | not_up | off | unknown
+	since: number;
+}
+
+export interface TailgateRole {
+	id: number;
+	number: string;
+	name: string;
+	kind: string; // net_control | sag | rest_stop | medical | field | other | outside_line
+	lane: string;
+	priority: number;
+	holder: TailgateHolder | null;
+	next: string;
+}
+
+export interface TailgatePresence {
+	number: string;
+	state: 'online' | 'offline' | 'unknown';
+	lastSeen: number;
+	since: number;
+}
+
+export interface TailgateParty {
+	number: string;
+	role: string;
+	roleNumber: string;
+	state: string; // "ringing" (any case) is ringing; anything else answered
+}
+
+export interface TailgateCall {
+	id: string;
+	parties: TailgateParty[];
+	startedAt: number;
+}
+
+export interface TailgatePhone {
+	number: string;
+	name: string;
+	operatorCallsign: string;
+	enabled: boolean;
+}
+
+export interface TailgateState {
+	link: TailgateLinkView;
+	node: TailgateNode | null;
+	event: TailgateEvent | null;
+	roles: TailgateRole[];
+	presence: TailgatePresence[];
+	calls: TailgateCall[];
+	phones: TailgatePhone[];
+	asOf: number; // Tailgate clock, unix s
+	receivedAt: string | null; // Nymeria clock of the last hello
+	epoch: number; // +1 per hello
+}
+
+/** A net linked to a Tailgate event (many nets may link to one event). */
+export interface NetEventLink {
+	netId: string;
+	eventId: number;
+	eventName: string;
+	eventShort: string;
+	linkedBy: string;
+	linkedAt: string;
+}
+
+export type TailgateTargetKind = 'tactical' | 'checkpoint' | 'checkin';
+
+/** GET /api/nets/{id}/tailgate: one net's link to a Tailgate event. */
+export interface NetTailgateView {
+	linked: boolean; // an app link to a Tailgate exists
+	linkState: TailgateLinkState;
+	eventLink: NetEventLink | null; // null: this net isn't linked
+	onAir: TailgateEvent | null; // null: no event on air
+	boardUrl: string; // Tailgate's web UI; '' when not linked
+	associations: TailgateAssociation[];
+	unmatchedRoles: TailgateRole[]; // on-air roles not matched in this net (linked nets only)
+}
+
+/** A Tailgate role matched to a net station. */
+export interface TailgateAssociation {
+	id: string;
+	netId: string;
+	roleId: number;
+	roleNumber: string;
+	roleName: string;
+	targetKind: TailgateTargetKind;
+	targetRef: string;
+	reason: string;
+	createdBy: string;
+	createdAt: string;
+}
+
+export type TailgateMatchReason = 'callsign' | 'tactical' | 'stop' | 'kind' | 'manual';
+
+/** GET /api/nets/{id}/tailgate/suggestions: a proposed match (never auto-confirmed). */
+export interface TailgateSuggestion {
+	roleId: number;
+	roleNumber: string;
+	roleName: string;
+	targetKind: TailgateTargetKind;
+	targetRef: string;
+	targetLabel: string; // 'W4ABC-9 "SAG 2"', '#3 Eakin', 'KD4VVC'
+	reason: Exclude<TailgateMatchReason, 'manual'>;
+	strength: number; // 3 callsign … 0 kind only
+	flag: '' | 'ends_at_checkout';
+}
+
+/** One match to add (role number and name come from Tailgate's roles). */
+export interface TailgateAssociationAdd {
+	roleId: number;
+	targetKind: TailgateTargetKind;
+	targetRef: string;
+	reason: TailgateMatchReason;
+	/** Re-adds a match an Unlink just removed; the seat may be vacant now. */
+	undo?: boolean;
+}
+
+export interface MyPhoneView {
+	callsign: string;
+	extension: string | null;
+	canRemember: boolean;
+}
+
+/** POST /api/nets/{id}/tailgate/call: Tailgate is ringing the caller's phone. */
+export interface TailgateCallAccepted {
+	ref: string;
+	ringTimeout: number; // seconds the caller's phone rings
+}
+
+export type PhoneStatusKey = 'down' | 'not_up' | 'on_call' | 'ringing' | 'ready' | 'unknown' | 'unstaffed' | 'off' | 'outside';
+
+/** A role's phone status, in Tailgate's own words (apps.md §7.3). */
+export interface PhoneStatus {
+	key: PhoneStatusKey;
+	word: string;
+	detail: string;
+	since?: number;
+}
+
+export type TailgateCallFromState =
+	| 'ringing_caller'
+	| 'caller_answered'
+	| 'bridged'
+	| 'no_answer'
+	| 'failed'
+	| 'lost'; // Nymeria-only: the stream reconnected mid-dial
+
+// WebSocket payloads (msg.data).
+export interface TailgateLinkMsg {
+	link: TailgateLinkView;
+	node: TailgateNode | null;
+	event: TailgateEvent | null;
+}
+export interface TailgateSnapshotMsg {
+	state: TailgateState;
+}
+export interface TailgateRolesMsg {
+	roles: TailgateRole[];
+	asOf: number;
+}
+export interface TailgatePresenceMsg {
+	presence: TailgatePresence[]; // changed entries only: upsert by number
+	asOf: number;
+}
+export interface TailgateCallsMsg {
+	calls: TailgateCall[];
+	asOf: number;
+}
+export interface TailgatePhonesMsg {
+	phones: TailgatePhone[];
+	asOf: number;
+}
+/** Sent only to the user who placed the call. */
+export interface TailgateCallFromMsg {
+	ref: string;
+	state: TailgateCallFromState;
+	callId?: string;
+	error?: string; // busy | unreachable | pbx_down | internal
+	netId: string;
+	associationId: string;
+	roleNumber: string;
+	roleName: string;
+	from: string;
+}
+export type TailgateCallFrom = TailgateCallFromMsg;
+export interface TailgateNetLinkMsg {
+	netId: string;
+	eventLink: NetEventLink | null;
+}
+export interface TailgateAssociationsMsg {
+	netId: string;
+	associations: TailgateAssociation[];
+}
+
+// Admin Tailgate settings (GET /api/settings/tailgate and friends; #123–#125).
+// No key material is ever part of these.
+export interface TailgatePeer {
+	name: string;
+	prefix: string;
+	version: string;
+	fingerprint: string; // Tailgate's node key, XXXX-XXXX
+	certPin: string; // TLS certificate pin, XXXX-XXXX
+}
+
+/** Look up's answer: pairing round 1, kept for confirming until expiresAt. */
+export interface TailgatePreview {
+	previewId: string;
+	expiresAt: string;
+	checkNumber: string; // "849 423"
+	peer: TailgatePeer;
+	scopes: string[];
+	transport: { encrypted: boolean; peerAllowsPlain: boolean; usePlain: boolean };
+	keyChanged?: { was: string; message: string };
+	replaces?: string; // name of a different Tailgate whose link pairing replaces
+}
+
+export interface TailgateSettingsTransport {
+	encrypted: boolean;
+	certPin: string;
+	usePlain: boolean; // Nymeria's switch
+	peerAllowsPlain: boolean; // Tailgate's switch
+	notice: string;
+}
+
+export interface TailgateSettingsView {
+	linked: boolean;
+	name: string;
+	address: string;
+	baseUrl: string;
+	fingerprint: string;
+	scopes: string[];
+	checkNumber: string;
+	pairedAt: string | null;
+	pairedBy: string;
+	transport: TailgateSettingsTransport;
+	link: TailgateLinkView;
+	event: TailgateEvent | null;
+	warning: string; // revoked / certificate-changed copy
+}
+
+export interface TailgateUnlinkResult extends TailgateSettingsView {
+	ok: boolean;
+	tailgateTold: boolean;
+}

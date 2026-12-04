@@ -236,3 +236,58 @@ func TestExportCSV_Empty(t *testing.T) {
 		t.Error("CSV should still have headers for empty report")
 	}
 }
+
+func TestBuildFromTailgateCalls(t *testing.T) {
+	base := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	details := func(d TailgateCallDetails) string {
+		b, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	maria := TailgateCallDetails{CallID: "b-9", By: "Maria Lopez", ByCallsign: "KD4VVC", RoleName: "REST 7", RoleNumber: "1027", DurationSec: 125}
+	ken := TailgateCallDetails{CallID: "b-12", By: "Ken Ito", RoleName: "SAG 2", RoleNumber: "1012", DurationSec: 20}
+	entries := []activity.Entry{
+		{Timestamp: base.Add(10 * time.Minute), Action: activity.ActionTailgateCall, Details: details(ken)},
+		{Timestamp: base.Add(5 * time.Minute), Action: activity.ActionTailgateCall, Details: details(maria)},
+		{Timestamp: base.Add(6 * time.Minute), Action: activity.ActionWxAlertRelayed, Details: details(maria)}, // wrong action
+		{Timestamp: base.Add(7 * time.Minute), Action: activity.ActionTailgateCall, Details: "not json"},       // skipped
+		{Timestamp: base.Add(3 * time.Hour), Action: activity.ActionTailgateCall, Details: details(maria)},     // out of range
+	}
+	rows := BuildFromTailgateCalls(entries, base, base.Add(time.Hour))
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want 2", rows)
+	}
+	want := Row{DateTime: base.Add(5 * time.Minute), From: "Maria Lopez KD4VVC", To: "REST 7 1027",
+		Subject: "Phone call via Tailgate, 2 min (Tailgate call b-9)", Method: "Tailgate phone"}
+	if rows[0] != want {
+		t.Errorf("row 0 = %+v, want %+v", rows[0], want)
+	}
+	if rows[1].From != "Ken Ito" || rows[1].To != "SAG 2 1012" || rows[1].Subject != "Phone call via Tailgate, under a minute (Tailgate call b-12)" {
+		t.Errorf("row 1 = %+v", rows[1])
+	}
+}
+
+func TestBuildFromTailgateCallsCallsignLogin(t *testing.T) {
+	// A login name that is the call sign is not repeated.
+	b, _ := json.Marshal(TailgateCallDetails{CallID: "b-3", By: "KD4VVC", ByCallsign: "KD4VVC", RoleName: "SAG 2", RoleNumber: "1012", DurationSec: 60})
+	at := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	rows := BuildFromTailgateCalls([]activity.Entry{{Timestamp: at, Action: activity.ActionTailgateCall, Details: string(b)}}, at.Add(-time.Hour), at.Add(time.Hour))
+	if len(rows) != 1 || rows[0].From != "KD4VVC" {
+		t.Errorf("rows = %+v", rows)
+	}
+}
+
+func TestTailgateCallDetailsJSON(t *testing.T) {
+	b, _ := json.Marshal(TailgateCallDetails{CallID: "b-9"})
+	for _, key := range []string{`"callId"`, `"by"`, `"byCallsign"`, `"roleName"`, `"roleNumber"`, `"durationSec"`} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("details JSON %s lacks %s", b, key)
+		}
+	}
+	// Activity entries reach every role: no phone extension in them.
+	if strings.Contains(string(b), `"from"`) {
+		t.Errorf("details JSON %s carries the dialler's phone", b)
+	}
+}

@@ -46,6 +46,9 @@
 	import type { SAGLeg, SAGLocation, SAGRequest } from '#lib/types.js';
 	import RideTierGlyph from '../RideTierGlyph.svelte';
 	import ReasonDialog from '../ReasonDialog.svelte';
+	import PhoneChip from '../tailgate/PhoneChip.svelte';
+	import TailgateDegradedLine from '../tailgate/TailgateDegradedLine.svelte';
+	import { phoneBook, callBlocked, requestCall } from '#lib/stores/tailgate.js';
 
 	let {
 		onPlaceRequest,
@@ -761,6 +764,7 @@
 		const v = g.vehicle;
 		const jobs = jobsByUnit.get(v.checkInId) ?? [];
 		const pos = posText(g);
+		const phone = $phoneBook.forCheckIn(v.checkInId);
 		const posWords =
 			pos.state === 'never' ? 'position never set' : pos.state === 'stale' ? `position stale, last fix ${ageText(g.lastHeard, clock)} ago` : `position ${ageText(g.lastHeard, clock)} old`;
 		return [
@@ -768,6 +772,8 @@
 			jobs.length === 0 ? 'free' : `${jobs.length} job${jobs.length === 1 ? '' : 's'}`,
 			`${v.availableSeats} of ${v.seats} seats free, ${v.availableRacks} of ${v.rackSlots} racks free`,
 			posWords,
+			// Tailgate phone (#129): the card's name replaces its content's.
+			...(phone ? [phone.aria] : []),
 			pos.state === 'never' ? 'Press p to place it on the map' : 'Enter or z to zoom the map to it'
 		].join(', ');
 	}
@@ -1008,6 +1014,20 @@
 				{#if leg.status !== 'loaded'}
 					<button class="sd-act sd-menu sd-menu--danger" onclick={() => { panel = null; releaseTarget = { r, leg }; }}>Release {vname(leg)}…</button>
 				{/if}
+				{@const legPhone = $phoneBook.forCheckIn(leg.vehicleCheckInId)}
+				{#if legPhone}
+					<!-- Click-to-call (#130): the unit's Tailgate role; Operator+ only (this panel is). -->
+					<button
+						class="sd-act sd-menu"
+						aria-disabled={$callBlocked ? 'true' : undefined}
+						title={$callBlocked ?? `Ring your phone, then ${legPhone.roleName} ${legPhone.roleNumber}`}
+						onclick={(e) => {
+							if ($callBlocked) return;
+							const anchor = e.currentTarget as HTMLElement;
+							requestCall({ netId, associationId: legPhone.id, anchor });
+						}}
+					>☎ Call {legPhone.roleName}{$callBlocked ? ` (${$callBlocked})` : ''}</button>
+				{/if}
 				<button class="sd-act sd-menu sd-menu--quiet" onclick={() => { focusSagRequest(r.id, 'select'); navigateZone('sag'); }}>Open on the SAG board</button>
 			{:else if open.kind === 'confirm'}
 				<p class="sd-panel-head">{open.text}</p>
@@ -1098,6 +1118,7 @@
 	{@const v = g.vehicle}
 	{@const jobs = jobsByUnit.get(v.checkInId) ?? []}
 	{@const pos = posText(g)}
+	{@const phone = $phoneBook.forCheckIn(v.checkInId)}
 	<div class="sd-card sd-card--unit" class:sd-card--focused={$sagFocus?.vehicleCheckInId === v.checkInId}>
 		<div
 			class="sd-item sd-card-hit"
@@ -1109,6 +1130,7 @@
 		>
 			<div class="sd-row">
 				<span class="sd-unit sd-unit--big">{unitLabel(v)}</span>
+				{#if phone}<PhoneChip chip={phone} size="xs" />{/if}
 				{#if v.tacticalCall}<span class="sd-call">{v.callsign}</span>{/if}
 				<span class="sd-age sd-pos" data-pos={pos.state}>{pos.text}</span>
 			</div>
@@ -1227,6 +1249,9 @@
 	{#if !$sagBoard}
 		<p class="sd-muted">Loading SAG…</p>
 	{:else}
+		<!-- Tailgate degraded mode (#131): said once, first in the dock body -->
+		<TailgateDegradedLine variant="dock" />
+
 		{#if vehicleCount === 0}
 			<!-- An absence that matters: no units means every request below is
 			     unanswerable, and that is a fact, not a quiet empty list. -->

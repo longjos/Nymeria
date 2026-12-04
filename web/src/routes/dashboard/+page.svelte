@@ -19,6 +19,11 @@
 	import IncidentFeed from '#lib/components/dashboard/IncidentFeed.svelte';
 	import EventProgress from '#lib/components/dashboard/EventProgress.svelte';
 	import WxDashboardBanner from '#lib/components/dashboard/WxDashboardBanner.svelte';
+	import {
+		initTailgateStore, loadNetTailgate, tailgateState, tailgateNetLinks, tailgateAssociations,
+		tailgateClock, tgNow, phoneClock
+	} from '#lib/stores/tailgate.js';
+	import { buildPhoneBook, emptyPhoneBook, phoneCounts } from '#lib/tailgate/chip.js';
 
 	// --- Local state (not shared with main app stores) ---
 	let sessionReady = $state(false);
@@ -45,6 +50,21 @@
 	let ws: WSClient | null = null;
 
 	// --- Derived state ---
+	// Tailgate phones for this net (#129). The dashboard keeps its own net
+	// and check-ins, so it builds its own phone book from the shared mirror.
+	let phones = $derived(
+		net
+			? buildPhoneBook({
+				state: $tailgateState,
+				netLink: $tailgateNetLinks.get(net.id) ?? null,
+				associations: $tailgateAssociations.get(net.id) ?? [],
+				checkIns,
+				nowSec: tgNow($tailgateClock, nowMs),
+				fmt: phoneClock
+			})
+			: emptyPhoneBook()
+	);
+	let phoneTotals = $derived(phones.on && phones.chips.length > 0 ? phoneCounts(phones.chips) : null);
 	let activeOps = $derived(checkIns.filter(ci => ci.status !== 'released'));
 	let opsWithPosition = $derived(activeOps.filter(ci => ci.lat != null && ci.lon != null));
 	let activeMissions = $derived(
@@ -135,6 +155,7 @@
 			const data = await api.net(netId);
 			net = data.net;
 			checkIns = data.checkIns || [];
+			void loadNetTailgate(netId);
 			missions = data.missions || [];
 			dashAnnotations = (data.annotations || []).filter(a => a.netId === netId);
 			lastUpdated = new Date();
@@ -177,6 +198,7 @@
 		if (!$currentUser) return;
 		ws = new WSClient();
 		ws.connect(undefined, $currentUser.token);
+		initTailgateStore(ws);
 
 		// Session events
 		ws.on('access_approved', handleSessionEvent);
@@ -351,7 +373,7 @@
 			</div>
 
 			<div class="sidebar-area">
-				<ResourceSummary checkIns={checkIns} {presentationMode} />
+				<ResourceSummary checkIns={checkIns} {presentationMode} phones={phoneTotals} />
 
 				<IncidentFeed missions={missions} checkIns={checkIns} {presentationMode} />
 
@@ -365,6 +387,7 @@
 						now={nowMs}
 						wxAlerts={(wxSnapshot?.alerts ?? []).filter((a) => a.state === 'active' && a.proximity === 'in')}
 						{presentationMode}
+						{phones}
 					/>
 				{/if}
 			</div>

@@ -58,6 +58,7 @@ func (s *Server) routes() {
 			r.Get("/operations", s.handleGetOperations)
 			r.Get("/operations/{id}", s.handleGetOperation)
 			r.Get("/activity", s.handleGetActivity)
+			r.Get("/tailgate/state", s.handleGetTailgateState)
 			r.Get("/activity/export", s.handleExportActivityCSV)
 
 			// Weather
@@ -132,6 +133,7 @@ func (s *Server) routes() {
 			r.Get("/nets/{id}/notes", s.handleGetNetNotes)
 			r.Get("/nets/{id}/annotations", s.handleGetNetAnnotations)
 			r.Get("/nets/{id}/roster/export", s.handleExportRosterCSV)
+			r.Get("/nets/{id}/tailgate", s.handleGetNetTailgate)
 
 			// Checkpoint progress — read endpoints (observer+)
 			r.Get("/nets/{id}/checkpoints", s.handleGetCheckpoints)
@@ -220,6 +222,7 @@ func (s *Server) routes() {
 			r.Post("/nets/{id}/checkin", s.handleCheckIn)
 			r.Put("/nets/{id}/checkin/{ciId}", s.handleUpdateCheckIn)
 			r.Post("/nets/{id}/checkout/{ciId}", s.handleCheckOut)
+			r.Post("/nets/{id}/checkin/{ciId}/recheckin", s.handleReCheckIn)
 			r.Post("/nets/{id}/missions", s.handleCreateMission)
 			r.Put("/nets/{id}/missions/{mId}", s.handleUpdateMission)
 			r.Post("/nets/{id}/missions/{mId}/operators/{ciId}", s.handleAssignMissionOperator)
@@ -238,6 +241,13 @@ func (s *Server) routes() {
 			r.Post("/nets/{id}/annotations/copy/{sourceNetId}", s.handleCopyNetAnnotations)
 			r.Post("/nets/{id}/pin/{callsign}", s.handlePinStation)
 			r.Delete("/nets/{id}/pin/{callsign}", s.handleUnpinStation)
+			r.Put("/nets/{id}/tailgate", s.handlePutNetTailgate)
+			r.Delete("/nets/{id}/tailgate", s.handleDeleteNetTailgate)
+			r.Get("/nets/{id}/tailgate/suggestions", s.handleGetTailgateSuggestions)
+			r.Put("/nets/{id}/tailgate/associations", s.handlePutTailgateAssociations)
+			r.Post("/nets/{id}/tailgate/call", s.handleTailgateCall)
+			r.Get("/users/me/phone", s.handleGetMyPhone)
+			r.Put("/users/me/phone", s.handlePutMyPhone)
 			r.Put("/nets/{id}/pins", s.handleReorderPins)
 
 			// NWS weather alerts — changing the watch area is net-control
@@ -372,6 +382,13 @@ func (s *Server) routes() {
 			r.Put("/settings/what3words", s.handleUpdateWhat3Words)
 			r.Delete("/settings/what3words/key", s.handleDeleteWhat3WordsKey)
 			r.Put("/settings/wxalerts", s.handleUpdateWxAlerts)
+			// Tailgate app link (#123, #124)
+			r.Get("/settings/tailgate", s.handleGetTailgateSettings)
+			r.Delete("/settings/tailgate", s.handleTailgateUnlink)
+			r.Post("/settings/tailgate/preview", s.handleTailgatePreview)
+			r.Post("/settings/tailgate/preview/{id}/confirm", s.handleTailgateConfirm)
+			r.Post("/settings/tailgate/check", s.handleTailgateCheck)
+			r.Put("/settings/tailgate/transport", s.handleTailgateTransport)
 		})
 	})
 
@@ -1913,6 +1930,7 @@ func (s *Server) buildICS309Rows(from, to time.Time, method string) []ics309.Row
 		rows = append(rows, ics309.BuildFromMessages(msgs, from, to, method)...)
 	}
 	rows = append(rows, s.wxRelayICS309Rows(from, to)...)
+	rows = append(rows, s.tailgateCallICS309Rows(from, to)...)
 	sort.Slice(rows, func(i, j int) bool { return rows[i].DateTime.Before(rows[j].DateTime) })
 	return rows
 }
@@ -1931,6 +1949,22 @@ func (s *Server) wxRelayICS309Rows(from, to time.Time) []ics309.Row {
 		return nil
 	}
 	return ics309.BuildFromWxRelays(entries, from, to)
+}
+
+// tailgateCallICS309Rows returns ICS-309 rows for every phone call placed
+// through Tailgate in [from, to], or nil when no activity logger is wired.
+func (s *Server) tailgateCallICS309Rows(from, to time.Time) []ics309.Row {
+	if s.actLogger == nil {
+		return nil
+	}
+	entries, _, err := s.actLogger.Query(activity.Filter{
+		Since: &from, Until: &to, Action: string(activity.ActionTailgateCall),
+	})
+	if err != nil {
+		log.Printf("[server] query tailgate call activity for ics-309: %v", err)
+		return nil
+	}
+	return ics309.BuildFromTailgateCalls(entries, from, to)
 }
 
 func (s *Server) handleExportICS309CSV(w http.ResponseWriter, r *http.Request) {
@@ -2479,6 +2513,30 @@ func (s *Server) handleCheckOut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "checked out"})
+}
+
+// handleReCheckIn is POST /nets/{id}/checkin/{ciId}/recheckin (Operator+):
+// check a checked-out station back in as a new check-in that keeps its
+// tactical call, operator name and category. 201 with the new check-in;
+// 409 while it is still checked in or already back; 404 unknown.
+func (s *Server) handleReCheckIn(w http.ResponseWriter, r *http.Request) {
+	if s.netMgr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "net control not available"})
+		return
+	}
+	ci, err := s.netMgr.ReCheckIn(chi.URLParam(r, "id"), chi.URLParam(r, "ciId"))
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusCreated, ci)
+	case errors.Is(err, netcontrol.ErrNotCheckedOut):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "This station is still checked in."})
+	case errors.Is(err, netcontrol.ErrAlreadyCheckedIn):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "This station is already checked back in."})
+	case errors.Is(err, netcontrol.ErrCheckInNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "check-in not found"})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
 }
 
 // createMissionRequest is the POST /nets/{id}/missions body: the mission

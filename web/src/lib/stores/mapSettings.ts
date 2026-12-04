@@ -26,6 +26,9 @@ export interface MapSettings {
 	showSagOverlay: boolean;
 	sagLegLines: SagLegLines;
 	showSagDock: boolean;
+	/** Tailgate phone problem badges on markers (DOWN / Not up / On call, #129).
+	 *  On by default; only drawn for a net linked to the Tailgate event on air. */
+	showPhoneBadges: boolean;
 }
 
 const DEFAULTS: MapSettings = {
@@ -41,6 +44,7 @@ const DEFAULTS: MapSettings = {
 	showSagOverlay: true,
 	sagLegLines: 'selected',
 	showSagDock: true,
+	showPhoneBadges: true,
 };
 
 const STORAGE_KEY = 'nymeria_map_settings';
@@ -86,6 +90,8 @@ const SAG_FOCUS_PRESET: Partial<MapSettings> = {
 	showWeatherOverlay: false,
 	showDFOverlay: false,
 	stationAgeFilter: '1h',
+	// A SAG decision needs to know whose phone is dead.
+	showPhoneBadges: true,
 };
 
 let preSagFocusSettings: MapSettings | null = null;

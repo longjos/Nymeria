@@ -17,7 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 30
+const currentSchemaVersion = 32
 
 // SQLiteStore implements Store using modernc.org/sqlite.
 type SQLiteStore struct {
@@ -254,6 +254,18 @@ func (s *SQLiteStore) migrate() error {
 	if version < 30 {
 		if err := s.migrateV30(); err != nil {
 			return fmt.Errorf("migrate v30: %w", err)
+		}
+	}
+
+	if version < 31 {
+		if err := s.migrateV31(); err != nil {
+			return fmt.Errorf("migrate v31: %w", err)
+		}
+	}
+
+	if version < 32 {
+		if err := s.migrateV32(); err != nil {
+			return fmt.Errorf("migrate v32: %w", err)
 		}
 	}
 
@@ -1334,6 +1346,12 @@ func (s *SQLiteStore) DeleteNet(id string) error {
 	}
 	if err := s.DeleteRideTraffic(id); err != nil {
 		return err
+	}
+	if err := s.DeleteTailgateNetLink(id); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("DELETE FROM tailgate_associations WHERE net_id = ?", id); err != nil {
+		return fmt.Errorf("delete tailgate associations: %w", err)
 	}
 	return nil
 }
@@ -5064,6 +5082,492 @@ func nullInt64Ptr(v sql.NullInt64) *int {
 	}
 	i := int(v.Int64)
 	return &i
+}
+
+// migrateV31 adds the Tailgate app link (tailgate-app-v1, #122/#126):
+// the app identity (one per install, survives unlink), the single link row
+// (holds the link key: protect nymeria.db), net ↔ event links, role ↔
+// station associations, each operator's remembered phone, and the call-log
+// claim table that keeps Tailgate call logging idempotent.
+func (s *SQLiteStore) migrateV31() error {
+	ddl := `
+CREATE TABLE IF NOT EXISTS tailgate_identity (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    ed25519_seed BLOB NOT NULL CHECK (length(ed25519_seed) = 32),
+    created_at   DATETIME NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tailgate_link (
+    id                INTEGER PRIMARY KEY CHECK (id = 1),
+    address           TEXT NOT NULL,
+    host              TEXT NOT NULL,
+    api_port          INTEGER NOT NULL,
+    app_tls_port      INTEGER NOT NULL,
+    name              TEXT NOT NULL,
+    prefix            TEXT NOT NULL DEFAULT '',
+    version           TEXT NOT NULL DEFAULT '',
+    peer_id_pub       BLOB NOT NULL CHECK (length(peer_id_pub) = 32),
+    tls_pin           BLOB NOT NULL CHECK (length(tls_pin) = 32),
+    link_key          BLOB NOT NULL CHECK (length(link_key) = 32),
+    check_number      TEXT NOT NULL,
+    scopes            TEXT NOT NULL DEFAULT '[]',
+    host_allows_plain INTEGER NOT NULL DEFAULT 0,
+    app_allows_plain  INTEGER NOT NULL DEFAULT 0,
+    seq_out           INTEGER NOT NULL DEFAULT 0,
+    stop_reason       TEXT NOT NULL DEFAULT '',
+    paired_at         DATETIME NOT NULL,
+    paired_by         TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS tailgate_net_links (
+    net_id      TEXT PRIMARY KEY,
+    event_id    INTEGER NOT NULL,
+    event_name  TEXT NOT NULL,
+    event_short TEXT NOT NULL DEFAULT '',
+    linked_by   TEXT NOT NULL DEFAULT '',
+    linked_at   DATETIME NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tailgate_associations (
+    id          TEXT PRIMARY KEY,
+    net_id      TEXT NOT NULL,
+    role_id     INTEGER NOT NULL,
+    role_number TEXT NOT NULL,
+    role_name   TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('tactical','checkpoint','checkin')),
+    target_ref  TEXT NOT NULL,
+    reason      TEXT NOT NULL DEFAULT 'manual',
+    created_by  TEXT NOT NULL DEFAULT '',
+    created_at  DATETIME NOT NULL,
+    UNIQUE (net_id, role_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tailgate_assoc_net ON tailgate_associations(net_id);
+CREATE TABLE IF NOT EXISTS tailgate_my_phone (
+    callsign   TEXT PRIMARY KEY,
+    extension  TEXT NOT NULL,
+    updated_at DATETIME NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tailgate_call_log (
+    call_id   TEXT NOT NULL,
+    phase     TEXT NOT NULL,
+    net_id    TEXT NOT NULL DEFAULT '',
+    logged_at DATETIME NOT NULL,
+    PRIMARY KEY (call_id, phase)
+);
+`
+	if _, err := s.db.Exec(ddl); err != nil {
+		return fmt.Errorf("migrate v31 create tailgate tables: %w", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 31); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV32 keeps where Tailgate's web UI is (discovery web_port and
+// web_path, tailgate-app-v1 at Tailgate ca66b76) with the link, for "Open
+// Tailgate board". Zero values mean an older Tailgate that didn't say.
+func (s *SQLiteStore) migrateV32() error {
+	for _, stmt := range []string{
+		"ALTER TABLE tailgate_link ADD COLUMN web_port INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE tailgate_link ADD COLUMN web_path TEXT NOT NULL DEFAULT ''",
+	} {
+		if _, err := s.db.Exec(stmt); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("migrate v32: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 32); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// --- Tailgate app link CRUD (internal/tailgate) ---
+
+// LoadTailgateIdentity returns the app's ed25519 seed, nil,nil when none
+// has been made yet.
+func (s *SQLiteStore) LoadTailgateIdentity() ([]byte, error) {
+	var seed []byte
+	err := s.db.QueryRow(`SELECT ed25519_seed FROM tailgate_identity WHERE id = 1`).Scan(&seed)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load tailgate identity: %w", err)
+	}
+	return seed, nil
+}
+
+// SaveTailgateIdentity stores the app identity seed. The first writer wins:
+// an existing identity is never replaced (one per install, forever).
+func (s *SQLiteStore) SaveTailgateIdentity(seed []byte) error {
+	if len(seed) != 32 {
+		return fmt.Errorf("save tailgate identity: seed must be 32 bytes, got %d", len(seed))
+	}
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO tailgate_identity (id, ed25519_seed, created_at) VALUES (1, ?, ?)`,
+		seed, time.Now().UTC()); err != nil {
+		return fmt.Errorf("save tailgate identity: %w", err)
+	}
+	return nil
+}
+
+// LoadTailgateLink returns the stored link, nil,nil when not linked.
+func (s *SQLiteStore) LoadTailgateLink() (*TailgateLink, error) {
+	var l TailgateLink
+	var scopesJSON, pairedAt string
+	var hostPlain, appPlain int
+	err := s.db.QueryRow(`
+		SELECT address, host, api_port, app_tls_port, name, prefix, version,
+		       peer_id_pub, tls_pin, link_key, check_number, scopes,
+		       host_allows_plain, app_allows_plain, seq_out, stop_reason, paired_at, paired_by,
+		       web_port, web_path
+		FROM tailgate_link WHERE id = 1`).Scan(
+		&l.Address, &l.Host, &l.APIPort, &l.AppTLSPort, &l.Name, &l.Prefix, &l.Version,
+		&l.PeerIDPub, &l.TLSPin, &l.LinkKey, &l.CheckNumber, &scopesJSON,
+		&hostPlain, &appPlain, &l.SeqOut, &l.StopReason, &pairedAt, &l.PairedBy,
+		&l.WebPort, &l.WebPath,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load tailgate link: %w", err)
+	}
+	if err := json.Unmarshal([]byte(scopesJSON), &l.Scopes); err != nil {
+		return nil, fmt.Errorf("parse tailgate scopes: %w", err)
+	}
+	if l.Scopes == nil {
+		l.Scopes = []string{}
+	}
+	l.HostAllowsPlain = hostPlain != 0
+	l.AppAllowsPlain = appPlain != 0
+	if l.PairedAt, err = parseTime(pairedAt); err != nil {
+		return nil, fmt.Errorf("parse paired_at: %w", err)
+	}
+	return &l, nil
+}
+
+func marshalScopes(scopes []string) (string, error) {
+	if scopes == nil {
+		scopes = []string{}
+	}
+	b, err := json.Marshal(scopes)
+	if err != nil {
+		return "", fmt.Errorf("marshal tailgate scopes: %w", err)
+	}
+	return string(b), nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// CreateTailgateLink stores the link (INSERT OR REPLACE: pairing again
+// replaces the old link, including its seq).
+func (s *SQLiteStore) CreateTailgateLink(l TailgateLink) error {
+	scopes, err := marshalScopes(l.Scopes)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT OR REPLACE INTO tailgate_link
+			(id, address, host, api_port, app_tls_port, name, prefix, version,
+			 peer_id_pub, tls_pin, link_key, check_number, scopes,
+			 host_allows_plain, app_allows_plain, seq_out, stop_reason, paired_at, paired_by,
+			 web_port, web_path)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.Address, l.Host, l.APIPort, l.AppTLSPort, l.Name, l.Prefix, l.Version,
+		l.PeerIDPub, l.TLSPin, l.LinkKey, l.CheckNumber, scopes,
+		boolInt(l.HostAllowsPlain), boolInt(l.AppAllowsPlain), l.SeqOut, l.StopReason, l.PairedAt.UTC(), l.PairedBy,
+		l.WebPort, l.WebPath,
+	)
+	if err != nil {
+		return fmt.Errorf("create tailgate link: %w", err)
+	}
+	return nil
+}
+
+// execOnLink runs an UPDATE on the link row and reports ErrNoTailgateLink
+// when there is none.
+func (s *SQLiteStore) execOnLink(what, query string, args ...any) error {
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%s: %w", what, ErrNoTailgateLink)
+	}
+	return nil
+}
+
+// UpdateTailgateLinkFlags persists scopes and both plain-HTTP flags (from a
+// snapshot/`link` frame or the transport switch).
+func (s *SQLiteStore) UpdateTailgateLinkFlags(scopes []string, hostAllowsPlain, appAllowsPlain bool) error {
+	sj, err := marshalScopes(scopes)
+	if err != nil {
+		return err
+	}
+	return s.execOnLink("update tailgate link flags",
+		`UPDATE tailgate_link SET scopes = ?, host_allows_plain = ?, app_allows_plain = ? WHERE id = 1`,
+		sj, boolInt(hostAllowsPlain), boolInt(appAllowsPlain))
+}
+
+// SetTailgateLinkStopReason records why Nymeria stopped using the link
+// (e.g. "cert_changed"); "" clears it.
+func (s *SQLiteStore) SetTailgateLinkStopReason(reason string) error {
+	return s.execOnLink("set tailgate stop reason",
+		`UPDATE tailgate_link SET stop_reason = ? WHERE id = 1`, reason)
+}
+
+// NextTailgateSeq atomically reserves the next request seq. It is persisted
+// before the request is sent, so a crash never reuses a seq.
+func (s *SQLiteStore) NextTailgateSeq() (int64, error) {
+	var seq int64
+	err := s.db.QueryRow(`UPDATE tailgate_link SET seq_out = seq_out + 1 WHERE id = 1 RETURNING seq_out`).Scan(&seq)
+	if err == sql.ErrNoRows {
+		return 0, fmt.Errorf("next tailgate seq: %w", ErrNoTailgateLink)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("next tailgate seq: %w", err)
+	}
+	return seq, nil
+}
+
+// RaiseTailgateSeq moves seq_out up to atLeast (never down): the resync
+// after a signed 409 "stale seq".
+func (s *SQLiteStore) RaiseTailgateSeq(atLeast int64) error {
+	return s.execOnLink("raise tailgate seq",
+		`UPDATE tailgate_link SET seq_out = MAX(seq_out, ?) WHERE id = 1`, atLeast)
+}
+
+// DeleteTailgateLink forgets the link. The app identity, net links,
+// associations and remembered phones are kept for re-pairing.
+func (s *SQLiteStore) DeleteTailgateLink() error {
+	if _, err := s.db.Exec(`DELETE FROM tailgate_link`); err != nil {
+		return fmt.Errorf("delete tailgate link: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SaveTailgateNetLink(l TailgateNetLink) error {
+	_, err := s.db.Exec(`
+		INSERT OR REPLACE INTO tailgate_net_links (net_id, event_id, event_name, event_short, linked_by, linked_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		l.NetID, l.EventID, l.EventName, l.EventShort, l.LinkedBy, l.LinkedAt.UTC())
+	if err != nil {
+		return fmt.Errorf("save tailgate net link: %w", err)
+	}
+	return nil
+}
+
+func scanTailgateNetLink(sc interface{ Scan(...any) error }) (TailgateNetLink, error) {
+	var l TailgateNetLink
+	var linkedAt string
+	if err := sc.Scan(&l.NetID, &l.EventID, &l.EventName, &l.EventShort, &l.LinkedBy, &linkedAt); err != nil {
+		return l, err
+	}
+	t, err := parseTime(linkedAt)
+	if err != nil {
+		return l, fmt.Errorf("parse linked_at: %w", err)
+	}
+	l.LinkedAt = t
+	return l, nil
+}
+
+func (s *SQLiteStore) LoadTailgateNetLink(netID string) (*TailgateNetLink, error) {
+	l, err := scanTailgateNetLink(s.db.QueryRow(`
+		SELECT net_id, event_id, event_name, event_short, linked_by, linked_at
+		FROM tailgate_net_links WHERE net_id = ?`, netID))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load tailgate net link: %w", err)
+	}
+	return &l, nil
+}
+
+func (s *SQLiteStore) LoadTailgateNetLinks() ([]TailgateNetLink, error) {
+	rows, err := s.db.Query(`
+		SELECT net_id, event_id, event_name, event_short, linked_by, linked_at
+		FROM tailgate_net_links ORDER BY linked_at, net_id`)
+	if err != nil {
+		return nil, fmt.Errorf("load tailgate net links: %w", err)
+	}
+	defer rows.Close()
+	out := []TailgateNetLink{}
+	for rows.Next() {
+		l, err := scanTailgateNetLink(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan tailgate net link: %w", err)
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tailgate net links: %w", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) DeleteTailgateNetLink(netID string) error {
+	if _, err := s.db.Exec(`DELETE FROM tailgate_net_links WHERE net_id = ?`, netID); err != nil {
+		return fmt.Errorf("delete tailgate net link: %w", err)
+	}
+	return nil
+}
+
+type sqlQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+func loadTailgateAssociations(q sqlQuerier, netID string) ([]TailgateAssociation, error) {
+	rows, err := q.Query(`
+		SELECT id, net_id, role_id, role_number, role_name, target_kind, target_ref, reason, created_by, created_at
+		FROM tailgate_associations WHERE net_id = ? ORDER BY role_number, id`, netID)
+	if err != nil {
+		return nil, fmt.Errorf("load tailgate associations: %w", err)
+	}
+	defer rows.Close()
+	out := []TailgateAssociation{}
+	for rows.Next() {
+		var a TailgateAssociation
+		var createdAt string
+		if err := rows.Scan(&a.ID, &a.NetID, &a.RoleID, &a.RoleNumber, &a.RoleName,
+			&a.TargetKind, &a.TargetRef, &a.Reason, &a.CreatedBy, &createdAt); err != nil {
+			return nil, fmt.Errorf("scan tailgate association: %w", err)
+		}
+		if a.CreatedAt, err = parseTime(createdAt); err != nil {
+			return nil, fmt.Errorf("parse created_at: %w", err)
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tailgate associations: %w", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) LoadTailgateAssociations(netID string) ([]TailgateAssociation, error) {
+	return loadTailgateAssociations(s.db, netID)
+}
+
+// ApplyTailgateAssociations removes removeIDs (of this net only) and adds
+// add (forced onto netID) in one transaction, then returns the net's full
+// list. A role already matched in the net fails the whole batch with
+// ErrTailgateRoleMatched; a check-in or tactical seat that already holds a
+// role fails it with ErrTailgateTargetMatched.
+func (s *SQLiteStore) ApplyTailgateAssociations(netID string, add []TailgateAssociation, removeIDs []string) ([]TailgateAssociation, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("apply tailgate associations: begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	for _, id := range removeIDs {
+		if _, err := tx.Exec(`DELETE FROM tailgate_associations WHERE id = ? AND net_id = ?`, id, netID); err != nil {
+			return nil, fmt.Errorf("remove tailgate association: %w", err)
+		}
+	}
+	for _, a := range add {
+		reason := a.Reason
+		if reason == "" {
+			reason = "manual"
+		}
+		// One role per seat, checked inside the transaction (SetMaxOpenConns(1)
+		// serialises writers) so concurrent confirms can't both win.
+		if a.TargetKind != "checkpoint" {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM tailgate_associations WHERE net_id = ? AND target_kind = ? AND target_ref = ?`,
+				netID, a.TargetKind, a.TargetRef).Scan(&n); err != nil {
+				return nil, fmt.Errorf("check tailgate target: %w", err)
+			}
+			if n > 0 {
+				return nil, ErrTailgateTargetMatched
+			}
+		}
+		_, err := tx.Exec(`
+			INSERT INTO tailgate_associations
+				(id, net_id, role_id, role_number, role_name, target_kind, target_ref, reason, created_by, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.ID, netID, a.RoleID, a.RoleNumber, a.RoleName, a.TargetKind, a.TargetRef, reason, a.CreatedBy, a.CreatedAt.UTC())
+		if err != nil {
+			msg := err.Error()
+			if strings.Contains(msg, "UNIQUE constraint failed") && strings.Contains(msg, "role_id") {
+				return nil, ErrTailgateRoleMatched
+			}
+			return nil, fmt.Errorf("add tailgate association: %w", err)
+		}
+	}
+	out, err := loadTailgateAssociations(tx, netID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("apply tailgate associations: commit: %w", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) LoadTailgateMyPhone(callsign string) (*TailgateMyPhone, error) {
+	var p TailgateMyPhone
+	var updatedAt string
+	err := s.db.QueryRow(`SELECT callsign, extension, updated_at FROM tailgate_my_phone WHERE callsign = ?`, callsign).
+		Scan(&p.Callsign, &p.Extension, &updatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load tailgate my phone: %w", err)
+	}
+	if p.UpdatedAt, err = parseTime(updatedAt); err != nil {
+		return nil, fmt.Errorf("parse updated_at: %w", err)
+	}
+	return &p, nil
+}
+
+func (s *SQLiteStore) SaveTailgateMyPhone(p TailgateMyPhone) error {
+	if _, err := s.db.Exec(`INSERT OR REPLACE INTO tailgate_my_phone (callsign, extension, updated_at) VALUES (?, ?, ?)`,
+		p.Callsign, p.Extension, p.UpdatedAt.UTC()); err != nil {
+		return fmt.Errorf("save tailgate my phone: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) DeleteTailgateMyPhone(callsign string) error {
+	if _, err := s.db.Exec(`DELETE FROM tailgate_my_phone WHERE callsign = ?`, callsign); err != nil {
+		return fmt.Errorf("delete tailgate my phone: %w", err)
+	}
+	return nil
+}
+
+// ReleaseTailgateCallLog removes a claim, so a call whose log writes
+// failed can be logged by a later attempt.
+func (s *SQLiteStore) ReleaseTailgateCallLog(callID, phase string) error {
+	if _, err := s.db.Exec(`DELETE FROM tailgate_call_log WHERE call_id = ? AND phase = ?`, callID, phase); err != nil {
+		return fmt.Errorf("release tailgate call log: %w", err)
+	}
+	return nil
+}
+
+// ClaimTailgateCallLog records that a call phase was logged; true the first
+// time only, so replays and reconnects never log a call twice.
+func (s *SQLiteStore) ClaimTailgateCallLog(callID, phase, netID string, at time.Time) (bool, error) {
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO tailgate_call_log (call_id, phase, net_id, logged_at) VALUES (?, ?, ?, ?)`,
+		callID, phase, netID, at.UTC())
+	if err != nil {
+		return false, fmt.Errorf("claim tailgate call log: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("claim tailgate call log: %w", err)
+	}
+	return n == 1, nil
 }
 
 // Compile-time check that SQLiteStore implements Store.

@@ -19,7 +19,8 @@ import type {
 	ReadbackInput, RelayInput, RideETAInput, CancelInput, CreateMedicalInput, MedicalETAInput,
 	OnSceneInput, DepartInput, ReleaseInput,
 	HandoffItem, ShiftHandoff, ShiftBriefing, CloseoutStatus, Accounting,
-	StationClosure, CourseConfig, ShutoffPoint, RiderException, SweepReport, StationView, SweepPosition
+	StationClosure, CourseConfig, ShutoffPoint, RiderException, SweepReport, StationView, SweepPosition,
+	TailgateState, NetTailgateView, TailgateSuggestion, TailgateAssociationAdd, TailgateAssociationsMsg, TailgateSettingsView, TailgatePreview, TailgateUnlinkResult, TailgateLinkView, TailgateCallAccepted, MyPhoneView
 } from './types';
 
 const BASE = '/api';
@@ -248,6 +249,8 @@ export const api = {
 	checkIn: (netId: string, callsign: string, traffic?: string, category?: string) => post<NetCheckIn>(`/nets/${netId}/checkin`, { callsign, traffic, category }),
 	updateCheckIn: (netId: string, ciId: string, data: Partial<NetCheckIn>) => put<NetCheckIn>(`/nets/${netId}/checkin/${ciId}`, data),
 	checkOut: (netId: string, ciId: string) => post<{ status: string }>(`/nets/${netId}/checkout/${ciId}`, {}),
+	/** Check a checked-out station back in (a new check-in keeping its tactical call). */
+	reCheckIn: (netId: string, ciId: string) => post<NetCheckIn>(`/nets/${netId}/checkin/${ciId}/recheckin`, {}),
 	createMission: (netId: string, data: Partial<NetMission>) => post<CreateMissionResponse>(`/nets/${netId}/missions`, data),
 	updateMission: (netId: string, mId: string, data: Partial<NetMission>) => put<NetMission>(`/nets/${netId}/missions/${mId}`, data),
 	addNetNote: (netId: string, data: { checkInId?: string; missionId?: string; content: string; category?: string; severity?: string }) => post<NetNote>(`/nets/${netId}/notes`, data),
@@ -339,6 +342,32 @@ export const api = {
 
 	// NWS Alerts (internal/wxalert)
 	wxAlerts: () => get<WxSnapshot>('/wx/alerts'),
+
+	// Tailgate app link: the server's mirror of the paired Tailgate (Observer+)
+	tailgateState: () => get<TailgateState>('/tailgate/state'),
+	netTailgate: (netId: string) => get<NetTailgateView>(`/nets/${encodeURIComponent(netId)}/tailgate`),
+	linkNetTailgate: (netId: string, eventId: number) =>
+		put<NetTailgateView>(`/nets/${encodeURIComponent(netId)}/tailgate`, { eventId }),
+	unlinkNetTailgate: (netId: string) => del<NetTailgateView>(`/nets/${encodeURIComponent(netId)}/tailgate`),
+	// Station matching (#128, Operator+)
+	tailgateSuggestions: (netId: string) =>
+		get<TailgateSuggestion[]>(`/nets/${encodeURIComponent(netId)}/tailgate/suggestions`),
+	tailgateAssociations: (netId: string, add: TailgateAssociationAdd[], remove: string[]) =>
+		put<TailgateAssociationsMsg>(`/nets/${encodeURIComponent(netId)}/tailgate/associations`, { add, remove }),
+	// Admin: pairing and the link (#123–#125). Errors carry {error, code, field?}.
+	tailgateSettings: () => get<TailgateSettingsView>('/settings/tailgate'),
+	tailgatePreview: (address: string, code: string, usePlain: boolean) =>
+		post<TailgatePreview>('/settings/tailgate/preview', { address, code, usePlain }),
+	tailgateConfirm: (previewId: string) =>
+		post<TailgateSettingsView>(`/settings/tailgate/preview/${encodeURIComponent(previewId)}/confirm`, {}),
+	tailgateUnlink: () => del<TailgateUnlinkResult>('/settings/tailgate'),
+	tailgateCheck: () => post<{ link: TailgateLinkView }>('/settings/tailgate/check', {}),
+	tailgateTransport: (usePlain: boolean) => put<TailgateSettingsView>('/settings/tailgate/transport', { usePlain }),
+	// Click-to-call (Operator+): ring my phone, then the matched role
+	tailgateCall: (netId: string, associationId: string, myPhone: string) =>
+		post<TailgateCallAccepted>(`/nets/${encodeURIComponent(netId)}/tailgate/call`, { associationId, myPhone }),
+	myPhone: () => get<MyPhoneView>('/users/me/phone'),
+	setMyPhone: (extension: string) => put<MyPhoneView>('/users/me/phone', { extension }),
 	wxAlert: (id: string) => get<{ alert: WxAlert; history: WxAlert[] }>(`/wx/alerts/${encodeURIComponent(id)}`),
 	ackWxAlert: (id: string) => post<void>(`/wx/alerts/${encodeURIComponent(id)}/ack`, {}),
 	ackWxAlertForNet: (id: string) => post<WxAlert>(`/wx/alerts/${encodeURIComponent(id)}/ack-net`, {}),

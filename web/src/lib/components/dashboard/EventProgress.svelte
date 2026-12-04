@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { PhoneBook } from '#lib/tailgate/chip.js';
 	/**
 	 * The dashboard's course rail. The dashboard keeps its own data — its own
 	 * socket, no shared session with the main app — so it builds the rail's
@@ -21,7 +22,8 @@
 		phase = null,
 		now,
 		presentationMode = false,
-		wxAlerts = []
+		wxAlerts = [],
+		phones
 	}: {
 		checkpoints: CheckpointWithPassages[];
 		/** The net's annotations — the course line and each stop's LIVE state. */
@@ -34,6 +36,8 @@
 		presentationMode?: boolean;
 		/** Active IN alerts — the dashboard keeps its own snapshot (no shared session with the main app). */
 		wxAlerts?: WxAlert[];
+		/** Tailgate phone chips for this net (#129): the rail's accessible names. */
+		phones?: PhoneBook;
 	} = $props();
 
 	// The course line, parsed once per revision.
@@ -87,7 +91,7 @@
 {#if checkpoints.length > 0}
 	<section class="event-progress" class:presentation={presentationMode}>
 		<h2 class="section-title">Event progress</h2>
-		<CourseRailView {model} {now} density="panel" presentation={presentationMode} />
+		<CourseRailView {model} {now} density="panel" presentation={presentationMode} {phones} />
 	</section>
 {/if}
 

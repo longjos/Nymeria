@@ -126,6 +126,8 @@
 		note: '\u{1F4DD}',
 		ncs_transfer: '\u{1F500}',
 		wx_alert: '\u{1F329}',
+		tailgate_call: '\u{260E}',
+		tailgate_role: '\u{260E}',
 	};
 </script>
 

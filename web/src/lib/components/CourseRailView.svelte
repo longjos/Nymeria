@@ -27,6 +27,9 @@
 	import type { StationCategory } from '#lib/types.js';
 	import RideTierGlyph from './RideTierGlyph.svelte';
 	import WxTierGlyph from './WxTierGlyph.svelte';
+	import PhoneChip from './tailgate/PhoneChip.svelte';
+	import { phoneBook } from '#lib/stores/tailgate.js';
+	import { phoneSpeech, type PhoneBook } from '#lib/tailgate/chip.js';
 
 	let {
 		model,
@@ -37,7 +40,8 @@
 		onRosterActivate,
 		onFlyTo,
 		onSweepPassed,
-		onRosterList
+		onRosterList,
+		phones
 	}: {
 		model: RailModel;
 		/** ms epoch; ages are computed against it. */
@@ -55,7 +59,18 @@
 		onSweepPassed?: () => void;
 		/** Open the roster — for the "not near the course" count. */
 		onRosterList?: () => void;
+		/** Tailgate phone chips (#129); defaults to the active net's. Phone
+		 *  state goes in accessible names and the members popover only — the
+		 *  60 px rail's lanes are unchanged. */
+		phones?: PhoneBook;
 	} = $props();
+
+	let book = $derived(phones ?? $phoneBook);
+	const stopPhone = (id: string) => phoneSpeech(book.forCheckpoint(id));
+	const memberPhone = (checkInId: string) => {
+		const c = book.forCheckIn(checkInId);
+		return c ? phoneSpeech([c]) : '';
+	};
 
 	const MI = 1609.344;
 	let panel = $derived(density === 'panel');
@@ -580,7 +595,7 @@
 						}
 					}}
 					title="{s.label} — stop {s.seq}{s.mile != null ? `, mile ${s.mile.toFixed(1)}` : ''} — {s.state}{s.staffed ? ` — ${s.staffed} at stop` : ''}{s.outOfOrder ? ' — out of order' : ''}"
-					aria-label="Stop {s.seq}, {s.label}{s.mile != null ? `, mile ${s.mile.toFixed(1)}` : ''}, {s.state}{s.staffed ? `, ${s.staffed} operator${s.staffed === 1 ? '' : 's'} at stop` : ''}{s.outOfOrder ? ', out of order' : ''}"
+					aria-label="Stop {s.seq}, {s.label}{s.mile != null ? `, mile ${s.mile.toFixed(1)}` : ''}, {s.state}{s.staffed ? `, ${s.staffed} operator${s.staffed === 1 ? '' : 's'} at stop` : ''}{s.outOfOrder ? ', out of order' : ''}{stopPhone(s.id)}"
 				>
 					<span class="sr-stop-glyph" style:color={s.color} aria-hidden="true">{s.glyph}</span><span class="sr-stop-seq" aria-hidden="true">{s.seq}{#if s.staffed}<span class="sr-staff">·{s.staffed}</span>{/if}</span>
 				</span>
@@ -602,7 +617,7 @@
 							onfocus={() => (focusKey = key)}
 							onclick={() => onRosterActivate?.(r.checkInId)}
 							title={memberText(r)}
-							aria-label="{r.tacticalCall || r.callsign}, {stationCategoryMeta[r.category as StationCategory]?.label ?? r.category}, {whereText(r)}{r.handPlaced ? ', position set by hand' : `, position ${ageText(r.positionAt, now)} old`}{r.age === 'stale' ? ', stale' : ''}{r.isSweepUnit ? ', sweep unit' : ''}"
+							aria-label="{r.tacticalCall || r.callsign}, {stationCategoryMeta[r.category as StationCategory]?.label ?? r.category}, {whereText(r)}{r.handPlaced ? ', position set by hand' : `, position ${ageText(r.positionAt, now)} old`}{r.age === 'stale' ? ', stale' : ''}{r.isSweepUnit ? ', sweep unit' : ''}{memberPhone(r.checkInId)}"
 						></button>
 					{/if}
 				{:else}
@@ -698,10 +713,14 @@
 			{#each popover.ids.slice(0, 8) as id (id)}
 				{@const r = rosterById.get(id)}
 				{#if r}
+					{@const phone = book.forCheckIn(id)}
 					<li>
 						<button class="sr-pop-row" onclick={() => { closePopover(); onRosterActivate?.(id); }}>
 							<span class="sr-pop-dot {pipClass(r)}" style:--pip={catColor(r.category)} aria-hidden="true"></span>
 							<span class="sr-pop-text">{memberText(r)}</span>
+							{#if phone}
+								<PhoneChip chip={phone} size="xs" showRole />
+							{/if}
 						</button>
 					</li>
 				{/if}

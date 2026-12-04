@@ -1,12 +1,14 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { get } from 'svelte/store';
+	import { onMount, untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { closePanel, settingsOpenSection } from '#lib/stores/ui.js';
 	import CloseButton from './CloseButton.svelte';
 	import { weatherConfig } from '#lib/stores/weather.js';
 	import { loadW3WStatus } from '#lib/stores/w3w.js';
 	import FilterBuilder from './FilterBuilder.svelte';
+	import TailgateSettings from './tailgate/TailgateSettings.svelte';
+	import { canAdmin } from '#lib/stores/session.js';
+	import { tailgateLink } from '#lib/stores/tailgate.js';
 	import PathSelect from './PathSelect.svelte';
 	import PendingApprovals from './PendingApprovals.svelte';
 	import SerialPortFields from './SerialPortFields.svelte';
@@ -44,6 +46,7 @@
 		tilecache: false,
 		what3words: false,
 		server: false,
+		tailgate: false,
 		database: false
 	});
 
@@ -77,18 +80,28 @@
 
 	onMount(async () => {
 		await loadSettings();
-		// A "Settings →" hint link elsewhere (e.g. the mission location
-		// popover) can ask us to land pre-expanded on a given section.
-		const section = get(settingsOpenSection);
-		if (section) {
-			openSections[section] = true;
-			if (section === 'wxalerts') loadWxEventTypes();
-			settingsOpenSection.set(null);
-			queueMicrotask(() => {
-				document.getElementById(`settings-section-${section}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-			});
-		}
 	});
+
+	// A "Settings →" hint link elsewhere (e.g. the mission location popover,
+	// or the Tailgate link pill) can ask us to land pre-expanded on a given
+	// section. Watched, not read once: the pill can ask while Settings is
+	// already open.
+	$effect(() => {
+		const section = $settingsOpenSection;
+		if (!section || loading) return;
+		untrack(() => openSection(section));
+	});
+
+	function openSection(section: string) {
+		openSections[section] = true;
+		if (section === 'wxalerts') loadWxEventTypes();
+		settingsOpenSection.set(null);
+		queueMicrotask(() => {
+			const el = document.getElementById(`settings-section-${section}`);
+			el?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+			el?.querySelector<HTMLElement>('.section-header')?.focus({ preventScroll: true });
+		});
+	}
 
 	function toggle(section: string) {
 		openSections[section] = !openSections[section];
@@ -1348,6 +1361,31 @@
 					</div>
 				{/if}
 			</div>
+
+			<!-- Tailgate (admin): the phone-system link -->
+			{#if $canAdmin}
+				<div class="section" id="settings-section-tailgate" class:open={openSections.tailgate}>
+					<button
+						class="section-header"
+						onclick={() => toggle('tailgate')}
+						aria-expanded={openSections.tailgate}
+						aria-controls="settings-body-tailgate"
+					>
+						<span class="section-title">Tailgate</span>
+						{#if $tailgateLink.linked}
+							<span class="section-badge live">Live</span>
+						{/if}
+						<svg class="chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+						</svg>
+					</button>
+					{#if openSections.tailgate}
+						<div class="section-body" id="settings-body-tailgate">
+							<TailgateSettings />
+						</div>
+					{/if}
+				</div>
+			{/if}
 
 			<!-- Database (read-only) -->
 			<div class="section" class:open={openSections.database}>

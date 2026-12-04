@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { currentUser, logout } from '#lib/stores/session.js';
+	import { currentUser, logout, canOperate } from '#lib/stores/session.js';
+	import { myPhone, myPhoneEditor, tailgateLink, loadMyPhone } from '#lib/stores/tailgate.js';
 
 	let {
 		position = 'toolbar'
@@ -8,6 +9,17 @@
 	} = $props();
 
 	let open = $state(false);
+
+	// "My Tailgate phone: 2101" for operators while a Tailgate is linked.
+	let showPhone = $derived($canOperate && $tailgateLink.linked);
+	$effect(() => {
+		if (open && showPhone) void loadMyPhone();
+	});
+
+	function openPhone() {
+		open = false;
+		myPhoneEditor.set(true);
+	}
 
 	function handleLogout() {
 		open = false;
@@ -23,11 +35,19 @@
 </script>
 
 {#if $currentUser}
-	<div class="user-menu" class:rail-position={position === 'rail'}>
+	<div
+		class="user-menu"
+		class:rail-position={position === 'rail'}
+		onfocusout={(e) => {
+			// Close when focus leaves the menu; tabbing into it keeps it open.
+			const to = e.relatedTarget as Node | null;
+			if (to && e.currentTarget.contains(to)) return;
+			setTimeout(() => (open = false), 200);
+		}}
+	>
 		<button
 			class="user-btn"
 			onclick={() => (open = !open)}
-			onblur={() => setTimeout(() => (open = false), 200)}
 			title={$currentUser.name}
 		>
 			<span class="user-initial">{$currentUser.name[0].toUpperCase()}</span>
@@ -39,6 +59,11 @@
 					<span class="user-name">{$currentUser.name}</span>
 					<span class="user-role">{roleLabels[$currentUser.role] ?? $currentUser.role}</span>
 				</div>
+				{#if showPhone}
+					<button class="dropdown-btn" onmousedown={openPhone} onclick={openPhone}>
+						My Tailgate phone: {$myPhone.extension ?? 'not set'}
+					</button>
+				{/if}
 				<button class="dropdown-btn" onmousedown={handleLogout}>
 					Disconnect
 				</button>

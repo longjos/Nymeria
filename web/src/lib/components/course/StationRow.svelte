@@ -11,6 +11,10 @@
 	import { showToast } from '#lib/stores/toast.js';
 	import { netAnnotations } from '#lib/stores/netcontrol.js';
 	import { annotationCentroid } from '#lib/geo.js';
+	import { phoneBook } from '#lib/stores/tailgate.js';
+	import PhoneChip from '../tailgate/PhoneChip.svelte';
+	import CallButton from '../tailgate/CallButton.svelte';
+	import { activeNetId } from '#lib/stores/netcontrol.js';
 
 	let {
 		station, config, cleared, canOperate, isNcs, ncsCallsign, onFlyTo
@@ -25,6 +29,9 @@
 	} = $props();
 
 	let c = $derived(station.closure);
+	// Tailgate roles matched to this stop (#129): a line of its own under the
+	// ladder, never merged with the closure state.
+	let phones = $derived($phoneBook.forCheckpoint(station.checkpointId));
 	let meta = $derived(stationLadderMeta[c.state]);
 	let willGate = $derived(config.closeRequiresSweep && !c.sweepPassedAt);
 	let centroid = $derived.by(() => {
@@ -166,6 +173,17 @@
 		</li>
 	</ol>
 
+	{#if phones.length > 0}
+		<div class="phone-line">
+			{#each phones as p (p.id)}
+				<span class="phone-item">
+					<PhoneChip chip={p} size="sm" />
+					<CallButton chip={p} netId={$activeNetId} variant="row" />
+				</span>
+			{/each}
+		</div>
+	{/if}
+
 	{#if gateOpen}
 		<div class="gate-note" role="status">
 			<span class="gate-glyph" aria-hidden="true">&#8987;</span>
@@ -208,6 +226,20 @@
 </div>
 
 <style>
+	.phone-line {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-xs) var(--space-sm);
+		margin-top: var(--space-xs);
+	}
+
+	.phone-item {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
+		min-width: 0;
+	}
+
 	.station-row {
 		border: 1px solid var(--color-primary);
 		border-radius: var(--radius-sm);

@@ -513,3 +513,49 @@ describe('getAutocompleteContext', () => {
 		});
 	});
 });
+
+// --- Click-to-call through Tailgate (#130) ---
+
+describe('parseCommand: call', () => {
+	const checkedIn = ['KD4VVC', 'W4ABC-9'];
+	const cases: [string, ParsedCommand][] = [
+		['call sag 2', { type: 'call', target: 'sag 2' }],
+		['CALL SAG 2', { type: 'call', target: 'SAG 2' }],
+		['call 1012', { type: 'call', target: '1012' }],
+		['call REST3', { type: 'call', target: 'REST3' }],
+		['  call   net  ctrl  ', { type: 'call', target: 'net ctrl' }],
+		['KD4VVC call', { type: 'call', target: 'KD4VVC' }],
+		['kd4vvc call', { type: 'call', target: 'KD4VVC' }],
+		['W4ABC-9 CALL', { type: 'call', target: 'W4ABC-9' }],
+		['N0NEW call', { type: 'call', target: 'N0NEW' }],
+	];
+	for (const [input, want] of cases) {
+		it(`parses ${JSON.stringify(input)}`, () => {
+			expect(parseCommand(input, checkedIn)).toEqual(want);
+		});
+	}
+
+	it('needs a target', () => {
+		expect(parseCommand('call', checkedIn)).toEqual({ type: 'unknown', raw: 'call' });
+		expect(parseCommand('call   ', checkedIn)).toEqual({ type: 'unknown', raw: 'call' });
+	});
+
+	it('leaves the other callsign forms alone', () => {
+		expect(parseCommand('KD4VVC note call me back', checkedIn)).toEqual({ type: 'note', callsign: 'KD4VVC', text: 'call me back' });
+		expect(parseCommand('KD4VVC out', checkedIn)).toEqual({ type: 'checkout', callsign: 'KD4VVC' });
+		expect(parseCommand('KD4VVC assign Call box', checkedIn)).toEqual({ type: 'mission_assign', callsign: 'KD4VVC', missionTitle: 'Call box' });
+		expect(parseCommand('KD4VVC R medical', checkedIn)).toEqual({ type: 'checkin', callsign: 'KD4VVC', traffic: 'routine', category: 'medical' });
+		// "call" only as the second token: "KD4VVC call me" is not a call.
+		expect(parseCommand('KD4VVC call me', checkedIn).type).toBe('checkin');
+	});
+
+	it('shows the intent', () => {
+		expect(getModeIndicator({ type: 'call', target: 'SAG 2' })).toBe('[CALL → SAG 2]');
+	});
+
+	it('suggests call after a callsign and as a first word', () => {
+		expect(getAutocompleteContext('KD4VVC ', checkedIn, [])?.suggestions).toContain('call');
+		expect(getAutocompleteContext('KD4VVC ca', checkedIn, [])?.suggestions).toContain('call');
+		expect(getAutocompleteContext('ca', checkedIn, [])?.suggestions).toContain('call');
+	});
+});

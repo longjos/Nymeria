@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { api, ApiError } from '#lib/api.js';
 	import { timeAgo } from '#lib/utils.js';
-	import { openICS309, openSettings, missionDraftBackup, netControlRequestedTab, courseRequestedTab } from '#lib/stores/ui.js';
+	import { openICS309, openSettings, openConversation, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
 	import { get } from 'svelte/store';
-	import { canAdmin } from '#lib/stores/session.js';
+	import { canAdmin, canOperate } from '#lib/stores/session.js';
 	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion } from '#lib/types.js';
 	import {
 		activeNet, checkIns, missions, timeline, notes,
@@ -27,6 +27,7 @@
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { parseCommand, getModeIndicator, getAutocompleteContext, type ParsedCommand, type AutocompleteContext } from '#lib/commandParser.js';
 	import { showToast } from '#lib/stores/toast.js';
+	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
@@ -53,6 +54,17 @@
 	import RideConfigSheet from './RideConfigSheet.svelte';
 	import { netProfiles, loadNetProfiles } from '#lib/stores/netProfile.js';
 	import { closeStationChecked, plannedShutoffCount, stationsAwaitingSweep } from '#lib/stores/course.js';
+	import TailgateNetBanner from './tailgate/TailgateNetBanner.svelte';
+	import TailgateDegradedLine from './tailgate/TailgateDegradedLine.svelte';
+	import TailgateEventChip from './tailgate/TailgateEventChip.svelte';
+	import TailgateMatchSheet from './tailgate/TailgateMatchSheet.svelte';
+	import { focusNetFallback } from '#lib/tailgate/focus.js';
+	import { loadNetTailgate, tailgateLink, tailgateMatchSheet, closeMatchSheet, phoneBook, callBlocked, requestCall } from '#lib/stores/tailgate.js';
+	import { findCallTargets, seatCallLabel } from '#lib/tailgate/call.js';
+	import PhoneChip from './tailgate/PhoneChip.svelte';
+	import CallButton from './tailgate/CallButton.svelte';
+	import { holderDiffers } from '#lib/tailgate/chip.js';
+	import { messageFallback } from '#lib/tailgate/fallback.js';
 
 	let {
 		onFlyTo,
@@ -264,6 +276,68 @@
 
 	// Overflow menu
 	let overflowOpenId = $state<string | null>(null);
+	// The menu opens in the top layer at a fixed spot under its trigger: the
+	// roster card clips its own overflow, so an in-card dropdown was cut off.
+	let overflowPos = $state({ top: 0, left: 0 });
+	let overflowTrigger: HTMLElement | null = null;
+	let overflowMenuEl = $state<HTMLDivElement | null>(null);
+	const OVERFLOW_MENU_W = 200;
+
+	function toggleOverflow(e: MouseEvent, id: string) {
+		e.stopPropagation();
+		if (overflowOpenId === id) {
+			closeOverflow(false);
+			return;
+		}
+		overflowTrigger = e.currentTarget as HTMLElement;
+		const r = overflowTrigger.getBoundingClientRect();
+		const below = window.innerHeight - r.bottom;
+		overflowPos = {
+			top: below < 260 ? Math.max(8, r.top - 4) : r.bottom + 4,
+			left: Math.max(8, Math.min(r.right - OVERFLOW_MENU_W, window.innerWidth - OVERFLOW_MENU_W - 8))
+		};
+		overflowAbove = below < 260;
+		overflowOpenId = id;
+	}
+	let overflowAbove = $state(false);
+
+	function closeOverflow(refocus: boolean) {
+		overflowOpenId = null;
+		if (refocus) overflowTrigger?.focus();
+	}
+
+	/** Keyboard users land on the menu's first item. */
+	function focusFirstItem(node: HTMLElement) {
+		node.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+	}
+
+	// Outside press, Escape, scroll or resize closes the menu.
+	$effect(() => {
+		if (!overflowOpenId) return;
+		const onDown = (e: PointerEvent) => {
+			const t = e.target as Node;
+			if (overflowMenuEl?.contains(t) || overflowTrigger?.contains(t)) return;
+			closeOverflow(false);
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				e.stopPropagation();
+				closeOverflow(true);
+			}
+		};
+		const onMove = () => closeOverflow(false);
+		window.addEventListener('pointerdown', onDown, true);
+		window.addEventListener('keydown', onKey, true);
+		window.addEventListener('scroll', onMove, true);
+		window.addEventListener('resize', onMove);
+		return () => {
+			window.removeEventListener('pointerdown', onDown, true);
+			window.removeEventListener('keydown', onKey, true);
+			window.removeEventListener('scroll', onMove, true);
+			window.removeEventListener('resize', onMove);
+		};
+	});
 
 	// Note category metadata
 	const noteCategoryMeta: Record<NoteCategory, { label: string; color: string; icon: string }> = {
@@ -363,7 +437,9 @@
 		rollcall: '📢',
 		note: '📝',
 		ncs_transfer: '🔀',
-		wx_alert: '🌩'
+		wx_alert: '🌩',
+		tailgate_call: '☎',
+		tailgate_role: '☎'
 	};
 
 	onMount(() => {
@@ -521,6 +597,18 @@
 		const missionTitles = getMissionTitles();
 		const ctx = getAutocompleteContext(quickAddInput, cis, missionTitles);
 
+		// "call …": suggest the net's matched roles, with their phone word
+		if (ctx?.phase === 'callsign' && /^call\s/i.test(quickAddInput.trimStart())) {
+			const partial = ctx.partial.trim();
+			const seats = partial ? findCallTargets(partial, $phoneBook.seats) : $phoneBook.seats.filter((x) => x.role);
+			const loose = partial
+				? $phoneBook.seats.filter((x) => x.role && seatCallLabel(x).toLowerCase().includes(partial.toLowerCase()))
+				: [];
+			const names = new Set<string>();
+			for (const x of [...seats, ...loose]) if (x.role) names.add(x.role.name);
+			ctx.suggestions = [...names].slice(0, 12);
+		}
+
 		// Inject location annotations into location-phase suggestions
 		if (ctx?.phase === 'location') {
 			const partial = ctx.partial.toLowerCase();
@@ -574,7 +662,9 @@
 		const ctx = cmdAutocomplete;
 		if (!ctx) return;
 
-		if (ctx.phase === 'callsign') {
+		if (ctx.phase === 'callsign' && /^call\s/i.test(quickAddInput.trimStart())) {
+			quickAddInput = 'call ' + suggestion;
+		} else if (ctx.phase === 'callsign') {
 			quickAddInput = suggestion + ' ';
 		} else if (ctx.phase === 'action' || ctx.phase === 'category') {
 			// Replace the last partial token
@@ -755,6 +845,27 @@
 					courseRequestedTab.set('riders');
 					showToast('Incidents aren’t one ride-mode record — opening the Riders log; use a note or mission for anything else.', 'info');
 					return;
+				case 'call': {
+					// Click-to-call by name (#130): "call sag 2", "call 1012", "KD4VVC call".
+					if (!$canOperate) { showToast('Only operators can place calls.', 'error'); break; }
+					if (!$phoneBook.on) { showToast('This net isn’t linked to the event on air in Tailgate.', 'error'); break; }
+					const hits = findCallTargets(parsed.target, $phoneBook.seats);
+					if (hits.length === 0) { showToast(`No Tailgate role matches “${parsed.target}” in this net.`, 'error'); break; }
+					if (hits.length > 1) {
+						showToast(`“${parsed.target}” matches ${hits.map(seatCallLabel).join(', ')}: type the number.`, 'error', 6000);
+						break;
+					}
+					if ($callBlocked) { showToast($callBlocked, 'error'); break; }
+					pushCmdHistory(quickAddInput);
+					quickAddInput = '';
+					searchResults = [];
+					cmdAutocomplete = null;
+					cmdModeLabel = '';
+					cmdParsed = { type: 'unknown', raw: '' };
+					// The confirm takes focus and gives it back to the command bar.
+					requestCall({ netId: $activeNet.id, associationId: hits[0].association.id, anchor: quickAddRef ?? null });
+					return;
+				}
 				case 'unknown':
 					showToast('Unrecognized command', 'error');
 					quickAddRef?.focus();
@@ -908,12 +1019,40 @@
 		}
 	}
 
+	/** Check-in ids with a check-out or check-in request in flight. */
+	let rosterBusy = $state<Set<string>>(new Set());
+	function setRosterBusy(id: string, on: boolean) {
+		const next = new Set(rosterBusy);
+		if (on) next.add(id);
+		else next.delete(id);
+		rosterBusy = next;
+	}
+
 	async function handleCheckOut(ci: NetCheckIn) {
-		if (!$activeNet) return;
+		if (!$activeNet || rosterBusy.has(ci.id)) return;
+		const label = ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign;
+		setRosterBusy(ci.id, true);
 		try {
 			await api.checkOut($activeNet.id, ci.id);
+			showToast(`${label} checked out.`, 'info', 8000, { label: 'Undo', run: () => void handleReCheckIn(ci) });
 		} catch (e) {
-			console.error('Check-out failed:', e);
+			showToast(`Couldn't check ${ci.callsign} out: ${e instanceof Error ? e.message : 'try again'}`, 'error', 6000);
+		} finally {
+			setRosterBusy(ci.id, false);
+		}
+	}
+
+	async function handleReCheckIn(ci: NetCheckIn) {
+		if (!$activeNet || rosterBusy.has(ci.id)) return;
+		setRosterBusy(ci.id, true);
+		try {
+			const fresh = await api.reCheckIn($activeNet.id, ci.id);
+			const label = fresh.tacticalCall ? `${fresh.callsign} (${fresh.tacticalCall})` : fresh.callsign;
+			showToast(`${label} checked back in.`, 'success');
+		} catch (e) {
+			showToast(e instanceof ApiError || e instanceof Error ? e.message : `Couldn't check ${ci.callsign} back in.`, 'error', 6000);
+		} finally {
+			setRosterBusy(ci.id, false);
 		}
 	}
 
@@ -1128,6 +1267,18 @@
 			}
 		};
 	}
+
+	// Tailgate event link for the active net (#127): on net change, on every
+	// WebSocket reconnect (the hub has no on-connect push) and when a
+	// Tailgate link appears or goes away.
+	let tgNetId = $derived($activeNet?.id ?? '');
+	let tgAppLinked = $derived($tailgateLink.linked);
+	$effect(() => {
+		if (tgNetId && $connectionState === 'connected') {
+			void tgAppLinked;
+			void loadNetTailgate(tgNetId);
+		}
+	});
 
 	/**
 	 * The WAI-ARIA menu keyboard contract for a `.pop-menu`, which declares
@@ -2212,7 +2363,8 @@
 	// Roster filtered by metrics bar click + category filter (AND logic)
 	const STALE_MS = 20 * 60 * 1000;
 	let displayedCheckIns = $derived.by(() => {
-		let list = $sortedCheckIns;
+		// A checked-out station shows once, and not at all once it is back.
+		let list = rosterVisible($sortedCheckIns);
 
 		// Apply category filter first
 		if (categoryFilter) {
@@ -2383,6 +2535,12 @@
 
 	let timelineFilter = $state('all');
 	let timelineCallsignFilter = $state('');
+	// The Phone filter only appears once Tailgate has logged something here.
+	let timelineFilters = $derived.by(() => {
+		const base: [string, string][] = [['all', 'All'], ['checkins', 'Check-ins'], ['assignments', 'Status'], ['missions', 'Missions'], ['notes', 'Notes'], ['rollcalls', 'Roll Calls'], ['weather', 'Weather']];
+		if ($timeline.some((e) => e.type === 'tailgate_call' || e.type === 'tailgate_role')) base.push(['phone', 'Phone']);
+		return base;
+	});
 	let filteredTimeline = $derived(
 		$timeline.filter((e) => {
 			if (timelineFilter !== 'all') {
@@ -2392,6 +2550,7 @@
 				if (timelineFilter === 'rollcalls' && e.type !== 'rollcall') return false;
 				if (timelineFilter === 'notes' && e.type !== 'note') return false;
 				if (timelineFilter === 'weather' && e.type !== 'wx_alert') return false;
+				if (timelineFilter === 'phone' && e.type !== 'tailgate_call' && e.type !== 'tailgate_role') return false;
 			}
 			if (timelineCallsignFilter.trim()) {
 				const q = timelineCallsignFilter.trim().toUpperCase();
@@ -2512,7 +2671,7 @@
 	{:else}
 		<!-- Active net header. The net's lifecycle belongs to the status chip, not to
 		     the action row: ending a net is not a sibling of logging a note. -->
-		<div class="panel-header" bind:this={headerEl} tabindex="-1">
+		<div class="panel-header" data-net-header bind:this={headerEl} tabindex="-1">
 			<div class="header-info">
 				<div class="header-title-row">
 					<span class="title">{$activeNet.name}</span>
@@ -2550,6 +2709,7 @@
 							<span class="wx-header-ttl">{countdown(wxWarn.endsAt, $wxClock).text}</span>
 						</button>
 					{/if}
+					<TailgateEventChip netId={$activeNet.id} />
 				</div>
 				{#if $activeNet.frequency}
 					<span class="frequency">{$activeNet.frequency}</span>
@@ -2777,6 +2937,21 @@
 			</div>
 		{/if}
 
+		<!-- Tailgate event link: above the tabs, so above the roster (#127). -->
+		<TailgateNetBanner netId={$activeNet.id} />
+		{#if $tailgateMatchSheet === $activeNet.id}
+			<TailgateMatchSheet
+				netId={$activeNet.id}
+				onClose={async () => {
+					closeMatchSheet();
+					await tick();
+					const chip = document.querySelector<HTMLElement>('[data-tg-event-chip]');
+					if (chip) chip.focus();
+					else focusNetFallback();
+				}}
+			/>
+		{/if}
+
 		<!-- Tabs -->
 		<div class="tabs" role="tablist" aria-label="Net control sections">
 			<button class="tab" role="tab" aria-selected={currentTab === 'situation'} class:active={currentTab === 'situation'} onclick={() => { currentTab = 'situation'; metricsFilter = null; }}>
@@ -2828,6 +3003,8 @@
 			{:else if currentTab === 'course'}
 				<CoursePanel onFlyTo={(lat, lon, zoom) => onFlyTo?.(lat, lon, zoom)} onNavigateTab={(tab) => { currentTab = tab as Tab; }} />
 			{:else if currentTab === 'roster'}
+				<!-- Tailgate degraded mode (#131): said once, above the roster -->
+				<TailgateDegradedLine />
 				<!-- Roster header with export -->
 				{#if $activeNet && $sortedCheckIns.length > 0}
 					<div class="roster-header">
@@ -2978,6 +3155,9 @@
 				<!-- Roster -->
 				<div class="roster">
 					{#each displayedCheckIns as ci (ci.id)}
+						{@const phone = $phoneBook.forCheckIn(ci.id)}
+						{@const phoneHolder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
+						{@const phoneFallback = phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
 						<div class="operator-card" data-callsign={ci.callsign} class:released={ci.status === 'released'} class:highlighted={highlightedCheckInId === ci.id} class:mission-highlighted={$highlightedCheckIns.has(ci.id)}>
 							<div class="op-status-bar" class:wx-warning={$weatherCheckInIds.has(ci.id)} style="background: {statusColors[ci.status]}"></div>
 							<div class="op-main">
@@ -2988,6 +3168,9 @@
 									{/if}
 									{#if ci.tacticalCall}
 										<span class="op-tactical">"{ci.tacticalCall}"</span>
+									{/if}
+									{#if phone}
+										<PhoneChip chip={phone} size="sm" />
 									{/if}
 									{#if ci.source === 'voice'}
 										<span class="source-badge vox">VOX</span>
@@ -3015,6 +3198,9 @@
 											<span class="op-location">{ci.location}</span>
 										{/if}
 									</div>
+								{/if}
+								{#if phone && phoneHolder && holderDiffers(phoneHolder, ci)}
+									<div class="op-detail op-phone-holder">Phone: {phone.holder}</div>
 								{/if}
 								<div class="op-position">
 									{#if ci.lat != null && ci.lon != null}
@@ -3074,6 +3260,16 @@
 									</button>
 								{/if}
 							</div>
+							{#if ci.status === 'released'}
+							<div class="op-action-bar op-action-bar--out">
+								<span class="bar-out-label">{checkedOutLabel(ci)}</span>
+								{#if canCheckBackIn(ci, $checkIns)}
+									<button class="bar-btn bar-btn--checkin" aria-label="Check {ci.callsign} back in" disabled={rosterBusy.has(ci.id)} onclick={() => handleReCheckIn(ci)}>
+										{rosterBusy.has(ci.id) ? 'Checking in…' : 'Check back in'}
+									</button>
+								{/if}
+							</div>
+							{:else}
 							<div class="op-action-bar">
 								<select
 									class="bar-select"
@@ -3107,32 +3303,42 @@
 										<option value={key}>{meta.label}</option>
 									{/each}
 								</select>
-								<span class="bar-spacer"></span>
+								<!-- Actions stay together; the group wraps onto its own line when the row is full. -->
+								<div class="bar-actions">
+								<CallButton chip={phone} netId={$activeNet?.id ?? ''} />
+								{#if phoneFallback}
+									<!-- Phone DOWN / No phone (#134): the radio side, next to Call. -->
+									<button class="bar-btn bar-btn--aprs" aria-label={phoneFallback.label} title={phoneFallback.label} onclick={() => openConversation(phoneFallback.to, { focusCompose: true })}>
+										<span aria-hidden="true">✉</span><span class="bar-btn-word">&nbsp;{phoneFallback.to}</span>
+									</button>
+								{/if}
 								<button class="bar-btn" class:active={assigningCheckInId === ci.id} aria-expanded={assigningCheckInId === ci.id} title="Assign Mission" onclick={() => { assigningCheckInId = assigningCheckInId === ci.id ? null : ci.id; }}>Assign</button>
 								<button class="bar-btn" title="Note" onclick={() => { if (noteCheckInId === ci.id) { closeNoteComposer(); } else { openNoteComposer({ checkInId: ci.id }); } }}>Note</button>
-								<div class="overflow-wrap">
-									<button class="bar-btn overflow-trigger" onclick={() => { overflowOpenId = overflowOpenId === ci.id ? null : ci.id; }} title="More actions">
-										<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="4" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="12" cy="8" r="1.5" fill="currentColor"/></svg>
+								<button class="bar-btn bar-btn--checkout" title="Check {ci.callsign} out of the net" aria-label="Check out {ci.callsign}" disabled={rosterBusy.has(ci.id)} onclick={() => handleCheckOut(ci)}>Check out</button>
+									<div class="overflow-wrap">
+									<button class="bar-btn overflow-trigger" onclick={(e) => toggleOverflow(e, ci.id)} title="More actions" aria-label="More actions for {ci.callsign}" aria-haspopup="menu" aria-expanded={overflowOpenId === ci.id}>
+										<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="12" cy="8" r="1.5" fill="currentColor"/></svg>
 									</button>
 									{#if overflowOpenId === ci.id}
-										<div class="overflow-menu">
+										<div class="overflow-menu" role="menu" aria-label="More actions for {ci.callsign}" style="top:{overflowPos.top}px; left:{overflowPos.left}px" class:above={overflowAbove} bind:this={overflowMenuEl} use:topLayer use:focusFirstItem>
 											{#if ci.lat != null && ci.lon != null}
-												<button class="overflow-item" onclick={() => { onFlyTo?.(ci.lat!, ci.lon!); overflowOpenId = null; }}>Fly to</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { onFlyTo?.(ci.lat!, ci.lon!); overflowOpenId = null; }}>Fly to</button>
 											{/if}
-											<button class="overflow-item" class:active={expandedDeviceId === ci.id} onclick={() => { toggleDeviceList(ci.id); overflowOpenId = null; }}>Tracked devices</button>
+											<button role="menuitem" class="overflow-item" class:active={expandedDeviceId === ci.id} onclick={() => { toggleDeviceList(ci.id); overflowOpenId = null; }}>Tracked devices</button>
 											{#if isPinned(ci.callsign)}
-												<button class="overflow-item" onclick={() => { handleUnpinStation(ci.callsign); overflowOpenId = null; }}>Unpin from strip</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { handleUnpinStation(ci.callsign); overflowOpenId = null; }}>Unpin from strip</button>
 											{:else}
-												<button class="overflow-item" onclick={() => { handlePinStation(ci.callsign); overflowOpenId = null; }}>Pin to strip</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { handlePinStation(ci.callsign); overflowOpenId = null; }}>Pin to strip</button>
 											{/if}
 											{#if ci.missedRollCalls > 0}
-												<button class="overflow-item" onclick={() => { handleRollCallResponse(ci); overflowOpenId = null; }}>Roll call response</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { handleRollCallResponse(ci); overflowOpenId = null; }}>Roll call response</button>
 											{/if}
-											<button class="overflow-item overflow-danger" onclick={() => { handleCheckOut(ci); overflowOpenId = null; }}>Check out</button>
 										</div>
 									{/if}
+									</div>
 								</div>
 							</div>
+							{/if}
 
 							<!-- Expandable sections (full card width) -->
 							{#if expandedDeviceId === ci.id}
@@ -3908,7 +4114,7 @@
 
 				<!-- Timeline filters -->
 				<div class="timeline-filters">
-					{#each [['all', 'All'], ['checkins', 'Check-ins'], ['assignments', 'Status'], ['missions', 'Missions'], ['notes', 'Notes'], ['rollcalls', 'Roll Calls'], ['weather', 'Weather']] as [value, label]}
+					{#each timelineFilters as [value, label]}
 						<button
 							class="filter-chip"
 							class:active={timelineFilter === value}
@@ -4058,13 +4264,18 @@
 		min-width: 0;
 	}
 
+	/* Wraps: chips that don't fit beside the net name move to the next line
+	   instead of squeezing the name (the most important thing here). */
 	.header-title-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: var(--space-sm);
+		gap: var(--space-xs) var(--space-sm);
 	}
 
 	.title {
+		flex: 0 0 auto;
+		max-width: 100%;
 		font-weight: 600;
 		font-size: 0.95rem;
 		overflow: hidden;
@@ -4908,7 +5119,8 @@
 		box-sizing: border-box;
 	}
 
-	.operator-card.released {
+	/* Dim the record, not the way back: the check-in bar keeps full contrast. */
+	.operator-card.released > :not(.op-action-bar--out) {
 		opacity: 0.5;
 	}
 
@@ -4998,6 +5210,14 @@
 	}
 
 	.op-location { font-style: italic; }
+
+	/* Tailgate's holder when it isn't the check-in's operator (#129). */
+	.op-phone-holder {
+		margin-top: 1px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 
 	.op-position {
 		display: flex;
@@ -5370,6 +5590,7 @@
 	.op-action-bar {
 		flex-basis: 100%;
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 6px;
 		padding: 0 var(--space-sm) 8px calc(4px + var(--space-sm));
@@ -5413,8 +5634,76 @@
 		color: var(--color-accent);
 	}
 
+	.bar-btn--aprs {
+		border-color: var(--color-info-text);
+		color: var(--color-info-text);
+	}
+
+	/* The target call stays visible at every width (no hover tooltips on
+	   touch); long SSIDs ellipsise rather than wrap the action bar. */
+	.bar-btn--aprs {
+		display: inline-flex;
+		align-items: center;
+		max-width: 12ch;
+	}
+
+	.bar-btn--aprs .bar-btn-word {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	@media (pointer: coarse) {
+		.bar-btn--aprs {
+			min-height: 44px;
+			min-width: 44px;
+		}
+	}
+
 	.bar-spacer {
 		flex: 1;
+	}
+
+	/* Right-aligned action group; wraps as a unit before anything clips. */
+	.bar-actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		align-items: center;
+		gap: 6px;
+		margin-left: auto;
+		min-width: 0;
+	}
+
+	.bar-btn:disabled {
+		opacity: 0.6;
+		cursor: default;
+	}
+
+	.bar-btn--checkout:not(:disabled):hover {
+		border-color: var(--color-error-text);
+		color: var(--color-error-text);
+	}
+
+	/* Checked-out card: when, and the way back. */
+	.op-action-bar--out {
+		justify-content: space-between;
+	}
+
+	.bar-out-label {
+		font-size: 0.75rem;
+		color: var(--color-text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.bar-btn--checkin {
+		border-color: var(--color-info-text);
+		color: var(--color-info-text);
+		font-weight: 600;
+	}
+
+	.bar-btn--checkin:not(:disabled):hover {
+		background: color-mix(in srgb, var(--color-info-text) 15%, transparent);
 	}
 
 	/* Overflow menu */
@@ -5426,16 +5715,29 @@
 		padding: 6px 8px;
 	}
 
+	/* Top layer, fixed under (or above) its trigger: see toggleOverflow. */
 	.overflow-menu {
-		position: absolute;
-		right: 0;
-		top: 100%;
-		min-width: 160px;
+		position: fixed;
+		inset: auto;
+		margin: 0;
+		padding: 0;
+		width: 200px;
+		max-width: calc(100vw - 16px);
 		background: var(--color-surface);
 		border: 1px solid var(--color-primary);
 		border-radius: var(--radius-sm);
-		z-index: 20;
+		z-index: var(--z-overlay, 1000);
 		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+		color: var(--color-text);
+	}
+
+	.overflow-menu.above {
+		transform: translateY(-100%);
+	}
+
+	.overflow-item:focus-visible {
+		outline: 2px solid var(--color-text);
+		outline-offset: -2px;
 	}
 
 	.overflow-item {

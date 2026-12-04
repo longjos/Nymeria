@@ -29,6 +29,8 @@
 	import GpsFollowControl from '#lib/components/GpsFollowControl.svelte';
 	import GpsStatusPill from '#lib/components/GpsStatusPill.svelte';
 	import WxLinkPill from '#lib/components/WxLinkPill.svelte';
+	import TailgateLinkPill from '#lib/components/tailgate/TailgateLinkPill.svelte';
+	import TailgateCallLayer from '#lib/components/tailgate/TailgateCallLayer.svelte';
 	import WxInterruptBanner from '#lib/components/WxInterruptBanner.svelte';
 	import RideInterruptBanner from '#lib/components/RideInterruptBanner.svelte';
 	import RideStrip from '#lib/components/RideStrip.svelte';
@@ -62,6 +64,7 @@
 		wxFootprint, wxFootprintPreview, wxFocusAlertId, wxSelectedAlertId, openWxAlert, wxMinute,
 		wxAlertsById
 	} from '#lib/stores/wxAlerts.js';
+	import { initTailgateStore, phoneBook } from '#lib/stores/tailgate.js';
 	import { tierMeta } from '#lib/wxAlertMeta.js';
 	import { countdown } from '#lib/wxAlertTime.js';
 	import WxTierGlyph from '#lib/components/WxTierGlyph.svelte';
@@ -198,6 +201,7 @@
 			initBulletinStore();
 			initWeatherStore();
 			initWxAlertStore();
+			initTailgateStore();
 			initRideStore();
 			initPacketStore();
 			loadW3WStatus();
@@ -1015,6 +1019,8 @@
 			{editingAnnotationId}
 			onGeometryEdit={handleGeometryEdit}
 			onPreviewGeometryChange={handlePreviewGeometryChange}
+			phones={$phoneBook}
+			showPhoneBadges={$mapSettings.showPhoneBadges}
 			netOperators={$operatorsWithPosition}
 			netMissions={$missionsWithPosition}
 			netAssignmentLines={$assignmentLines}
@@ -1121,6 +1127,7 @@
 		<div class="map-hud-status">
 			<GpsStatusPill />
 			<WxLinkPill />
+			<TailgateLinkPill />
 		</div>
 
 		<!-- Along-course distance readout -->
@@ -1166,6 +1173,9 @@
 			</div>
 		{/if}
 	</div>
+
+	<!-- Click-to-call through Tailgate: confirm, tray, my-phone editor -->
+	<TailgateCallLayer />
 
 	<!-- Desktop: Activity Rail (right edge) -->
 	{#if isDesktop}

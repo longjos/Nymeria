@@ -1,0 +1,1726 @@
+{
+	"comment": "Snapshot role -> Tailgate status {key, word} (docs/integration/apps.md §7.3). Each case is a full snapshot; the expected value is for the role numbered role_number. Proven by web/tests/rolestatus-cases.test.mjs against web/src/lib/rolestatus.ts.",
+	"not_up_after": 300,
+	"cases": [
+		{
+			"name": "vacant",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": null,
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unstaffed",
+				"word": "Needs someone"
+			}
+		},
+		{
+			"name": "vacant while the phone system is offline (vacancy first)",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": false,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": null,
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unstaffed",
+				"word": "Needs someone"
+			}
+		},
+		{
+			"name": "outside line with no outside number",
+			"role_number": "1050",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1050",
+						"name": "COUNTY",
+						"kind": "outside_line",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": null,
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "off",
+				"word": "Off"
+			}
+		},
+		{
+			"name": "held, phone registered",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "online",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "ready",
+				"word": "Ready"
+			}
+		},
+		{
+			"name": "held, phone not registered",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "offline",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "down",
+				"word": "DOWN"
+			}
+		},
+		{
+			"name": "held, phone never heard, node up > 5 min",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "unknown",
+						"last_seen": 0,
+						"since": 1764760100
+					}
+				],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "not_up",
+				"word": "Not up"
+			}
+		},
+		{
+			"name": "held, no presence row, node up > 5 min",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "not_up",
+				"word": "Not up"
+			}
+		},
+		{
+			"name": "held, never heard, node started 60 s ago",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764770652
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "Not heard"
+			}
+		},
+		{
+			"name": "held, never heard, took the role 60 s ago",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764770652
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "Not heard"
+			}
+		},
+		{
+			"name": "held, no presence row, node start time unknown (started_at 0)",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 0
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "Not heard"
+			}
+		},
+		{
+			"name": "held, phone system offline",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": false,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "online",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "Unknown"
+			}
+		},
+		{
+			"name": "held, its number turned off (beats offline)",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": false,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "online",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": false
+					}
+				]
+			},
+			"expect": {
+				"key": "down",
+				"word": "Number off"
+			}
+		},
+		{
+			"name": "held, its number turned off, registered",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "online",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": false
+					}
+				]
+			},
+			"expect": {
+				"key": "down",
+				"word": "Number off"
+			}
+		},
+		{
+			"name": "held, holder phone on a call",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "online",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [
+					{
+						"id": "b-1",
+						"parties": [
+							{
+								"number": "2109",
+								"state": "up"
+							},
+							{
+								"number": "2101",
+								"role": "NET CTRL",
+								"role_number": "1000",
+								"state": "up"
+							}
+						],
+						"started_at": 1764770682
+					}
+				],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "on_call",
+				"word": "On call"
+			}
+		},
+		{
+			"name": "held, role number on a call",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "online",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [
+					{
+						"id": "b-1",
+						"parties": [
+							{
+								"number": "1012",
+								"state": "up"
+							},
+							{
+								"number": "2101",
+								"role": "NET CTRL",
+								"role_number": "1000",
+								"state": "up"
+							}
+						],
+						"started_at": 1764770682
+					}
+				],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "on_call",
+				"word": "On call"
+			}
+		},
+		{
+			"name": "held, holder phone ringing",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "online",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [
+					{
+						"id": "b-1",
+						"parties": [
+							{
+								"number": "2109",
+								"state": "ringing"
+							},
+							{
+								"number": "2101",
+								"role": "NET CTRL",
+								"role_number": "1000",
+								"state": "up"
+							}
+						],
+						"started_at": 1764770682
+					}
+				],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "ringing",
+				"word": "Ringing"
+			}
+		},
+		{
+			"name": "held, on a call while offline presence (call wins)",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [
+					{
+						"number": "2109",
+						"state": "offline",
+						"last_seen": 1764770700,
+						"since": 1764760100
+					}
+				],
+				"calls": [
+					{
+						"id": "b-1",
+						"parties": [
+							{
+								"number": "2109",
+								"state": "up"
+							},
+							{
+								"number": "2101",
+								"role": "NET CTRL",
+								"role_number": "1000",
+								"state": "up"
+							}
+						],
+						"started_at": 1764770682
+					}
+				],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "on_call",
+				"word": "On call"
+			}
+		},
+		{
+			"name": "held by a person with no phone",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "person",
+							"extension": "",
+							"operator": "Ken Ito",
+							"callsign": "KF4ABC",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "No phone"
+			}
+		},
+		{
+			"name": "held by an outside number, links up",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "outside",
+							"label": "COUNTY EOC",
+							"state": "up",
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "outside",
+				"word": "Outside"
+			}
+		},
+		{
+			"name": "held by an outside number, every link down",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "outside",
+							"label": "COUNTY EOC",
+							"state": "down",
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "down",
+				"word": "DOWN"
+			}
+		},
+		{
+			"name": "held by an outside number, not up",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "outside",
+							"label": "COUNTY EOC",
+							"state": "not_up",
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "not_up",
+				"word": "Not up"
+			}
+		},
+		{
+			"name": "held by an outside number, turned off",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "outside",
+							"label": "COUNTY EOC",
+							"state": "off",
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "off",
+				"word": "Off"
+			}
+		},
+		{
+			"name": "held by an outside number, state unknown",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "outside",
+							"label": "COUNTY EOC",
+							"state": "unknown",
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "Unknown"
+			}
+		},
+		{
+			"name": "held by an outside number, phone system offline",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": false,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "outside",
+							"label": "COUNTY EOC",
+							"state": "up",
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "Unknown"
+			}
+		},
+		{
+			"name": "held by an outside number, on a call",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 1764740000
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "outside",
+							"label": "COUNTY EOC",
+							"state": "up",
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [
+					{
+						"id": "b-1",
+						"parties": [
+							{
+								"number": "1012",
+								"state": "up"
+							},
+							{
+								"number": "2101",
+								"role": "NET CTRL",
+								"role_number": "1000",
+								"state": "up"
+							}
+						],
+						"started_at": 1764770682
+					}
+				],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "on_call",
+				"word": "On call"
+			}
+		}
+	]
+}

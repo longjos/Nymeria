@@ -3,7 +3,7 @@
 	import { timeAgo, formatCoord } from '#lib/utils.js';
 	import { activeNet, checkIns, missions, notesByCheckIn, netAnnotations } from '#lib/stores/netcontrol.js';
 	import { categoryMeta } from '#lib/annotationMeta.js';
-	import { currentUser } from '#lib/stores/session.js';
+	import { currentUser, canOperate } from '#lib/stores/session.js';
 	import {
 		paletteQuery, paletteFilter, paletteResults, recentCallsigns, emptyStateData,
 		recordInteraction, noteCategoryMeta, severityMeta, statusColors, missionPriorityColors,
@@ -14,6 +14,10 @@
 	import type { NoteCategory, NoteSeverity, TrafficType, StationCategory, NetMission, NetNote, PriorityTier } from '#lib/types.js';
 	import { rideLadder } from '#lib/stores/ride.js';
 	import { tierById, tierStyle } from '#lib/rideMeta.js';
+	import { phoneBook, callBlocked } from '#lib/stores/tailgate.js';
+	import PhoneChip from './tailgate/PhoneChip.svelte';
+	import CallConfirm from './tailgate/CallConfirm.svelte';
+	import { tick } from 'svelte';
 
 	let {
 		onFlyTo,
@@ -43,6 +47,30 @@
 	let showTrafficDropdown = $state(false);
 	let showCategoryDropdown = $state(false);
 	let showLocationDropdown = $state(false);
+
+	// Click-to-call (#130): D in context mode opens the confirm inline.
+	let callOpen = $state(false);
+	let callBtnRef = $state<HTMLButtonElement>();
+	let paletteChip = $derived(
+		selected ? (selected.type === 'checkin' ? $phoneBook.forCheckIn(selected.id) : $phoneBook.forStation(selected.callsign)) : null
+	);
+	let canCall = $derived($canOperate && !!paletteChip && !!$activeNet);
+
+	function openPaletteCall() {
+		if (!canCall || $callBlocked) return;
+		showStatusDropdown = false;
+		showMissionDropdown = false;
+		showTrafficDropdown = false;
+		showCategoryDropdown = false;
+		showLocationDropdown = false;
+		callOpen = true;
+	}
+
+	async function closePaletteCall() {
+		callOpen = false;
+		await tick();
+		callBtnRef?.focus();
+	}
 
 	// Refs
 	let searchInputRef = $state<HTMLInputElement>();
@@ -182,6 +210,8 @@
 	}
 
 	function handleContextKeydown(e: KeyboardEvent) {
+		// The inline call confirm owns the keyboard while it is open.
+		if (callOpen) return;
 		// Escape always closes
 		if (e.key === 'Escape') {
 			if (document.activeElement === textareaRef) {
@@ -264,6 +294,11 @@
 		if (e.key === 'p' || e.key === 'P') {
 			e.preventDefault();
 			togglePinSelected();
+			return;
+		}
+		if ((e.key === 'd' || e.key === 'D') && canCall) {
+			e.preventDefault();
+			openPaletteCall();
 			return;
 		}
 	}
@@ -442,6 +477,7 @@
 			<div class="cp-results">
 				{#if results.length > 0}
 					{#each results as result, i}
+						{@const phone = result.type === 'checkin' ? $phoneBook.forCheckIn(result.id) : $phoneBook.forStation(result.callsign)}
 						<button
 							class="cp-result-row"
 							class:highlighted={i === highlightIndex}
@@ -465,6 +501,9 @@
 									<span class="cp-result-badge" style="background: {rCat.color}">{rCat.short}</span>
 								{/if}
 							{/if}
+							{#if phone}
+								<span class="cp-result-phone"><PhoneChip chip={phone} size="xs" showRole /></span>
+							{/if}
 							<span class="cp-result-time">{timeAgo(result.lastHeard)}</span>
 						</button>
 					{/each}
@@ -475,6 +514,7 @@
 							<div class="cp-empty-section">
 								<span class="cp-empty-label">Active operators</span>
 								{#each empty.activeOperators as op}
+									{@const opPhone = $phoneBook.forCheckIn(op.id)}
 									<button class="cp-result-row" onclick={() => {
 										const r: PaletteResult = {
 											type: 'checkin', id: op.id, callsign: op.callsign,
@@ -491,6 +531,9 @@
 											<span class="cp-result-tactical">"{op.tacticalCall}"</span>
 										{/if}
 										<span class="cp-result-badge" style="background: {statusColors[op.status] ?? '#555'}">{op.status}</span>
+										{#if opPhone}
+											<span class="cp-result-phone"><PhoneChip chip={opPhone} size="xs" showRole /></span>
+										{/if}
 										<span class="cp-result-time">{timeAgo(op.lastHeard)}</span>
 									</button>
 								{/each}
@@ -686,7 +729,30 @@
 						<button class="cp-action-btn" onclick={togglePinSelected} disabled={!selected.checkIn}>
 							<kbd class="cp-kbd cp-kbd-sm">P</kbd> {$activeNet?.pinnedStations?.includes(selected.callsign) ? 'Unpin' : 'Pin'}
 						</button>
+						{#if canCall && paletteChip}
+							<!-- Stays in place when it can't work: dimmed, reason in its title. -->
+							<button
+								class="cp-action-btn"
+								class:cp-action-btn--dim={!!$callBlocked}
+								bind:this={callBtnRef}
+								aria-disabled={$callBlocked ? 'true' : undefined}
+								aria-expanded={callOpen}
+								title={$callBlocked ?? `Ring your phone, then ${paletteChip.roleName} ${paletteChip.roleNumber}`}
+								onclick={openPaletteCall}
+							>
+								<kbd class="cp-kbd cp-kbd-sm">D</kbd> Call
+							</button>
+						{/if}
 					</div>
+
+					{#if callOpen && paletteChip && $activeNet}
+						<CallConfirm
+							inline
+							request={{ netId: $activeNet.id, associationId: paletteChip.id, pickPhone: false, anchor: null }}
+							onClose={closePaletteCall}
+							onRang={handleClose}
+						/>
+					{/if}
 
 					<!-- Status dropdown -->
 					{#if showStatusDropdown}
@@ -1042,6 +1108,18 @@
 		text-transform: uppercase;
 		letter-spacing: 0.03em;
 		flex-shrink: 0;
+	}
+
+	/* Tailgate phone chip (#129), right-aligned before the age. */
+	.cp-result-phone {
+		margin-left: auto;
+		display: inline-flex;
+		min-width: 0;
+		flex-shrink: 1;
+	}
+
+	.cp-result-phone + .cp-result-time {
+		margin-left: var(--space-sm);
 	}
 
 	.cp-result-time {
@@ -1422,6 +1500,11 @@
 	.cp-action-btn:not(:disabled):hover {
 		border-color: rgba(255, 255, 255, 0.2);
 		color: var(--color-text);
+	}
+
+	.cp-action-btn--dim {
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 
 	.cp-action-btn:disabled {
