@@ -27,6 +27,7 @@
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { parseCommand, getModeIndicator, getAutocompleteContext, type ParsedCommand, type AutocompleteContext } from '#lib/commandParser.js';
 	import { showToast } from '#lib/stores/toast.js';
+	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
@@ -275,6 +276,68 @@
 
 	// Overflow menu
 	let overflowOpenId = $state<string | null>(null);
+	// The menu opens in the top layer at a fixed spot under its trigger: the
+	// roster card clips its own overflow, so an in-card dropdown was cut off.
+	let overflowPos = $state({ top: 0, left: 0 });
+	let overflowTrigger: HTMLElement | null = null;
+	let overflowMenuEl = $state<HTMLDivElement | null>(null);
+	const OVERFLOW_MENU_W = 200;
+
+	function toggleOverflow(e: MouseEvent, id: string) {
+		e.stopPropagation();
+		if (overflowOpenId === id) {
+			closeOverflow(false);
+			return;
+		}
+		overflowTrigger = e.currentTarget as HTMLElement;
+		const r = overflowTrigger.getBoundingClientRect();
+		const below = window.innerHeight - r.bottom;
+		overflowPos = {
+			top: below < 260 ? Math.max(8, r.top - 4) : r.bottom + 4,
+			left: Math.max(8, Math.min(r.right - OVERFLOW_MENU_W, window.innerWidth - OVERFLOW_MENU_W - 8))
+		};
+		overflowAbove = below < 260;
+		overflowOpenId = id;
+	}
+	let overflowAbove = $state(false);
+
+	function closeOverflow(refocus: boolean) {
+		overflowOpenId = null;
+		if (refocus) overflowTrigger?.focus();
+	}
+
+	/** Keyboard users land on the menu's first item. */
+	function focusFirstItem(node: HTMLElement) {
+		node.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+	}
+
+	// Outside press, Escape, scroll or resize closes the menu.
+	$effect(() => {
+		if (!overflowOpenId) return;
+		const onDown = (e: PointerEvent) => {
+			const t = e.target as Node;
+			if (overflowMenuEl?.contains(t) || overflowTrigger?.contains(t)) return;
+			closeOverflow(false);
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				e.stopPropagation();
+				closeOverflow(true);
+			}
+		};
+		const onMove = () => closeOverflow(false);
+		window.addEventListener('pointerdown', onDown, true);
+		window.addEventListener('keydown', onKey, true);
+		window.addEventListener('scroll', onMove, true);
+		window.addEventListener('resize', onMove);
+		return () => {
+			window.removeEventListener('pointerdown', onDown, true);
+			window.removeEventListener('keydown', onKey, true);
+			window.removeEventListener('scroll', onMove, true);
+			window.removeEventListener('resize', onMove);
+		};
+	});
 
 	// Note category metadata
 	const noteCategoryMeta: Record<NoteCategory, { label: string; color: string; icon: string }> = {
@@ -956,12 +1019,40 @@
 		}
 	}
 
+	/** Check-in ids with a check-out or check-in request in flight. */
+	let rosterBusy = $state<Set<string>>(new Set());
+	function setRosterBusy(id: string, on: boolean) {
+		const next = new Set(rosterBusy);
+		if (on) next.add(id);
+		else next.delete(id);
+		rosterBusy = next;
+	}
+
 	async function handleCheckOut(ci: NetCheckIn) {
-		if (!$activeNet) return;
+		if (!$activeNet || rosterBusy.has(ci.id)) return;
+		const label = ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign;
+		setRosterBusy(ci.id, true);
 		try {
 			await api.checkOut($activeNet.id, ci.id);
+			showToast(`${label} checked out.`, 'info', 8000, { label: 'Undo', run: () => void handleReCheckIn(ci) });
 		} catch (e) {
-			console.error('Check-out failed:', e);
+			showToast(`Couldn't check ${ci.callsign} out: ${e instanceof Error ? e.message : 'try again'}`, 'error', 6000);
+		} finally {
+			setRosterBusy(ci.id, false);
+		}
+	}
+
+	async function handleReCheckIn(ci: NetCheckIn) {
+		if (!$activeNet || rosterBusy.has(ci.id)) return;
+		setRosterBusy(ci.id, true);
+		try {
+			const fresh = await api.reCheckIn($activeNet.id, ci.id);
+			const label = fresh.tacticalCall ? `${fresh.callsign} (${fresh.tacticalCall})` : fresh.callsign;
+			showToast(`${label} checked back in.`, 'success');
+		} catch (e) {
+			showToast(e instanceof ApiError || e instanceof Error ? e.message : `Couldn't check ${ci.callsign} back in.`, 'error', 6000);
+		} finally {
+			setRosterBusy(ci.id, false);
 		}
 	}
 
@@ -2272,7 +2363,8 @@
 	// Roster filtered by metrics bar click + category filter (AND logic)
 	const STALE_MS = 20 * 60 * 1000;
 	let displayedCheckIns = $derived.by(() => {
-		let list = $sortedCheckIns;
+		// A checked-out station shows once, and not at all once it is back.
+		let list = rosterVisible($sortedCheckIns);
 
 		// Apply category filter first
 		if (categoryFilter) {
@@ -3168,6 +3260,16 @@
 									</button>
 								{/if}
 							</div>
+							{#if ci.status === 'released'}
+							<div class="op-action-bar op-action-bar--out">
+								<span class="bar-out-label">{checkedOutLabel(ci)}</span>
+								{#if canCheckBackIn(ci, $checkIns)}
+									<button class="bar-btn bar-btn--checkin" aria-label="Check {ci.callsign} back in" disabled={rosterBusy.has(ci.id)} onclick={() => handleReCheckIn(ci)}>
+										{rosterBusy.has(ci.id) ? 'Checking in…' : 'Check back in'}
+									</button>
+								{/if}
+							</div>
+							{:else}
 							<div class="op-action-bar">
 								<select
 									class="bar-select"
@@ -3201,7 +3303,8 @@
 										<option value={key}>{meta.label}</option>
 									{/each}
 								</select>
-								<span class="bar-spacer"></span>
+								<!-- Actions stay together; the group wraps onto its own line when the row is full. -->
+								<div class="bar-actions">
 								<CallButton chip={phone} netId={$activeNet?.id ?? ''} />
 								{#if phoneFallback}
 									<!-- Phone DOWN / No phone (#134): the radio side, next to Call. -->
@@ -3211,29 +3314,31 @@
 								{/if}
 								<button class="bar-btn" class:active={assigningCheckInId === ci.id} aria-expanded={assigningCheckInId === ci.id} title="Assign Mission" onclick={() => { assigningCheckInId = assigningCheckInId === ci.id ? null : ci.id; }}>Assign</button>
 								<button class="bar-btn" title="Note" onclick={() => { if (noteCheckInId === ci.id) { closeNoteComposer(); } else { openNoteComposer({ checkInId: ci.id }); } }}>Note</button>
-								<div class="overflow-wrap">
-									<button class="bar-btn overflow-trigger" onclick={() => { overflowOpenId = overflowOpenId === ci.id ? null : ci.id; }} title="More actions">
-										<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="4" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="12" cy="8" r="1.5" fill="currentColor"/></svg>
+								<button class="bar-btn bar-btn--checkout" title="Check {ci.callsign} out of the net" aria-label="Check out {ci.callsign}" disabled={rosterBusy.has(ci.id)} onclick={() => handleCheckOut(ci)}>Check out</button>
+									<div class="overflow-wrap">
+									<button class="bar-btn overflow-trigger" onclick={(e) => toggleOverflow(e, ci.id)} title="More actions" aria-label="More actions for {ci.callsign}" aria-haspopup="menu" aria-expanded={overflowOpenId === ci.id}>
+										<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="12" cy="8" r="1.5" fill="currentColor"/></svg>
 									</button>
 									{#if overflowOpenId === ci.id}
-										<div class="overflow-menu">
+										<div class="overflow-menu" role="menu" aria-label="More actions for {ci.callsign}" style="top:{overflowPos.top}px; left:{overflowPos.left}px" class:above={overflowAbove} bind:this={overflowMenuEl} use:topLayer use:focusFirstItem>
 											{#if ci.lat != null && ci.lon != null}
-												<button class="overflow-item" onclick={() => { onFlyTo?.(ci.lat!, ci.lon!); overflowOpenId = null; }}>Fly to</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { onFlyTo?.(ci.lat!, ci.lon!); overflowOpenId = null; }}>Fly to</button>
 											{/if}
-											<button class="overflow-item" class:active={expandedDeviceId === ci.id} onclick={() => { toggleDeviceList(ci.id); overflowOpenId = null; }}>Tracked devices</button>
+											<button role="menuitem" class="overflow-item" class:active={expandedDeviceId === ci.id} onclick={() => { toggleDeviceList(ci.id); overflowOpenId = null; }}>Tracked devices</button>
 											{#if isPinned(ci.callsign)}
-												<button class="overflow-item" onclick={() => { handleUnpinStation(ci.callsign); overflowOpenId = null; }}>Unpin from strip</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { handleUnpinStation(ci.callsign); overflowOpenId = null; }}>Unpin from strip</button>
 											{:else}
-												<button class="overflow-item" onclick={() => { handlePinStation(ci.callsign); overflowOpenId = null; }}>Pin to strip</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { handlePinStation(ci.callsign); overflowOpenId = null; }}>Pin to strip</button>
 											{/if}
 											{#if ci.missedRollCalls > 0}
-												<button class="overflow-item" onclick={() => { handleRollCallResponse(ci); overflowOpenId = null; }}>Roll call response</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { handleRollCallResponse(ci); overflowOpenId = null; }}>Roll call response</button>
 											{/if}
-											<button class="overflow-item overflow-danger" onclick={() => { handleCheckOut(ci); overflowOpenId = null; }}>Check out</button>
 										</div>
 									{/if}
+									</div>
 								</div>
 							</div>
+							{/if}
 
 							<!-- Expandable sections (full card width) -->
 							{#if expandedDeviceId === ci.id}
@@ -5014,7 +5119,8 @@
 		box-sizing: border-box;
 	}
 
-	.operator-card.released {
+	/* Dim the record, not the way back: the check-in bar keeps full contrast. */
+	.operator-card.released > :not(.op-action-bar--out) {
 		opacity: 0.5;
 	}
 
@@ -5484,6 +5590,7 @@
 	.op-action-bar {
 		flex-basis: 100%;
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 6px;
 		padding: 0 var(--space-sm) 8px calc(4px + var(--space-sm));
@@ -5557,6 +5664,48 @@
 		flex: 1;
 	}
 
+	/* Right-aligned action group; wraps as a unit before anything clips. */
+	.bar-actions {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		align-items: center;
+		gap: 6px;
+		margin-left: auto;
+		min-width: 0;
+	}
+
+	.bar-btn:disabled {
+		opacity: 0.6;
+		cursor: default;
+	}
+
+	.bar-btn--checkout:not(:disabled):hover {
+		border-color: var(--color-error-text);
+		color: var(--color-error-text);
+	}
+
+	/* Checked-out card: when, and the way back. */
+	.op-action-bar--out {
+		justify-content: space-between;
+	}
+
+	.bar-out-label {
+		font-size: 0.75rem;
+		color: var(--color-text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.bar-btn--checkin {
+		border-color: var(--color-info-text);
+		color: var(--color-info-text);
+		font-weight: 600;
+	}
+
+	.bar-btn--checkin:not(:disabled):hover {
+		background: color-mix(in srgb, var(--color-info-text) 15%, transparent);
+	}
+
 	/* Overflow menu */
 	.overflow-wrap {
 		position: relative;
@@ -5566,16 +5715,29 @@
 		padding: 6px 8px;
 	}
 
+	/* Top layer, fixed under (or above) its trigger: see toggleOverflow. */
 	.overflow-menu {
-		position: absolute;
-		right: 0;
-		top: 100%;
-		min-width: 160px;
+		position: fixed;
+		inset: auto;
+		margin: 0;
+		padding: 0;
+		width: 200px;
+		max-width: calc(100vw - 16px);
 		background: var(--color-surface);
 		border: 1px solid var(--color-primary);
 		border-radius: var(--radius-sm);
-		z-index: 20;
+		z-index: var(--z-overlay, 1000);
 		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+		color: var(--color-text);
+	}
+
+	.overflow-menu.above {
+		transform: translateY(-100%);
+	}
+
+	.overflow-item:focus-visible {
+		outline: 2px solid var(--color-text);
+		outline-offset: -2px;
 	}
 
 	.overflow-item {

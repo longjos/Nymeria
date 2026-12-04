@@ -24,6 +24,9 @@ var (
 	ErrProfileMismatch   = errors.New("net profile has no ride config")
 	ErrNetClosed         = errors.New("net is closed")
 	ErrInvalidRideConfig = errors.New("invalid ride config")
+	ErrNotCheckedOut     = errors.New("station is still checked in")
+	ErrAlreadyCheckedIn  = errors.New("station is already checked in again")
+	ErrCheckInNotFound   = errors.New("check-in not found")
 )
 
 // trackedRef maps a tracked station callsign back to its check-in.
@@ -495,6 +498,63 @@ func (m *Manager) UpdateCheckIn(ci store.NetCheckIn) (*store.NetCheckIn, error) 
 	m.emit(Event{Type: EventCheckInUpdated, Data: ci})
 
 	return &ci, nil
+}
+
+// ReCheckIn checks a checked-out station back in: a new check-in for the
+// same callsign that carries its tactical call, operator name and category.
+// The old check-in stays released, so the net's history (timeline, ICS-309)
+// keeps the gap. Refused while the old one is still active, or once the
+// callsign is checked in again (no duplicate rows).
+func (m *Manager) ReCheckIn(netID, checkInID string) (*store.NetCheckIn, error) {
+	m.mu.RLock()
+	cis, ok := m.checkIns[netID]
+	if !ok {
+		if _, netOK := m.nets[netID]; !netOK {
+			m.mu.RUnlock()
+			return nil, fmt.Errorf("net %q not found", netID)
+		}
+	}
+	var old *store.NetCheckIn
+	for i := range cis {
+		if cis[i].ID == checkInID {
+			c := cis[i]
+			old = &c
+			break
+		}
+	}
+	if old == nil {
+		m.mu.RUnlock()
+		return nil, fmt.Errorf("check-in %q: %w", checkInID, ErrCheckInNotFound)
+	}
+	if old.Status != OpReleased {
+		m.mu.RUnlock()
+		return nil, ErrNotCheckedOut
+	}
+	for _, c := range cis {
+		if c.Status != OpReleased && strings.EqualFold(c.Callsign, old.Callsign) {
+			m.mu.RUnlock()
+			return nil, ErrAlreadyCheckedIn
+		}
+	}
+	m.mu.RUnlock()
+
+	ci, err := m.CheckIn(netID, old.Callsign, "", old.Category)
+	if err != nil {
+		return nil, err
+	}
+	changed := false
+	if ci.TacticalCall == "" && old.TacticalCall != "" {
+		ci.TacticalCall = old.TacticalCall
+		changed = true
+	}
+	if ci.OperatorName == "" && old.OperatorName != "" {
+		ci.OperatorName = old.OperatorName
+		changed = true
+	}
+	if !changed {
+		return ci, nil
+	}
+	return m.UpdateCheckIn(*ci)
 }
 
 // CheckOut releases an operator from the net.

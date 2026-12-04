@@ -222,6 +222,7 @@ func (s *Server) routes() {
 			r.Post("/nets/{id}/checkin", s.handleCheckIn)
 			r.Put("/nets/{id}/checkin/{ciId}", s.handleUpdateCheckIn)
 			r.Post("/nets/{id}/checkout/{ciId}", s.handleCheckOut)
+			r.Post("/nets/{id}/checkin/{ciId}/recheckin", s.handleReCheckIn)
 			r.Post("/nets/{id}/missions", s.handleCreateMission)
 			r.Put("/nets/{id}/missions/{mId}", s.handleUpdateMission)
 			r.Post("/nets/{id}/missions/{mId}/operators/{ciId}", s.handleAssignMissionOperator)
@@ -2512,6 +2513,30 @@ func (s *Server) handleCheckOut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "checked out"})
+}
+
+// handleReCheckIn is POST /nets/{id}/checkin/{ciId}/recheckin (Operator+):
+// check a checked-out station back in as a new check-in that keeps its
+// tactical call, operator name and category. 201 with the new check-in;
+// 409 while it is still checked in or already back; 404 unknown.
+func (s *Server) handleReCheckIn(w http.ResponseWriter, r *http.Request) {
+	if s.netMgr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "net control not available"})
+		return
+	}
+	ci, err := s.netMgr.ReCheckIn(chi.URLParam(r, "id"), chi.URLParam(r, "ciId"))
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusCreated, ci)
+	case errors.Is(err, netcontrol.ErrNotCheckedOut):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "This station is still checked in."})
+	case errors.Is(err, netcontrol.ErrAlreadyCheckedIn):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "This station is already checked back in."})
+	case errors.Is(err, netcontrol.ErrCheckInNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "check-in not found"})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
 }
 
 // createMissionRequest is the POST /nets/{id}/missions body: the mission

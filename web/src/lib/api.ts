@@ -249,6 +249,8 @@ export const api = {
 	checkIn: (netId: string, callsign: string, traffic?: string, category?: string) => post<NetCheckIn>(`/nets/${netId}/checkin`, { callsign, traffic, category }),
 	updateCheckIn: (netId: string, ciId: string, data: Partial<NetCheckIn>) => put<NetCheckIn>(`/nets/${netId}/checkin/${ciId}`, data),
 	checkOut: (netId: string, ciId: string) => post<{ status: string }>(`/nets/${netId}/checkout/${ciId}`, {}),
+	/** Check a checked-out station back in (a new check-in keeping its tactical call). */
+	reCheckIn: (netId: string, ciId: string) => post<NetCheckIn>(`/nets/${netId}/checkin/${ciId}/recheckin`, {}),
 	createMission: (netId: string, data: Partial<NetMission>) => post<CreateMissionResponse>(`/nets/${netId}/missions`, data),
 	updateMission: (netId: string, mId: string, data: Partial<NetMission>) => put<NetMission>(`/nets/${netId}/missions/${mId}`, data),
 	addNetNote: (netId: string, data: { checkInId?: string; missionId?: string; content: string; category?: string; severity?: string }) => post<NetNote>(`/nets/${netId}/notes`, data),
