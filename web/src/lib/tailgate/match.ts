@@ -148,6 +148,23 @@ export function preChecked(s: TailgateSuggestion): boolean {
 	return s.reason !== 'kind';
 }
 
+/** One suggestion's identity: a role and the target it would match. */
+export function suggestionKey(s: TailgateSuggestion): string {
+	return `${s.roleId}|${s.targetKind}|${s.targetRef}`;
+}
+
+/**
+ * Suggestions nobody has looked at yet, for the event chip's "new" badge.
+ * Kind-only hints never count: they are too weak to call for attention.
+ */
+export function unseenSuggestions(list: TailgateSuggestion[], seen: ReadonlySet<string>): TailgateSuggestion[] {
+	return list.filter((s) => preChecked(s) && !seen.has(suggestionKey(s)));
+}
+
+export function newMatchesText(n: number): string {
+	return n === 1 ? '1 new suggested match' : `${n} new suggested matches`;
+}
+
 /** "SAG 2, 1012, matches W4ABC-9 SAG 2, by tactical name". */
 export function suggestionLabel(s: TailgateSuggestion): string {
 	const target = s.targetLabel.replace(/"/g, '');

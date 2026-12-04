@@ -12,6 +12,7 @@ import { activeNet, checkIns } from './netcontrol';
 import { secondClock, startClock } from './clock';
 import { buildPhoneBook, emptyPhoneBook, type PhoneBook } from '#lib/tailgate/chip.js';
 import { degradedLine, type DegradedState } from '#lib/tailgate/degraded.js';
+import { suggestionKey } from '#lib/tailgate/match.js';
 import type {
 	TailgateState,
 	TailgateLinkView,
@@ -21,6 +22,7 @@ import type {
 	NetTailgateView,
 	TailgateAssociation,
 	TailgateAssociationAdd,
+	TailgateSuggestion,
 	MyPhoneView,
 	TailgateLinkMsg,
 	TailgateSnapshotMsg,
@@ -396,6 +398,60 @@ export function closeMatchSheet(): void {
 }
 
 /**
+ * Match suggestions someone has already been shown, per net (keys from
+ * suggestionKey). The event chip badges the rest as new. Kept in
+ * localStorage so a reload doesn't re-flag what was already reviewed;
+ * loaded per net on first use.
+ */
+export const tailgateSeenSuggestions = writable<Map<string, Set<string>>>(new Map());
+
+const SEEN_KEY = (netId: string) => `nymeria.tailgate.seenSuggestions.${netId}`;
+const SEEN_MAX = 500;
+
+function storage(): Storage | null {
+	try {
+		return globalThis.localStorage ?? null;
+	} catch {
+		return null;
+	}
+}
+
+function loadSeen(netId: string): Set<string> {
+	const raw = storage()?.getItem(SEEN_KEY(netId));
+	if (!raw) return new Set();
+	try {
+		const list = JSON.parse(raw);
+		return new Set(Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string') : []);
+	} catch {
+		return new Set();
+	}
+}
+
+/** The seen set for a net, loading it from storage on first use. */
+export function seenSuggestionsFor(netId: string): Set<string> {
+	const have = get(tailgateSeenSuggestions).get(netId);
+	if (have) return have;
+	const loaded = loadSeen(netId);
+	if (loaded.size > 0) tailgateSeenSuggestions.update((m) => new Map(m).set(netId, loaded));
+	return loaded;
+}
+
+/** Record that these suggestions were shown (the match sheet listed them). */
+export function markSuggestionsSeen(netId: string, list: TailgateSuggestion[]): void {
+	const cur = seenSuggestionsFor(netId);
+	const fresh = list.map(suggestionKey).filter((k) => !cur.has(k));
+	if (fresh.length === 0) return;
+	const next = [...cur, ...fresh].slice(-SEEN_MAX);
+	const set = new Set(next);
+	tailgateSeenSuggestions.update((m) => new Map(m).set(netId, set));
+	try {
+		storage()?.setItem(SEEN_KEY(netId), JSON.stringify(next));
+	} catch {
+		/* storage full or blocked: the badge just comes back after a reload */
+	}
+}
+
+/**
  * Add and/or remove role ↔ station matches (Operator+). The answer is the
  * net's full list, stored at once (the tailgate_associations echo repeats
  * it). Errors propagate (ApiError) and leave the store alone.
@@ -585,6 +641,7 @@ export function resetTailgateStore(): void {
 	tailgateAssociations.set(new Map());
 	tailgateBoardUrl.set('');
 	tailgateMatchSheet.set(null);
+	tailgateSeenSuggestions.set(new Map());
 	myPhone.set({ callsign: '', extension: null, canRemember: false });
 	lastCallFrom.set(null);
 	callTray.set(idleTray());

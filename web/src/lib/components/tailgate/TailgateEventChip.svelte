@@ -3,11 +3,19 @@
 	// [☎ SPRING RIDE · 11/13 matched ▾]. It is a menu button (WAI-ARIA menu:
 	// arrow keys, Home/End, Escape returns focus here). Nothing renders while
 	// Tailgate isn't linked, the net isn't linked, or its event is off air.
-	import { tailgateState, tailgateNetLinks, tailgateAssociations, tailgateBoardUrl, openMatchSheet } from '#lib/stores/tailgate.js';
+	//
+	// New suggested matches (a station checked in that matches a Tailgate
+	// role, say) make the chip stand out: an info-blue ring, an "N new"
+	// badge, one short pulse, and a polite announcement. Nothing is
+	// matched automatically; "new" clears once the match sheet lists them.
+	import { tailgateState, tailgateNetLinks, tailgateAssociations, tailgateBoardUrl, openMatchSheet, tailgateMatchSheet, tailgateSeenSuggestions, seenSuggestionsFor } from '#lib/stores/tailgate.js';
 	import { canOperate } from '#lib/stores/session.js';
+	import { checkIns } from '#lib/stores/netcontrol.js';
+	import { api } from '#lib/api.js';
 	import { bannerState, chipView, eventLabel } from '#lib/tailgate/banner.js';
 	import { focusNetFallback } from '#lib/tailgate/focus.js';
-	import { matchCounts } from '#lib/tailgate/match.js';
+	import { matchCounts, unseenSuggestions, newMatchesText } from '#lib/tailgate/match.js';
+	import type { TailgateSuggestion } from '#lib/types.js';
 	import TailgateUnlinkDialog from './TailgateUnlinkDialog.svelte';
 	import { tick } from 'svelte';
 
@@ -26,6 +34,63 @@
 	);
 	let counts = $derived(matchCounts($tailgateState.roles, $tailgateAssociations.get(netId) ?? []));
 	let chip = $derived(netLink ? chipView(netLink, counts.matched, counts.total) : null);
+
+	// ── New suggested matches ────────────────────────────────────────────
+	let onAir = $derived(
+		!!netLink && !!$tailgateState.event && $tailgateState.event.active && $tailgateState.event.id === netLink.eventId
+	);
+	let watching = $derived(shown && onAir && $canOperate);
+	let suggestions = $state<TailgateSuggestion[]>([]);
+	let sugSeq = 0;
+
+	// Re-ask when the roster, the roles or the matches move (debounced). A
+	// failed read keeps the last answer: the badge must not flicker.
+	$effect(() => {
+		void $tailgateAssociations.get(netId);
+		void $tailgateState.roles;
+		void $checkIns;
+		if (!watching) {
+			suggestions = [];
+			return;
+		}
+		const mine = ++sugSeq;
+		const t = setTimeout(async () => {
+			try {
+				const s = await api.tailgateSuggestions(netId);
+				if (mine === sugSeq) suggestions = Array.isArray(s) ? s : [];
+			} catch {
+				/* keep the last list */
+			}
+		}, 600);
+		return () => clearTimeout(t);
+	});
+
+	// Load this net's seen set from storage (outside a $derived: it writes).
+	$effect(() => {
+		seenSuggestionsFor(netId);
+	});
+	const NONE = new Set<string>();
+	let seen = $derived($tailgateSeenSuggestions.get(netId) ?? NONE);
+	let fresh = $derived($tailgateMatchSheet === netId ? [] : unseenSuggestions(suggestions, seen));
+	let newCount = $derived(fresh.length);
+
+	// One pulse and one announcement per increase, never for the same count.
+	let pulsing = $state(false);
+	let announce = $state('');
+	let lastCount = 0;
+	$effect(() => {
+		const n = newCount;
+		if (n > lastCount) {
+			pulsing = true;
+			const what = n === 1 ? `${fresh[0].roleName} ${fresh[0].roleNumber} matches ${fresh[0].targetLabel.replace(/"/g, '')}` : newMatchesText(n);
+			announce = `Tailgate: ${n === 1 ? `new suggested match, ${what}` : what}. Open the Tailgate chip to review.`;
+			const t = setTimeout(() => (pulsing = false), 2600);
+			lastCount = n;
+			return () => clearTimeout(t);
+		}
+		lastCount = n;
+		if (n === 0) announce = '';
+	});
 
 	// Board link and/or Unlink: without either there is no menu to open.
 	let hasActions = $derived(!!$tailgateBoardUrl || $canOperate);
@@ -172,16 +237,20 @@
 	<button
 		type="button"
 		class="tg-event-chip"
+		class:has-new={newCount > 0}
+		class:pulse={pulsing}
 		data-tg-event-chip
 		bind:this={btn}
 		onclick={toggle}
 		aria-haspopup="menu"
 		aria-expanded={open}
-		aria-label={chip.aria}
+		aria-label={newCount > 0 ? `${chip.aria}, ${newMatchesText(newCount)}` : chip.aria}
+		title={newCount > 0 ? `${newMatchesText(newCount)}: open Match stations to review` : undefined}
 	>
 		<span class="tg-chip-glyph" aria-hidden="true">☎</span>
 		<span class="tg-chip-name" aria-hidden="true">{chip.name}</span>
 		{#if chip.count}<span class="tg-chip-count" aria-hidden="true">· {chip.count}</span>{/if}
+		{#if newCount > 0}<span class="tg-chip-new" aria-hidden="true">{newCount} new</span>{/if}
 		<svg class="tg-chip-caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
 			<path d="M2 4l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
 		</svg>
@@ -212,7 +281,11 @@
 						openMatchSheet(netId);
 					}}
 				>
-					Match stations…
+					<span>Match stations…</span>
+					{#if newCount > 0}
+						<span class="tg-chip-new" aria-hidden="true">{newCount} new</span>
+						<span class="sr-only">({newMatchesText(newCount)})</span>
+					{/if}
 				</button>
 			{/if}
 			{#if $tailgateBoardUrl}
@@ -244,6 +317,11 @@
 			{/if}
 		</div>
 	{/if}
+{/if}
+
+{#if watching}
+	<!-- Polite, outside the button so it is announced once per increase. -->
+	<span class="sr-only" role="status" aria-live="polite">{announce}</span>
 {/if}
 
 {#if confirmUnlink && netLink}
@@ -296,6 +374,54 @@
 	.tg-event-chip:focus-visible {
 		outline: 2px solid var(--color-text);
 		outline-offset: 2px;
+	}
+
+	/* New suggested matches: info blue (red is reserved for ride tiers). */
+	.tg-event-chip.has-new {
+		border-color: var(--color-info-text);
+		box-shadow: 0 0 0 1px var(--color-info-text);
+	}
+
+	.tg-event-chip.pulse {
+		animation: tg-chip-pulse 1.2s ease-out 2;
+	}
+
+	@keyframes tg-chip-pulse {
+		0% {
+			box-shadow: 0 0 0 1px var(--color-info-text);
+		}
+		60% {
+			box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-info-text) 0%, transparent);
+		}
+		100% {
+			box-shadow: 0 0 0 1px var(--color-info-text);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.tg-event-chip.pulse {
+			animation: none;
+		}
+	}
+
+	/* --color-bg on --color-info-text: about 6.9:1. */
+	.tg-chip-new {
+		flex-shrink: 0;
+		display: inline-flex;
+		align-items: center;
+		height: 16px;
+		padding: 0 6px;
+		border-radius: var(--radius-full);
+		background: var(--color-info-text);
+		color: var(--color-bg);
+		font-size: 0.65rem;
+		font-weight: 800;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.tg-chip-row .tg-chip-new {
+		margin-left: auto;
 	}
 
 	.tg-chip-glyph {

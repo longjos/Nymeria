@@ -15,7 +15,7 @@
 	import RideDialog from '../ride/RideDialog.svelte';
 	import TailgateTargetPicker from './TailgateTargetPicker.svelte';
 	import { api } from '#lib/api.js';
-	import { tailgateState, tailgateNetLinks, tailgateAssociations, changeAssociations } from '#lib/stores/tailgate.js';
+	import { tailgateState, tailgateNetLinks, tailgateAssociations, changeAssociations, markSuggestionsSeen } from '#lib/stores/tailgate.js';
 	import { checkIns, checkpoints } from '#lib/stores/netcontrol.js';
 	import { canOperate } from '#lib/stores/session.js';
 	import { showToast } from '#lib/stores/toast.js';
@@ -30,6 +30,7 @@
 		preChecked,
 		reasonWord,
 		suggestionLabel,
+		suggestionKey,
 		matchingPaused,
 		FLAG_ENDS_AT_CHECKOUT,
 		type PickerOption,
@@ -75,7 +76,7 @@
 	let undoBusy = $state(false);
 	let undoTimer: ReturnType<typeof setTimeout> | undefined;
 
-	const sugKey = (s: TailgateSuggestion) => `${s.roleId}|${s.targetKind}|${s.targetRef}`;
+	const sugKey = suggestionKey;
 	let isChecked = $derived((s: TailgateSuggestion) => choice[sugKey(s)] ?? preChecked(s));
 	let chosen = $derived(suggestions.filter((s) => isChecked(s)));
 
@@ -102,6 +103,8 @@
 			if (mine !== seq) return;
 			suggestions = Array.isArray(s) ? s : [];
 			loadError = '';
+			// Listed here, so no longer "new" on the event chip.
+			markSuggestionsSeen(netId, suggestions);
 		} catch (e) {
 			if (mine !== seq) return;
 			loadError = settingsErrorFrom(e).message;

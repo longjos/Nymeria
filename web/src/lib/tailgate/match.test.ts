@@ -20,6 +20,9 @@ import {
 	moveActive,
 	matchingPaused,
 	linkedToast,
+	suggestionKey,
+	unseenSuggestions,
+	newMatchesText,
 	type MatchCheckpoint
 } from './match';
 import type {
@@ -295,5 +298,36 @@ describe('linkedToast (C12: nothing is matched automatically)', () => {
 	it('without suggestions it still offers matching by hand', () => {
 		expect(linkedToast('SPRING RIDE', 0)).toEqual({ text: 'Net linked to SPRING RIDE. Match stations to see phone status.', review: true });
 		expect(linkedToast('SPRING RIDE', null)).toEqual({ text: 'Net linked to SPRING RIDE.', review: false });
+	});
+});
+
+describe('new suggestions on the event chip', () => {
+	const s: TailgateSuggestion = {
+		roleId: 8,
+		roleNumber: '1014',
+		roleName: 'SAG 4',
+		targetKind: 'checkin',
+		targetRef: 'ci-1',
+		targetLabel: 'KG4YFA',
+		reason: 'callsign',
+		strength: 3,
+		flag: 'ends_at_checkout'
+	};
+	it('keys a suggestion by role and target', () => {
+		expect(suggestionKey(s)).toBe('8|checkin|ci-1');
+		expect(suggestionKey({ ...s, targetRef: 'ci-2' })).not.toBe(suggestionKey(s));
+	});
+	it('counts only unseen, pre-checked suggestions', () => {
+		const weak: TailgateSuggestion = { ...s, roleId: 9, reason: 'kind' };
+		expect(unseenSuggestions([s, weak], new Set())).toEqual([s]);
+		expect(unseenSuggestions([s, weak], new Set([suggestionKey(s)]))).toEqual([]);
+	});
+	it('a new target for a seen role is new again', () => {
+		const moved = { ...s, targetRef: 'ci-2' };
+		expect(unseenSuggestions([moved], new Set([suggestionKey(s)]))).toEqual([moved]);
+	});
+	it('words', () => {
+		expect(newMatchesText(1)).toBe('1 new suggested match');
+		expect(newMatchesText(3)).toBe('3 new suggested matches');
 	});
 });
