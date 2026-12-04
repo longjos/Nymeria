@@ -2615,13 +2615,42 @@ func (s *Server) handleUpdateMission(w http.ResponseWriter, r *http.Request) {
 	updated.NetID = id
 	updated.AssignedTo = "" // deprecated: never persisted
 
-	m, err := s.netMgr.UpdateMission(updated)
+	res, err := s.netMgr.UpdateMissionWithResult(updated)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		code := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, netcontrol.ErrInvalidMissionStatus):
+			code = http.StatusBadRequest
+		case errors.Is(err, netcontrol.ErrMissionNotFound):
+			code = http.StatusNotFound
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return
 	}
 
-	writeJSON(w, http.StatusOK, m)
+	writeJSON(w, http.StatusOK, updateMissionResponse{
+		NetMission:    res.Mission,
+		Released:      res.Released,
+		ReleasedCount: len(res.Released),
+	})
+}
+
+// updateMissionResponse is the mission as stored plus the stations a close
+// took off it (empty unless this update closed it), so the client can say
+// "3 stations released" and offer an exact undo.
+type updateMissionResponse struct {
+	store.NetMission
+	Released      []netcontrol.ReleasedStation `json:"released"`
+	ReleasedCount int                          `json:"releasedCount"`
+}
+
+// assignErrorStatus maps an assignment error to its HTTP status: 409 for a
+// closed mission (reopen it first), 400 otherwise.
+func assignErrorStatus(err error) int {
+	if errors.Is(err, netcontrol.ErrMissionClosed) {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
 }
 
 func (s *Server) handleAddNetNote(w http.ResponseWriter, r *http.Request) {
@@ -2809,7 +2838,7 @@ func (s *Server) handleAssignMissionOperator(w http.ResponseWriter, r *http.Requ
 
 	ci, err := s.netMgr.AssignMission(chi.URLParam(r, "id"), chi.URLParam(r, "ciId"), chi.URLParam(r, "mId"))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, assignErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -2852,7 +2881,7 @@ func (s *Server) handleAssignMission(w http.ResponseWriter, r *http.Request) {
 
 	ci, err := s.netMgr.AssignMission(id, ciId, req.MissionID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, assignErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 

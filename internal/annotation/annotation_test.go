@@ -2455,3 +2455,30 @@ func TestReleaseNetAnnotations(t *testing.T) {
 		t.Errorf("unscoped = %d, want 3 (the two released + the never-scoped one)", unscoped)
 	}
 }
+
+// TestMissionAnnotationStatusRoundTrip: every mission status maps to an
+// assignment-annotation status that maps back to itself, so the two-way
+// sync settles instead of flipping a cancelled mission to done.
+func TestMissionAnnotationStatusRoundTrip(t *testing.T) {
+	tests := []struct {
+		mission, annotation string
+	}{
+		{"open", "planned"},
+		{"active", "in-progress"},
+		{"complete", "complete"},
+		{"cancelled", "incomplete"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mission, func(t *testing.T) {
+			if got := missionToAnnotationStatus[tt.mission]; got != tt.annotation {
+				t.Errorf("mission %q → annotation %q, want %q", tt.mission, got, tt.annotation)
+			}
+			if err := ValidateStatusForCategory(CategoryAssignment, tt.annotation); err != nil {
+				t.Errorf("%q is not an assignment status: %v", tt.annotation, err)
+			}
+			if back := annotationToMissionStatus[tt.annotation]; back != tt.mission {
+				t.Errorf("annotation %q → mission %q, want %q", tt.annotation, back, tt.mission)
+			}
+		})
+	}
+}

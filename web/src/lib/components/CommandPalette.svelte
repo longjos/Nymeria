@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api } from '#lib/api.js';
+	import { isMissionClosed } from '#lib/missionMeta.js';
 	import { timeAgo, formatCoord } from '#lib/utils.js';
 	import { activeNet, checkIns, missions, notesByCheckIn, netAnnotations } from '#lib/stores/netcontrol.js';
 	import { categoryMeta } from '#lib/annotationMeta.js';
@@ -775,7 +776,7 @@
 					<!-- Mission dropdown -->
 					{#if showMissionDropdown}
 						<div class="cp-dropdown">
-							{#each allMissions.filter(m => m.status !== 'complete') as m}
+							{#each allMissions.filter(m => !isMissionClosed(m.status)) as m}
 								<button
 									class="cp-dropdown-item"
 									class:active={selected.missionIds.includes(m.id)}
@@ -788,7 +789,7 @@
 									{/if}
 								</button>
 							{/each}
-							{#if allMissions.filter(m => m.status !== 'complete').length === 0}
+							{#if allMissions.filter(m => !isMissionClosed(m.status)).length === 0}
 								<div class="cp-dropdown-empty">No active missions</div>
 							{/if}
 						</div>

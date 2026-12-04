@@ -72,14 +72,15 @@ describe('computeNetMetrics', () => {
 			ci('G', { status: 'brb' }),
 			ci('H', { status: 'released' })
 		];
-		expect(computeNetMetrics(list, [mission('active'), mission('complete'), mission('open')], NOW)).toEqual({
+		expect(computeNetMetrics(list, [mission('active'), mission('complete'), mission('open'), mission('cancelled')], NOW)).toEqual({
 			totalIn: 7,
 			available: 1,
 			assigned: 4,
 			missing: 2,
 			stale: 0,
 			missionsActive: 2,
-			missionsDone: 1
+			// Closed: Done and Cancelled.
+			missionsDone: 2
 		});
 	});
 });

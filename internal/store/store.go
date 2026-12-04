@@ -128,6 +128,10 @@ type NetMission struct {
 	Lon         *float64   `json:"lon,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	// WorkedBy is the callsigns that were on the mission when it closed
+	// (Done or Cancelled). Closing releases the stations, so this is the
+	// record of who handled it. Server-owned; never nil.
+	WorkedBy []string `json:"workedBy"`
 }
 
 // NetNote represents a note attached to a net or check-in.

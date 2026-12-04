@@ -29,6 +29,15 @@ var (
 	ErrCheckInNotFound   = errors.New("check-in not found")
 	ErrRollCallOpen      = errors.New("a roll call is already open")
 	ErrNoRollCall        = errors.New("no roll call is open")
+	// ErrInvalidMissionStatus: not one of open, active, complete, cancelled
+	// (or a closed status on a mission being created).
+	ErrInvalidMissionStatus = errors.New("invalid mission status")
+	// ErrMissionClosed: a station cannot be put on a Done or Cancelled
+	// mission; reopen it first.
+	ErrMissionClosed = errors.New("mission is closed")
+
+	// ErrMissionNotFound: no such mission (or net) to update.
+	ErrMissionNotFound = errors.New("mission not found")
 )
 
 // trackedRef maps a tracked station callsign back to its check-in.
@@ -663,13 +672,19 @@ func (m *Manager) CheckOut(netID, checkInID string) error {
 			}
 
 			m.checkIns[netID] = cis
+			out := cis[i]
+			// A station that leaves is off its missions' crews: the last one
+			// out puts an in-progress mission back to Open.
+			moves := m.missionLifecycleLocked(netID, out.MissionIDs, lifecycleSettle)
 			m.mu.Unlock()
 
-			m.logEvent(netID, "checkout", ci.Callsign, fmt.Sprintf("%s checked out", ci.Callsign))
-			m.emit(Event{Type: EventCheckInUpdated, Data: cis[i]})
+			m.logEvent(netID, "checkout", ci.Callsign,
+				fmt.Sprintf("%s checked out", ci.Callsign)+lifecycleNote(moves, ""))
+			m.emit(Event{Type: EventCheckInUpdated, Data: out})
 			if pinChanged {
 				m.emit(Event{Type: EventNetUpdated, Data: n})
 			}
+			m.commitMissionLifecycle(moves)
 			return nil
 		}
 	}
@@ -712,10 +727,19 @@ func (m *Manager) CreateMissionWithAssignees(
 	}
 	mission.AssignedTo = "" // deprecated: never persisted
 
-	mission.ID = uuid.New().String()
 	if mission.Status == "" {
-		mission.Status = "open"
+		mission.Status = MissionOpen
 	}
+	if !ValidMissionStatus(mission.Status) {
+		return nil, nil, nil, fmt.Errorf("%w: %q", ErrInvalidMissionStatus, mission.Status)
+	}
+	if MissionClosed(mission.Status) {
+		return nil, nil, nil, fmt.Errorf("%w: a new mission must be open or in progress, not %q",
+			ErrInvalidMissionStatus, mission.Status)
+	}
+	mission.ID = uuid.New().String()
+	mission.CompletedAt = nil
+	mission.WorkedBy = []string{}
 	if mission.Priority == "" {
 		mission.Priority = TrafficRoutine
 	}
@@ -795,6 +819,21 @@ func (m *Manager) CreateMissionWithAssignees(
 		m.emit(Event{Type: EventCheckInUpdated, Data: p.ci})
 		callsigns = append(callsigns, p.ci.Callsign)
 	}
+	// The first station on a mission starts it (owner decision Q1). Done
+	// before mission_created so the one event carries the real status.
+	if len(callsigns) > 0 && mission.Status == MissionOpen {
+		mission.Status = MissionActive
+		m.mu.Lock()
+		for i := range m.missions[mission.NetID] {
+			if m.missions[mission.NetID][i].ID == mission.ID {
+				m.missions[mission.NetID][i].Status = MissionActive
+			}
+		}
+		m.mu.Unlock()
+		if err := m.store.SaveNetMission(mission); err != nil {
+			log.Printf("netcontrol: persist start of mission %q: %v", mission.Title, err)
+		}
+	}
 	assignStr := ""
 	if len(callsigns) > 0 {
 		assignStr = fmt.Sprintf(" → %s", strings.Join(callsigns, ", "))
@@ -806,92 +845,384 @@ func (m *Manager) CreateMissionWithAssignees(
 	return &mission, assigned, skipped, nil
 }
 
-// UpdateMission updates an existing mission.
+// MissionUpdate is the result of UpdateMissionWithResult: the mission as
+// stored, and the stations its closing released (empty unless this update
+// closed it).
+type MissionUpdate struct {
+	Mission  store.NetMission
+	Released []ReleasedStation
+}
+
+// UpdateMission updates an existing mission. See UpdateMissionWithResult.
 func (m *Manager) UpdateMission(mission store.NetMission) (*store.NetMission, error) {
+	res, err := m.UpdateMissionWithResult(mission)
+	if err != nil {
+		return nil, err
+	}
+	return &res.Mission, nil
+}
+
+// UpdateMissionWithResult updates an existing mission and moves it through
+// its lifecycle:
+//
+//   - the status must be one of the four stored values (ErrInvalidMissionStatus);
+//   - closing (Done or Cancelled) stamps completedAt, records the callsigns on
+//     it in workedBy, and releases every station on it: each one with no other
+//     active mission returns to Available, except Standing by and Missing,
+//     which keep their status;
+//   - reopening clears completedAt and keeps workedBy;
+//   - createdAt, completedAt and workedBy are the server's: a client's copy of
+//     them is ignored.
+func (m *Manager) UpdateMissionWithResult(mission store.NetMission) (*MissionUpdate, error) {
+	if !ValidMissionStatus(mission.Status) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidMissionStatus, mission.Status)
+	}
+
 	m.mu.Lock()
 	missions, ok := m.missions[mission.NetID]
 	if !ok {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("net %q not found", mission.NetID)
+		return nil, fmt.Errorf("%w: net %q not found", ErrMissionNotFound, mission.NetID)
 	}
-
-	found := false
-	for i, existing := range missions {
-		if existing.ID == mission.ID {
-			mission.CreatedAt = existing.CreatedAt
-			if mission.Status == "complete" && mission.CompletedAt == nil {
-				now := time.Now().UTC()
-				mission.CompletedAt = &now
-			}
-			missions[i] = mission
-			found = true
+	idx := -1
+	for i := range missions {
+		if missions[i].ID == mission.ID {
+			idx = i
 			break
 		}
 	}
-
-	if !found {
+	if idx < 0 {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("mission %q not found", mission.ID)
+		return nil, fmt.Errorf("%w: %q", ErrMissionNotFound, mission.ID)
 	}
 
+	existing := missions[idx]
+	from := existing.Status
+	mission.CreatedAt = existing.CreatedAt
+	mission.WorkedBy = append([]string{}, existing.WorkedBy...)
+	closing := MissionClosed(mission.Status) && !MissionClosed(from)
+	switch {
+	case closing:
+		now := time.Now().UTC()
+		mission.CompletedAt = &now
+	case MissionClosed(mission.Status):
+		// Done ↔ Cancelled: still closed since the same moment.
+		mission.CompletedAt = existing.CompletedAt
+		if mission.CompletedAt == nil {
+			now := time.Now().UTC()
+			mission.CompletedAt = &now
+		}
+	default:
+		mission.CompletedAt = nil
+	}
+
+	// Reopening sets the status from the crew, not the request: close
+	// released everyone, so a reopen asked as "in progress" with nobody on
+	// it comes back Open, as the last station off would have left it.
+	if MissionClosed(from) && !MissionClosed(mission.Status) {
+		if m.missionCrewLocked(mission.NetID, mission.ID) > 0 {
+			mission.Status = MissionActive
+		} else {
+			mission.Status = MissionOpen
+		}
+	}
+
+	var released []ReleasedStation
+	var releasedCIs []store.NetCheckIn
+	var priorCIs []store.NetCheckIn
+	if closing {
+		mission.WorkedBy = mergeCallsigns(mission.WorkedBy, m.missionCallsignsLocked(mission.NetID, mission.ID))
+		for _, ci := range m.checkIns[mission.NetID] {
+			for _, mid := range ci.MissionIDs {
+				if mid == mission.ID {
+					ci.MissionIDs = append([]string{}, ci.MissionIDs...)
+					priorCIs = append(priorCIs, ci)
+					break
+				}
+			}
+		}
+		released, releasedCIs = m.releaseMissionLocked(mission.NetID, mission.ID)
+	}
+	missions[idx] = mission
 	m.missions[mission.NetID] = missions
 	m.mu.Unlock()
 
 	if err := m.store.SaveNetMission(mission); err != nil {
+		// Nothing was saved or sent: put the mission and its stations back
+		// so memory matches the store and the clients.
+		m.mu.Lock()
+		for i := range m.missions[mission.NetID] {
+			if m.missions[mission.NetID][i].ID == mission.ID {
+				m.missions[mission.NetID][i] = existing
+				break
+			}
+		}
+		for _, ci := range priorCIs {
+			m.restoreCheckInStateLocked(mission.NetID, ci.ID, ci.Status, ci.MissionIDs)
+		}
+		m.mu.Unlock()
 		return nil, fmt.Errorf("persist mission: %w", err)
 	}
 
-	m.logEvent(mission.NetID, "mission_updated", "", fmt.Sprintf("Mission %q → %s", mission.Title, mission.Status))
+	m.logEvent(mission.NetID, "mission_updated", "", missionStatusSummary(mission.Title, from, mission.Status, len(released)))
 	m.emit(Event{Type: EventMissionUpdated, Data: mission})
 
-	if mission.Status == "complete" {
-		m.autoUnassignCompletedMission(mission.NetID, mission.ID, mission.Title)
+	verb := "completed"
+	if mission.Status == MissionCancelled {
+		verb = "cancelled"
+	}
+	for _, ci := range releasedCIs {
+		if err := m.store.SaveNetCheckIn(ci); err != nil {
+			log.Printf("netcontrol: persist release of %s from mission %q: %v", ci.Callsign, mission.Title, err)
+		}
+		m.logEvent(mission.NetID, "assignment", ci.Callsign,
+			fmt.Sprintf("%s auto-unassigned from %s mission %q", ci.Callsign, verb, mission.Title))
+		m.emit(Event{Type: EventCheckInUpdated, Data: ci})
 	}
 
-	return &mission, nil
+	if released == nil {
+		released = []ReleasedStation{}
+	}
+	return &MissionUpdate{Mission: mission, Released: released}, nil
 }
 
-// autoUnassignCompletedMission removes a completed mission from all operators.
-func (m *Manager) autoUnassignCompletedMission(netID, missionID, missionTitle string) {
-	m.mu.Lock()
-	cis := m.checkIns[netID]
-
-	type affected struct {
-		ci       store.NetCheckIn
-		callsign string
+// missionStatusSummary is the timeline line for a mission update: the move
+// in words, "cancelled" never written as done.
+func missionStatusSummary(title, from, to string, released int) string {
+	head := fmt.Sprintf("Mission %q", title)
+	tail := ""
+	if released > 0 {
+		noun := "stations"
+		if released == 1 {
+			noun = "station"
+		}
+		tail = fmt.Sprintf(" — %d %s released", released, noun)
 	}
+	switch {
+	case from == to:
+		return head + " updated"
+	case to == MissionComplete:
+		return head + " done" + tail
+	case to == MissionCancelled:
+		return head + " cancelled" + tail
+	case MissionClosed(from) && to == MissionActive:
+		return head + " reopened, in progress"
+	case MissionClosed(from):
+		return head + " reopened"
+	case to == MissionActive:
+		return head + " in progress"
+	default:
+		return head + " back to open"
+	}
+}
 
-	var updates []affected
-	for i, ci := range cis {
-		if ci.Status == OpReleased {
+// mergeCallsigns appends the callsigns in add that are not already in base
+// (case-insensitively), keeping base's order. Never returns nil.
+func mergeCallsigns(base, add []string) []string {
+	out := append([]string{}, base...)
+	seen := make(map[string]bool, len(out)+len(add))
+	for _, c := range out {
+		seen[strings.ToUpper(c)] = true
+	}
+	for _, c := range add {
+		if c == "" || seen[strings.ToUpper(c)] {
+			continue
+		}
+		seen[strings.ToUpper(c)] = true
+		out = append(out, c)
+	}
+	return out
+}
+
+// missionCallsignsLocked lists, in roster order, the callsigns of every
+// check-in carrying missionID — a checked-out station that worked it
+// included. Caller MUST hold m.mu.
+func (m *Manager) missionCallsignsLocked(netID, missionID string) []string {
+	var out []string
+	for _, ci := range m.checkIns[netID] {
+		for _, mid := range ci.MissionIDs {
+			if mid == missionID {
+				out = append(out, ci.Callsign)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// missionStatusLocked returns a mission's status ("" if unknown). Caller
+// MUST hold m.mu.
+func (m *Manager) missionStatusLocked(netID, missionID string) string {
+	for _, ms := range m.missions[netID] {
+		if ms.ID == missionID {
+			return ms.Status
+		}
+	}
+	return ""
+}
+
+// idleStatusLocked is the status a check-in should have after coming off a
+// mission (by close or by unassign): a working status (assigned, en route,
+// on scene) with no live mission left returns to Available; Standing by,
+// Missing and every other status are left alone (owner decision Q4). Pass
+// the check-in with the mission already removed. Caller MUST hold m.mu.
+func (m *Manager) idleStatusLocked(netID string, ci store.NetCheckIn) string {
+	switch ci.Status {
+	case OpAssigned, OpEnRoute, OpOnScene:
+	default:
+		return ci.Status
+	}
+	for _, mid := range ci.MissionIDs {
+		if st := m.missionStatusLocked(netID, mid); st != "" && !MissionClosed(st) {
+			return ci.Status
+		}
+	}
+	return OpAvailable
+}
+
+// releaseMissionLocked takes a closing mission off every checked-in station
+// carrying it. A station left with no active mission and a working status
+// (assigned, en route, on scene) returns to Available; Standing by and
+// Missing keep theirs (owner decision Q4). Checked-out stations are left as
+// they are. Caller MUST hold m.mu; the caller persists and emits.
+func (m *Manager) releaseMissionLocked(netID, missionID string) ([]ReleasedStation, []store.NetCheckIn) {
+	cis := m.checkIns[netID]
+	var released []ReleasedStation
+	var updated []store.NetCheckIn
+	for i := range cis {
+		if cis[i].Status == OpReleased {
 			continue
 		}
 		found := false
-		newIDs := make([]string, 0, len(ci.MissionIDs))
-		for _, mid := range ci.MissionIDs {
+		newIDs := make([]string, 0, len(cis[i].MissionIDs))
+		for _, mid := range cis[i].MissionIDs {
 			if mid == missionID {
 				found = true
-			} else {
-				newIDs = append(newIDs, mid)
+				continue
 			}
+			newIDs = append(newIDs, mid)
 		}
 		if !found {
 			continue
 		}
+		prior := cis[i].Status
 		cis[i].MissionIDs = newIDs
-		if len(newIDs) == 0 && cis[i].Status == OpAssigned {
-			cis[i].Status = OpAvailable
-		}
-		updates = append(updates, affected{ci: cis[i], callsign: ci.Callsign})
+		cis[i].Status = m.idleStatusLocked(netID, cis[i])
+		released = append(released, ReleasedStation{
+			CheckInID: cis[i].ID, Callsign: cis[i].Callsign,
+			PriorStatus: prior, Status: cis[i].Status,
+		})
+		updated = append(updated, cis[i])
 	}
 	m.checkIns[netID] = cis
-	m.mu.Unlock()
+	return released, updated
+}
 
-	for _, u := range updates {
-		m.store.SaveNetCheckIn(u.ci)
-		m.logEvent(netID, "assignment", u.callsign,
-			fmt.Sprintf("%s auto-unassigned from completed mission %q", u.callsign, missionTitle))
-		m.emit(Event{Type: EventCheckInUpdated, Data: u.ci})
+// lifecycleDir says which automatic move a change of crew may make. Adding
+// a station only ever starts a mission; removing one only ever puts it back
+// to Open, so a mission NCS set to Open by hand is not restarted by a
+// station coming off it.
+type lifecycleDir int
+
+const (
+	// lifecycleStart: a station was added — open → in progress.
+	lifecycleStart lifecycleDir = iota
+	// lifecycleSettle: a station was removed — in progress → open when the
+	// last one is off.
+	lifecycleSettle
+)
+
+// missionCrewLocked counts the checked-in stations carrying missionID.
+// Caller MUST hold m.mu.
+func (m *Manager) missionCrewLocked(netID, missionID string) int {
+	n := 0
+	for _, ci := range m.checkIns[netID] {
+		if ci.Status == OpReleased {
+			continue
+		}
+		for _, id := range ci.MissionIDs {
+			if id == missionID {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// missionLifecycleLocked applies the automatic open ↔ in-progress move to
+// each named mission after its stations changed, in the given direction: on
+// lifecycleStart an open mission with a checked-in station on it starts; on
+// lifecycleSettle an in-progress one with none goes back to open. Closed
+// missions never move. Returns the missions that changed, with the status
+// each had. Caller MUST hold m.mu; commit with commitMissionLifecycle after
+// unlocking.
+func (m *Manager) missionLifecycleLocked(netID string, missionIDs []string, dir lifecycleDir) []missionMove {
+	var moves []missionMove
+	for _, mid := range missionIDs {
+		n := m.missionCrewLocked(netID, mid)
+		ms := m.missions[netID]
+		for i := range ms {
+			if ms[i].ID != mid {
+				continue
+			}
+			from := ms[i].Status
+			switch {
+			case dir == lifecycleStart && from == MissionOpen && n > 0:
+				ms[i].Status = MissionActive
+			case dir == lifecycleSettle && from == MissionActive && n == 0:
+				ms[i].Status = MissionOpen
+			default:
+				continue
+			}
+			moves = append(moves, missionMove{mission: ms[i], from: from})
+		}
+	}
+	return moves
+}
+
+// lifecycleNote is the tail added to the timeline line that caused the
+// automatic moves, so a start or reopen is not a second line for NCS to
+// scan: " — now in progress" / " — back to open" when the line already names
+// the one mission (named), otherwise ` — "X" back to open, "Y" …`.
+func lifecycleNote(moves []missionMove, named string) string {
+	if len(moves) == 0 {
+		return ""
+	}
+	word := func(mv missionMove) string {
+		if mv.mission.Status == MissionActive {
+			return "now in progress"
+		}
+		return "back to open"
+	}
+	if len(moves) == 1 && named != "" && moves[0].mission.ID == named {
+		return " — " + word(moves[0])
+	}
+	parts := make([]string, 0, len(moves))
+	for _, mv := range moves {
+		w := word(mv)
+		if w == "now in progress" {
+			w = "in progress"
+		}
+		parts = append(parts, fmt.Sprintf("%q %s", mv.mission.Title, w))
+	}
+	return " — " + strings.Join(parts, ", ")
+}
+
+type missionMove struct {
+	mission store.NetMission
+	from    string
+}
+
+// commitMissionLifecycle persists and broadcasts the moves made by
+// missionLifecycleLocked. The timeline gets them through lifecycleNote on
+// the line that caused them. Caller MUST NOT hold m.mu.
+func (m *Manager) commitMissionLifecycle(moves []missionMove) {
+	for _, mv := range moves {
+		if err := m.store.SaveNetMission(mv.mission); err != nil {
+			log.Printf("netcontrol: persist mission %q status: %v", mv.mission.Title, err)
+		}
+		m.emit(Event{Type: EventMissionUpdated, Data: mv.mission})
 	}
 }
 
@@ -1317,6 +1648,9 @@ func (m *Manager) assignOperatorLocked(netID, checkInID, missionID string) (stor
 	for i := range m.missions[netID] {
 		if m.missions[netID][i].ID == missionID {
 			title = m.missions[netID][i].Title
+			if MissionClosed(m.missions[netID][i].Status) {
+				return store.NetCheckIn{}, title, fmt.Errorf("%w: %q", ErrMissionClosed, title)
+			}
 			found = true
 			break
 		}
@@ -1402,19 +1736,29 @@ func (m *Manager) resolveAssigneeLocked(netID, token string) (string, bool) {
 // AssignMission assigns a mission to an operator (appends to MissionIDs).
 func (m *Manager) AssignMission(netID, checkInID, missionID string) (*store.NetCheckIn, error) {
 	m.mu.Lock()
+	prevStatus, prevMissions := m.checkInStateLocked(netID, checkInID)
 	updated, title, err := m.assignOperatorLocked(netID, checkInID, missionID)
-	m.mu.Unlock()
 	if err != nil {
+		m.mu.Unlock()
 		return nil, err
 	}
+	m.mu.Unlock()
 
 	if err := m.store.SaveNetCheckIn(updated); err != nil {
+		m.mu.Lock()
+		m.restoreCheckInStateLocked(netID, checkInID, prevStatus, prevMissions)
+		m.mu.Unlock()
 		return nil, fmt.Errorf("persist check-in: %w", err)
 	}
 
+	m.mu.Lock()
+	moves := m.missionLifecycleLocked(netID, []string{missionID}, lifecycleStart)
+	m.mu.Unlock()
+
 	m.logEvent(netID, "assignment", updated.Callsign,
-		fmt.Sprintf("%s assigned to mission %q", updated.Callsign, title))
+		fmt.Sprintf("%s assigned to mission %q", updated.Callsign, title)+lifecycleNote(moves, missionID))
 	m.emit(Event{Type: EventCheckInUpdated, Data: updated})
+	m.commitMissionLifecycle(moves)
 
 	return &updated, nil
 }
@@ -1447,9 +1791,7 @@ func (m *Manager) UnassignMission(netID, checkInID, missionID string) (*store.Ne
 				return nil, fmt.Errorf("operator not assigned to mission %q", missionID)
 			}
 			cis[i].MissionIDs = newIDs
-			if len(cis[i].MissionIDs) == 0 && cis[i].Status == OpAssigned {
-				cis[i].Status = OpAvailable
-			}
+			cis[i].Status = m.idleStatusLocked(netID, cis[i])
 			updated = cis[i]
 			found = true
 			break
@@ -1468,9 +1810,24 @@ func (m *Manager) UnassignMission(netID, checkInID, missionID string) (*store.Ne
 		return nil, fmt.Errorf("persist check-in: %w", err)
 	}
 
-	m.logEvent(netID, "assignment", updated.Callsign,
-		fmt.Sprintf("%s unassigned from mission", updated.Callsign))
+	m.mu.Lock()
+	moves := m.missionLifecycleLocked(netID, []string{missionID}, lifecycleSettle)
+	title := ""
+	for _, ms := range m.missions[netID] {
+		if ms.ID == missionID {
+			title = ms.Title
+			break
+		}
+	}
+	m.mu.Unlock()
+
+	summary := fmt.Sprintf("%s unassigned from mission", updated.Callsign)
+	if title != "" {
+		summary += fmt.Sprintf(" %q", title)
+	}
+	m.logEvent(netID, "assignment", updated.Callsign, summary+lifecycleNote(moves, missionID))
 	m.emit(Event{Type: EventCheckInUpdated, Data: updated})
+	m.commitMissionLifecycle(moves)
 
 	return &updated, nil
 }
@@ -1486,12 +1843,12 @@ func (m *Manager) UnassignAllMissions(netID, checkInID string) (*store.NetCheckI
 
 	found := false
 	var updated store.NetCheckIn
+	var dropped []string
 	for i, ci := range cis {
 		if ci.ID == checkInID {
+			dropped = append(dropped, ci.MissionIDs...)
 			cis[i].MissionIDs = nil
-			if cis[i].Status == OpAssigned {
-				cis[i].Status = OpAvailable
-			}
+			cis[i].Status = m.idleStatusLocked(netID, cis[i])
 			updated = cis[i]
 			found = true
 			break
@@ -1510,9 +1867,14 @@ func (m *Manager) UnassignAllMissions(netID, checkInID string) (*store.NetCheckI
 		return nil, fmt.Errorf("persist check-in: %w", err)
 	}
 
+	m.mu.Lock()
+	moves := m.missionLifecycleLocked(netID, dropped, lifecycleSettle)
+	m.mu.Unlock()
+
 	m.logEvent(netID, "assignment", updated.Callsign,
-		fmt.Sprintf("%s unassigned from all missions", updated.Callsign))
+		fmt.Sprintf("%s unassigned from all missions", updated.Callsign)+lifecycleNote(moves, ""))
 	m.emit(Event{Type: EventCheckInUpdated, Data: updated})
+	m.commitMissionLifecycle(moves)
 
 	return &updated, nil
 }

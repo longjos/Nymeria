@@ -679,7 +679,8 @@ export type NetStatus = 'draft' | 'open' | 'closed' | 'archived';
 export type OperatorStatus = 'available' | 'assigned' | 'enroute' | 'onscene' | 'brb' | 'missing' | 'released';
 export type TrafficType = 'none' | 'routine' | 'priority' | 'welfare' | 'emergency';
 export type StationCategory = 'general' | 'command' | 'medical' | 'sag' | 'marshal' | 'fixed' | 'mobile' | 'tactical';
-export type MissionStatus = 'open' | 'active' | 'complete';
+/** Stored mission status. 'active' reads "In progress"; complete and cancelled are closed (missionMeta.ts). */
+export type MissionStatus = 'open' | 'active' | 'complete' | 'cancelled';
 
 export interface Net {
 	id: string;
@@ -1472,7 +1473,27 @@ export interface NetMission {
 	lat?: number;
 	lon?: number;
 	createdAt: string;
+	/** Set while the mission is closed (Done or Cancelled); cleared on reopen. */
 	completedAt?: string;
+	/** Callsigns on the mission when it closed; kept across reopen. Server-owned, never null. */
+	workedBy?: string[];
+}
+
+/** A station a closing mission took off its crew: who, and the status before and after. */
+export interface ReleasedStation {
+	checkInId: string;
+	callsign: string;
+	priorStatus: OperatorStatus;
+	status: OperatorStatus;
+}
+
+/**
+ * PUT /nets/{id}/missions/{mId} response: the mission as stored, plus the
+ * stations its closing released (empty unless this update closed it).
+ */
+export interface UpdateMissionResponse extends NetMission {
+	released: ReleasedStation[];
+	releasedCount: number;
 }
 
 /**

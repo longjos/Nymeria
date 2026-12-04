@@ -3,6 +3,7 @@
 	import { browser } from '$app/env';
 	import { page } from '$app/state';
 	import { api, loadSavedToken, setAuthToken } from '#lib/api.js';
+	import { isMissionClosed } from '#lib/missionMeta.js';
 	import { WSClient } from '#lib/ws.js';
 	import {
 		initSession, isLoggedIn, isPending, isDenied, isApproved,
@@ -71,7 +72,7 @@
 	let activeOps = $derived(checkIns.filter(ci => ci.status !== 'released'));
 	let opsWithPosition = $derived(activeOps.filter(ci => ci.lat != null && ci.lon != null));
 	let activeMissions = $derived(
-		missions.filter(m => m.status !== 'complete')
+		missions.filter(m => !isMissionClosed(m.status))
 			.sort((a, b) => {
 				const prio: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
 				return (prio[a.priority] ?? 3) - (prio[b.priority] ?? 3);

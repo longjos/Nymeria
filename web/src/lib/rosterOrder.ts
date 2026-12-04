@@ -7,6 +7,7 @@
 import type { NetCheckIn, NetMission } from './types';
 import { isStaleCheckIn, minutesSince, staleLevel } from './staleness';
 import { ROLL_CALL_ATTENTION_MISSES } from './rollCall';
+import { isMissionClosed } from './missionMeta';
 
 /**
  * The `now` the roster sorts by. While the operator is working inside the
@@ -51,8 +52,9 @@ export function computeNetMetrics(cis: readonly NetCheckIn[], ms: readonly NetMi
 		assigned,
 		missing,
 		stale,
-		missionsActive: ms.filter((m) => m.status !== 'complete').length,
-		missionsDone: ms.filter((m) => m.status === 'complete').length
+		missionsActive: ms.filter((m) => !isMissionClosed(m.status)).length,
+		/** Closed: Done and Cancelled. */
+		missionsDone: ms.filter((m) => isMissionClosed(m.status)).length
 	};
 }
 

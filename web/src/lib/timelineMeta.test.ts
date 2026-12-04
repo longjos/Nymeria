@@ -36,6 +36,28 @@ describe('timeline icons are SVG names, never emoji', () => {
 	it('does not read inherited keys as event types', () => {
 		expect(timelineIcon('toString')).toBe('dot');
 	});
+
+	// A cancelled mission is not done: it must not get the done checkmark.
+	it.each([
+		['Mission "Water run" done — 2 stations released', 'check'],
+		['Mission "Water run" done', 'check'],
+		['Mission "Water run" → complete', 'check'],
+		['Mission "Water run" cancelled — 1 station released', 'close'],
+		['Mission "Water run" cancelled', 'close'],
+		['Mission "Water run" → cancelled', 'close'],
+		['Mission "Water run" in progress', 'flag'],
+		['Mission "Water run" back to open', 'flag'],
+		['Mission "Water run" reopened', 'flag'],
+		['Mission "Water run" updated', 'flag'],
+		['Mission "done cancelled" back to open', 'flag'],
+		['Mission "x" done" in progress', 'flag']
+	])('mission_updated "%s" → %s', (summary, icon) => {
+		expect(timelineIcon('mission_updated', summary)).toBe(icon);
+	});
+
+	it('mission_updated with no summary keeps the type icon', () => {
+		expect(timelineIcon('mission_updated')).toBe(TIMELINE_EVENT_ICONS.mission_updated);
+	});
 });
 
 describe('timeline filters', () => {
@@ -92,7 +114,9 @@ describe('timelineSummary: status values read as roster labels', () => {
 		['status_change', 'N4MED status → missing', 'N4MED status → Missing'],
 		['status_change', 'N4MED marked missing after 2 missed roll calls', 'N4MED marked missing after 2 missed roll calls'],
 		['mission_updated', 'Mission "Water stop" → complete', 'Mission "Water stop" → Done'],
-		['mission_updated', 'Mission "A → B" → active', 'Mission "A → B" → Active'],
+		['mission_updated', 'Mission "A → B" → active', 'Mission "A → B" → In progress'],
+		['mission_updated', 'Mission "Water stop" → cancelled', 'Mission "Water stop" → Cancelled'],
+		['mission_updated', 'Mission "Water stop" cancelled — 2 stations released', 'Mission "Water stop" cancelled — 2 stations released'],
 		['checkin', 'W4CMD checked in', 'W4CMD checked in'],
 		['note', '[general] status → onscene', '[general] status → onscene']
 	])('%s %j → %j', (type, summary, want) => {

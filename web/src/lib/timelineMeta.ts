@@ -29,8 +29,24 @@ export const TIMELINE_EVENT_ICONS: Record<string, RosterIconName> = {
 	ride_config_updated: 'settings'
 };
 
-/** The icon for an event type; a plain dot for a type this build does not know. */
-export function timelineIcon(type: string): RosterIconName {
+// How a mission_updated summary ends, as internal/netcontrol
+// missionStatusSummary writes it ('Mission "<title>" done — 2 stations
+// released') or older rows did ('Mission "<title>" → complete'). Anchored at
+// the end so a title that contains "done" cannot match.
+const MISSION_DONE = /(?:" done|→ complete)(?: — .*)?$/;
+const MISSION_CANCELLED = /(?:" cancelled|→ cancelled)(?: — .*)?$/;
+
+/**
+ * The icon for an event type; a plain dot for a type this build does not
+ * know. A mission_updated line picks by what happened: done gets the check,
+ * cancelled the cross (a cancel is not done), any other move the flag.
+ */
+export function timelineIcon(type: string, summary?: string): RosterIconName {
+	if (type === 'mission_updated' && summary !== undefined) {
+		if (MISSION_CANCELLED.test(summary)) return 'close';
+		if (MISSION_DONE.test(summary)) return 'check';
+		return 'flag';
+	}
 	return Object.hasOwn(TIMELINE_EVENT_ICONS, type) ? TIMELINE_EVENT_ICONS[type] : 'dot';
 }
 

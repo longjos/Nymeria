@@ -610,8 +610,8 @@ func TestV2SchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 }
 
@@ -1110,8 +1110,8 @@ func TestV3SchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 }
 
@@ -1731,8 +1731,8 @@ func TestV5MigrationAddsTrackedStationsColumn(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 }
 
@@ -1838,8 +1838,8 @@ func TestV6MigrationCreatesTacticalAliasesTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 }
 
@@ -2006,8 +2006,8 @@ func TestV7MigrationAddsAnnotationColumns(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 }
 
@@ -2309,8 +2309,8 @@ func TestMigrateV8CreatesOperationsTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 
 	// Verify operations table exists by doing a query.
@@ -2329,8 +2329,8 @@ func TestMigrateV11AddsOpsViewColumns(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 
 	// Verify ops_view columns exist.
@@ -2719,8 +2719,8 @@ func TestMigrateV13CreatesTelemetryReadingsTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 }
 
@@ -2963,8 +2963,8 @@ func TestMigrateV16(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 }
 
@@ -3244,8 +3244,8 @@ func TestMigrateV19CreatesCheckpointTables(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 
 	// Verify tables exist.
@@ -3357,8 +3357,8 @@ func TestMigrateV20NormalizesLegacySources(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 
 	// sources column must exist.
@@ -3530,8 +3530,8 @@ func TestMigrateV21CreatesConversationReadsTable(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 
 	var count int
@@ -3779,8 +3779,8 @@ func TestMigrateV22AddsAnnotationBatchColumns(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 33 {
-		t.Errorf("expected schema version 33, got %d", version)
+	if version != 34 {
+		t.Errorf("expected schema version 34, got %d", version)
 	}
 
 	cols := map[string]bool{}
@@ -4139,8 +4139,8 @@ func TestMigrateV23BackfillsAssignedTo(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 	if got := v23MissionIDs(t, s, "ci-1"); got != `["m-1"]` {
 		t.Errorf("mission_ids: got %s, want [\"m-1\"]", got)
@@ -4175,8 +4175,8 @@ func TestMigrateV23OrphanCallsignDoesNotFail(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 	if got := v23MissionIDs(t, s, "ci-1"); got != `[]` {
 		t.Errorf("mission_ids: got %s, want []", got)
@@ -4258,8 +4258,8 @@ func TestMigrateV23WithoutMissionTables(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 }
 
@@ -4347,8 +4347,8 @@ func TestMigrateV24FromV23Fixture(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 
 	n, err := s.LoadNet("net-1")
@@ -4707,8 +4707,8 @@ func TestMigrateV25AddsProfileColumn(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 
 	rows, err := s.db.Query(`PRAGMA table_info(nets)`)
@@ -4810,8 +4810,8 @@ func TestMigrateV25NarrowFixtureWithoutNets(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 }
 
@@ -6064,8 +6064,8 @@ func TestDeleteRideTraffic(t *testing.T) {
 func TestV29SchemaVersion(t *testing.T) {
 	s, _ := newTestStore(t)
 	defer s.Close()
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 }
 
@@ -6259,8 +6259,8 @@ func TestShiftHandoffRoundtrip(t *testing.T) {
 func TestV31SchemaVersion(t *testing.T) {
 	s, _ := newTestStore(t)
 	defer s.Close()
-	if v := currentVersion(t, s); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 }
 
@@ -6483,8 +6483,8 @@ func TestMigrateV31FromV30(t *testing.T) {
 		t.Fatalf("Init from v30: %v", err)
 	}
 	defer s2.Close()
-	if v := currentVersion(t, s2); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s2); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 	if l, err := s2.LoadTailgateLink(); err != nil || l != nil {
 		t.Errorf("LoadTailgateLink after upgrade = %v, %v; want nil, nil", l, err)
@@ -6514,8 +6514,8 @@ func TestMigrateV32FromV31(t *testing.T) {
 		t.Fatalf("Init from v31: %v", err)
 	}
 	defer s2.Close()
-	if v := currentVersion(t, s2); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s2); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 	l, err := s2.LoadTailgateLink()
 	if err != nil || l == nil || l.WebPort != 0 || l.WebPath != "" || l.Name != "tg-ride" {
@@ -7045,5 +7045,96 @@ func TestDeleteNetCascadesTailgate(t *testing.T) {
 	}
 	if got, err := s.LoadTailgateAssociations("net-kept"); err != nil || len(got) != 1 {
 		t.Errorf("other net's associations = %+v, %v; want 1", got, err)
+	}
+}
+
+// TestNetMissionWorkedByRoundtrip: a closed mission remembers the callsigns
+// that worked it (schema v34), and a mission that never closed loads an
+// empty list, never nil — a nil slice reaches the frontend as JSON null.
+func TestNetMissionWorkedByRoundtrip(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      []string
+		want    []string
+		wantRaw string
+	}{
+		{"never closed", nil, []string{}, `[]`},
+		{"empty list", []string{}, []string{}, `[]`},
+		{"two stations", []string{"N4MED", "W4RST-7"}, []string{"N4MED", "W4RST-7"}, `["N4MED","W4RST-7"]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			defer s.Close()
+			s.SaveNet(Net{ID: "net-1", Name: "Test", Type: "tactical", Status: "open"})
+			now := time.Now().Truncate(time.Second).UTC()
+			if err := s.SaveNetMission(NetMission{
+				ID: "m-1", NetID: "net-1", Title: "Rider down", Priority: "emergency",
+				Status: "complete", CreatedAt: now, CompletedAt: &now, WorkedBy: tt.in,
+			}); err != nil {
+				t.Fatalf("SaveNetMission: %v", err)
+			}
+			loaded, err := s.LoadNetMissions("net-1")
+			if err != nil || len(loaded) != 1 {
+				t.Fatalf("LoadNetMissions = %+v, %v", loaded, err)
+			}
+			got := loaded[0].WorkedBy
+			if got == nil {
+				t.Fatal("workedBy loaded as nil; want an empty list")
+			}
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") || len(got) != len(tt.want) {
+				t.Errorf("workedBy = %v, want %v", got, tt.want)
+			}
+			var raw string
+			if err := s.db.QueryRow(`SELECT worked_by FROM net_missions WHERE id = 'm-1'`).Scan(&raw); err != nil {
+				t.Fatalf("read worked_by: %v", err)
+			}
+			if raw != tt.wantRaw {
+				t.Errorf("worked_by column = %s, want %s", raw, tt.wantRaw)
+			}
+		})
+	}
+}
+
+// TestMigrateV34FromV33 simulates a v33 database with a finished mission:
+// Init adds worked_by, the mission loads with an empty list, and a rerun of
+// the migration is harmless.
+func TestMigrateV34FromV33(t *testing.T) {
+	s, path := newTestStore(t)
+	s.SaveNet(Net{ID: "net-1", Name: "Old", Type: "tactical", Status: "open"})
+	now := time.Now().Truncate(time.Second).UTC()
+	if err := s.SaveNetMission(NetMission{
+		ID: "m-1", NetID: "net-1", Title: "Deploy", Priority: "routine",
+		Status: "complete", CreatedAt: now, CompletedAt: &now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE net_missions DROP COLUMN worked_by`,
+		`UPDATE schema_version SET version = 33`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	s.Close()
+
+	s2 := NewSQLiteStore(path)
+	if err := s2.Init(); err != nil {
+		t.Fatalf("Init from v33: %v", err)
+	}
+	defer s2.Close()
+	if v := currentVersion(t, s2); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
+	}
+	ms, err := s2.LoadNetMissions("net-1")
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("LoadNetMissions after upgrade = %+v, %v", ms, err)
+	}
+	if ms[0].WorkedBy == nil || len(ms[0].WorkedBy) != 0 {
+		t.Errorf("workedBy after upgrade = %#v, want []", ms[0].WorkedBy)
+	}
+	if err := s2.migrateV34(); err != nil {
+		t.Errorf("migrateV34 rerun: %v", err)
 	}
 }

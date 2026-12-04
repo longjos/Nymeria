@@ -133,8 +133,8 @@ func TestMigrateV33FromV32(t *testing.T) {
 		t.Fatalf("Init from v32: %v", err)
 	}
 	defer s2.Close()
-	if v := currentVersion(t, s2); v != 33 {
-		t.Errorf("expected schema version 33, got %d", v)
+	if v := currentVersion(t, s2); v != 34 {
+		t.Errorf("expected schema version 34, got %d", v)
 	}
 	n, err := s2.LoadNet("net-1")
 	if err != nil || n.RollCallStartedAt != nil || n.RollCallClosedAt != nil {

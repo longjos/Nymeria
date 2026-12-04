@@ -245,7 +245,7 @@
 			<div class="sb-items">
 				{#each $recentSignificantEvents as evt (evt.id)}
 					<div class="activity-item">
-						<span class="activity-icon"><RosterIcon name={timelineIcon(evt.type)} size={14} /></span>
+						<span class="activity-icon"><RosterIcon name={timelineIcon(evt.type, evt.summary)} size={14} /></span>
 						<span class="activity-summary">{timelineSummary(evt.type, evt.summary)}</span>
 						<span class="activity-time">{timeAgo(evt.createdAt)}</span>
 					</div>

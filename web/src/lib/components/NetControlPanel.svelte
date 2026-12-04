@@ -44,7 +44,7 @@
 	import { toggleRowOpen, type RowOpen, type RowSection } from '#lib/rosterRow.js';
 	import { ageClock } from '#lib/stores/clock.js';
 	import { statusColor, statusLabel, statusTextColor, trafficLabel, trafficColor, stationIdentity, noteSeverityTextVar, cssVar } from '#lib/rosterMeta.js';
-	import { missionStatusMeta, missionElapsed as missionElapsedAt, checkInsByMission } from '#lib/missionMeta.js';
+	import { missionStatusMeta, missionElapsed as missionElapsedAt, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
@@ -359,7 +359,7 @@
 	let closeDialogSucceeded = false;
 
 	// Stakes shown in the close-net dialog. isTerminalStatus takes one argument.
-	let openMissionCount = $derived($missions.filter((m) => m.status !== 'complete').length);
+	let openMissionCount = $derived($missions.filter((m) => !isMissionClosed(m.status)).length);
 	let openLocationCount = $derived($netAnnotations.filter((a) => !isTerminalStatus(a.status)).length);
 
 
@@ -468,7 +468,7 @@
 	}
 
 	function getMissionTitles(): string[] {
-		return $missions.filter(m => m.status !== 'complete').map(m => m.title);
+		return $missions.filter(m => !isMissionClosed(m.status)).map(m => m.title);
 	}
 
 	function findCheckInByCallsign(callsign: string): NetCheckIn | undefined {
@@ -477,8 +477,8 @@
 
 	function findMissionByTitle(title: string): NetMission | undefined {
 		const lower = title.toLowerCase();
-		return $missions.find(m => m.title.toLowerCase() === lower && m.status !== 'complete')
-			|| $missions.find(m => m.title.toLowerCase().includes(lower) && m.status !== 'complete');
+		return $missions.find(m => m.title.toLowerCase() === lower && !isMissionClosed(m.status))
+			|| $missions.find(m => m.title.toLowerCase().includes(lower) && !isMissionClosed(m.status));
 	}
 
 	function getAnnotationLocation(name: string): { label: string; lat: number; lon: number } | null {
@@ -2200,17 +2200,23 @@
 		recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
 	}
 
-	function handleMissionStatusChange(m: NetMission, status: string) {
+	function handleMissionStatusChange(m: NetMission, status: NetMission['status']) {
 		const net = $activeNet;
 		if (!net) return;
+		const closing = isMissionClosed(status) && !isMissionClosed(m.status);
 		return rosterAction({
 			key: `mission:${m.id}`,
 			what: `change the status of "${m.title}"`,
-			run: () => api.updateMission(net.id, m.id, { status: status as NetMission['status'] }),
+			run: () => api.updateMission(net.id, m.id, { status }),
 			flash: false,
-			okAnnounce: `${m.title}: ${status}`,
-			// Flash the card so the user can follow it after reorder.
-			onSuccess: () => flashMission(m.id)
+			// Closing says how many stations it released; any other move is
+			// visible in place and only announced.
+			okAnnounce: closing ? undefined : `${m.title}: ${missionStatusMeta(status).label}`,
+			onSuccess: (res) => {
+				// Flash the card so the user can follow it after reorder.
+				flashMission(m.id);
+				if (closing) showToast(missionCloseMessage(m.title, status, res.releasedCount ?? 0), 'success', 6000);
+			}
 		});
 	}
 
@@ -2341,7 +2347,7 @@
 
 	// Sort missions: emergency > priority > welfare > routine, then active > open > complete
 	const priorityOrder: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
-	const missionStatusOrder: Record<string, number> = { active: 0, open: 1, complete: 2 };
+	const missionStatusOrder: Record<string, number> = { active: 0, open: 1, complete: 2, cancelled: 2 };
 
 	let sortedMissions = $derived(
 		[...$missions].sort((a, b) => {
@@ -2356,8 +2362,8 @@
 
 	let filteredMissions = $derived(
 		sortedMissions.filter((m) => {
-			if (missionFilter === 'active') return m.status !== 'complete';
-			if (missionFilter === 'complete') return m.status === 'complete';
+			if (missionFilter === 'active') return !isMissionClosed(m.status);
+			if (missionFilter === 'complete') return isMissionClosed(m.status);
 			return true;
 		})
 	);
@@ -2491,8 +2497,8 @@
 		return coords;
 	});
 
-	let activeMissionCount = $derived($missions.filter((m) => m.status !== 'complete').length);
-	let completeMissionCount = $derived($missions.filter((m) => m.status === 'complete').length);
+	let activeMissionCount = $derived($missions.filter((m) => !isMissionClosed(m.status)).length);
+	let completeMissionCount = $derived($missions.filter((m) => isMissionClosed(m.status)).length);
 
 	// While focus is inside the roster, clock-only re-sorts wait: a station
 	// crossing 20 min would otherwise move the card under the operator and the
@@ -2561,7 +2567,7 @@
 	// ---- Roster rows (RosterCard) -------------------------------------------
 	const NO_NOTES: NetNote[] = [];
 	let missionsById = $derived(new Map($missions.map((m) => [m.id, m])));
-	let assignableMissions = $derived($missions.filter((m) => m.status !== 'complete'));
+	let assignableMissions = $derived($missions.filter((m) => !isMissionClosed(m.status)));
 
 	/** Move the one expanded row; the note composer follows the 'note' section. */
 	function setRowOpen(next: RowOpen | null) {
@@ -3192,11 +3198,11 @@
 				<button
 					class="metric metric-missions"
 					onclick={() => { showTab('missions'); missionFilter = $netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'complete' : 'active'; }}
-					aria-label="Missions: {$netMetrics.missionsActive} active, {$netMetrics.missionsDone} done"
-					title={$netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'Open the Missions tab on completed missions' : 'Open the Missions tab'}
+					aria-label="Missions: {$netMetrics.missionsActive} active, {$netMetrics.missionsDone} closed"
+					title={$netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'Open the Missions tab on closed missions' : 'Open the Missions tab'}
 				>
 					<span class="metric-value">{$netMetrics.missionsActive}</span>
-					<span class="metric-label">Missions{#if $netMetrics.missionsDone > 0}<span class="metric-sub"> · {$netMetrics.missionsDone} done</span>{/if}</span>
+					<span class="metric-label">Missions{#if $netMetrics.missionsDone > 0}<span class="metric-sub"> · {$netMetrics.missionsDone} closed</span>{/if}</span>
 				</button>
 			</div>
 		{/if}
@@ -3648,7 +3654,7 @@
 						<button class="cat-chip" class:active={missionFilter === 'all'} aria-pressed={missionFilter === 'all'} onclick={() => (missionFilter = 'all')}>All <span class="cat-chip-count">{$missions.length}</span></button>
 						<button class="cat-chip" class:active={missionFilter === 'active'} aria-pressed={missionFilter === 'active'} onclick={() => (missionFilter = 'active')}>Active <span class="cat-chip-count">{activeMissionCount}</span></button>
 						{#if completeMissionCount > 0}
-							<button class="cat-chip" class:active={missionFilter === 'complete'} aria-pressed={missionFilter === 'complete'} onclick={() => (missionFilter = 'complete')}>Done <span class="cat-chip-count">{completeMissionCount}</span></button>
+							<button class="cat-chip" class:active={missionFilter === 'complete'} aria-pressed={missionFilter === 'complete'} onclick={() => (missionFilter = 'complete')}>Closed <span class="cat-chip-count">{completeMissionCount}</span></button>
 						{/if}
 					</div>
 				</div>
@@ -4036,7 +4042,7 @@
 						<div
 							class="mission-card priority-{m.priority}"
 							style="--mission-edge: {trafficColor(m.priority)}"
-							class:complete={m.status === 'complete'}
+							class:complete={isMissionClosed(m.status)}
 							class:just-moved={recentlyChangedMissionId === m.id}
 							role="article"
 							onmouseenter={() => hoveredMissionId.set(m.id)}
@@ -4090,12 +4096,15 @@
 											tacticalCall={op.tacticalCall}
 											leadTactical={$rideMode}
 											status={op.status}
-											removable={m.status !== 'complete' && $canOperate}
+											removable={!isMissionClosed(m.status) && $canOperate}
 											onRemove={() => unassignOperator(m.id, op.id)}
 										/>
 									{/each}
-									{#if hasNoOperators && m.status !== 'complete'}
+									{#if hasNoOperators && !isMissionClosed(m.status)}
 										<span class="mission-unassigned">No stations assigned</span>
+									{:else if isMissionClosed(m.status) && m.workedBy?.length}
+										<!-- Closing released the stations; the server kept who worked it (owner decision Q3). -->
+										<span class="mission-worked-by">{workedByLine(m.workedBy, $checkIns, $rideMode)}</span>
 									{/if}
 								</div>
 
@@ -4109,7 +4118,7 @@
 													<path d={categoryMeta[annCat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
 												</svg>
 												<span class="mission-ann-label">{ann.label}</span>
-												{#if m.status !== 'complete' && $canOperate}
+												{#if !isMissionClosed(m.status) && $canOperate}
 													<button class="mission-ann-remove" title="Unlink" aria-label="Unlink {ann.label} from {m.title}" onclick={() => handleUnlinkAnnotationFromMission(ann.id, m.id)}><RosterIcon name="close" size={12} /></button>
 												{/if}
 											</div>
@@ -4234,7 +4243,7 @@
 							<div class="mission-action-bar">
 								<span class="mission-status-badge" style="color: {cssVar(missionStatusMeta(m.status).textVar)}">{missionStatusMeta(m.status).label}</span>
 								<span class="bar-spacer"></span>
-								{#if m.status !== 'complete' && $canOperate}
+								{#if !isMissionClosed(m.status) && $canOperate}
 									<button class="bar-btn" class:active={linkingAnnotationMissionId === m.id} aria-expanded={linkingAnnotationMissionId === m.id} aria-label="Link location to {m.title}" onclick={() => { linkingAnnotationMissionId = linkingAnnotationMissionId === m.id ? null : m.id; }}>Link location</button>
 									<button class="bar-btn" class:active={assigningMissionId === m.id} aria-expanded={assigningMissionId === m.id} aria-label="Assign a station to {m.title}" onclick={() => { assigningMissionId = assigningMissionId === m.id ? null : m.id; }}>Assign</button>
 									<button class="bar-btn" class:active={noteMissionId === m.id} aria-expanded={noteMissionId === m.id} aria-label="Add note to {m.title}" onclick={() => { if (noteMissionId === m.id) { closeNoteComposer(); } else { openNoteComposer({ missionId: m.id }); } }}>Add note</button>
@@ -4253,7 +4262,7 @@
 						{#if $missions.length === 0}
 							<p class="empty">{$canOperate ? "No missions yet. Use New mission above." : "No missions yet."}</p>
 						{:else}
-							<p class="empty">No {missionFilter} missions.</p>
+							<p class="empty">No {missionFilter === 'complete' ? 'closed' : missionFilter} missions.</p>
 						{/if}
 					{/if}
 				</div>
@@ -4344,7 +4353,7 @@
 						{@const noteCat = evt.type === 'note' ? parseNoteCategory(evt.summary) : null}
 						{#if evt.type === 'note' && noteCat}
 							<div class="timeline-entry timeline-note">
-								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type)} size={14} /></span>
+								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type, evt.summary)} size={14} /></span>
 								<div class="tl-content">
 									<div class="tl-note-header">
 										<span class="note-tag">{noteCategoryMeta[noteCat]?.label ?? noteCat}</span>
@@ -4355,7 +4364,7 @@
 							</div>
 						{:else}
 							<div class="timeline-entry">
-								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type)} size={14} /></span>
+								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type, evt.summary)} size={14} /></span>
 								<div class="tl-content">
 									<span class="tl-summary">{timelineSummary(evt.type, evt.summary)}</span>
 									<span class="tl-time">{timeAgo(evt.createdAt)}</span>
@@ -6314,6 +6323,12 @@
 		font-size: 0.75rem;
 		color: var(--color-text-muted);
 		font-style: italic;
+	}
+
+	/* Who handled a closed mission: plain text, muted like the closed card. */
+	.mission-worked-by {
+		font-size: var(--roster-t-meta);
+		color: var(--color-text-muted);
 	}
 
 	/* Shell for the annotation-link picker, the one picker left in this file.

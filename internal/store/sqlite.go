@@ -17,7 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 33
+const currentSchemaVersion = 34
 
 // SQLiteStore implements Store using modernc.org/sqlite.
 type SQLiteStore struct {
@@ -272,6 +272,12 @@ func (s *SQLiteStore) migrate() error {
 	if version < 33 {
 		if err := s.migrateV33(); err != nil {
 			return fmt.Errorf("migrate v33: %w", err)
+		}
+	}
+
+	if version < 34 {
+		if err := s.migrateV34(); err != nil {
+			return fmt.Errorf("migrate v34: %w", err)
 		}
 	}
 
@@ -1729,12 +1735,21 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 		lon = sql.NullFloat64{Float64: *m.Lon, Valid: true}
 	}
 
-	_, err := s.db.Exec(`
+	workedBy := m.WorkedBy
+	if workedBy == nil {
+		workedBy = []string{}
+	}
+	wb, err := json.Marshal(workedBy)
+	if err != nil {
+		return fmt.Errorf("marshal worked_by: %w", err)
+	}
+
+	_, err = s.db.Exec(`
 		INSERT OR REPLACE INTO net_missions
-			(id, net_id, title, description, priority, status, assigned_to, location, lat, lon, created_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, net_id, title, description, priority, status, assigned_to, location, lat, lon, created_at, completed_at, worked_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.NetID, m.Title, m.Description, m.Priority,
-		m.Status, "", m.Location, lat, lon, m.CreatedAt.UTC(), completedAt,
+		m.Status, "", m.Location, lat, lon, m.CreatedAt.UTC(), completedAt, string(wb),
 	)
 	if err != nil {
 		return fmt.Errorf("save net mission: %w", err)
@@ -1745,7 +1760,7 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 	rows, err := s.db.Query(`
 		SELECT id, net_id, title, description, priority, status,
-		       location, lat, lon, created_at, completed_at
+		       location, lat, lon, created_at, completed_at, worked_by
 		FROM net_missions WHERE net_id = ? ORDER BY created_at ASC`, netID)
 	if err != nil {
 		return nil, fmt.Errorf("query net missions: %w", err)
@@ -1758,12 +1773,22 @@ func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 		var createdAt string
 		var completedAt sql.NullString
 		var lat, lon sql.NullFloat64
+		var workedBy string
 
 		if err := rows.Scan(
 			&m.ID, &m.NetID, &m.Title, &m.Description, &m.Priority,
-			&m.Status, &m.Location, &lat, &lon, &createdAt, &completedAt,
+			&m.Status, &m.Location, &lat, &lon, &createdAt, &completedAt, &workedBy,
 		); err != nil {
 			return nil, fmt.Errorf("scan net mission: %w", err)
+		}
+		m.WorkedBy = []string{}
+		if workedBy != "" {
+			if err := json.Unmarshal([]byte(workedBy), &m.WorkedBy); err != nil {
+				return nil, fmt.Errorf("unmarshal net mission worked_by: %w", err)
+			}
+			if m.WorkedBy == nil {
+				m.WorkedBy = []string{}
+			}
 		}
 		if lat.Valid {
 			m.Lat = &lat.Float64
@@ -5278,6 +5303,28 @@ func (s *SQLiteStore) migrateV33() error {
 		return fmt.Errorf("clear schema version: %w", err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 33); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV34 lets a closed mission remember who worked it: the callsigns
+// on the mission when it was marked Done or Cancelled, kept after closing
+// releases them (a JSON string list, '[]' for every existing row).
+func (s *SQLiteStore) migrateV34() error {
+	var present int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='net_missions'`).Scan(&present); err != nil {
+		return fmt.Errorf("migrate v34 check net_missions table: %w", err)
+	}
+	if present > 0 {
+		if _, err := s.db.Exec(`ALTER TABLE net_missions ADD COLUMN worked_by TEXT NOT NULL DEFAULT '[]'`); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("migrate v34: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 34); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
 	}
 	return nil

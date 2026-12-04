@@ -19,6 +19,39 @@ const (
 	OpReleased  = "released"
 )
 
+// Mission statuses. Open and active (shown as "In progress") are live;
+// complete ("Done") and cancelled are closed. The server owns the moves
+// between open and active: the first station assigned starts a mission and
+// the last one removed puts it back to open. Closing releases its stations.
+const (
+	MissionOpen      = "open"
+	MissionActive    = "active"
+	MissionComplete  = "complete"
+	MissionCancelled = "cancelled"
+)
+
+var validMissionStatuses = map[string]bool{
+	MissionOpen: true, MissionActive: true, MissionComplete: true, MissionCancelled: true,
+}
+
+// ValidMissionStatus reports whether s is one of the four stored mission
+// statuses. Matching is exact: the frontend sends the stored values.
+func ValidMissionStatus(s string) bool { return validMissionStatuses[s] }
+
+// MissionClosed reports whether a mission status is terminal (Done or
+// Cancelled): its stations are released and it no longer needs anyone.
+func MissionClosed(s string) bool { return s == MissionComplete || s == MissionCancelled }
+
+// ReleasedStation is one station taken off a mission when it closed: the
+// status it had and the one it was left with, so a client can say "3
+// stations released" and undo the close exactly.
+type ReleasedStation struct {
+	CheckInID   string `json:"checkInId"`
+	Callsign    string `json:"callsign"`
+	PriorStatus string `json:"priorStatus"`
+	Status      string `json:"status"`
+}
+
 // Traffic precedence.
 const (
 	TrafficNone      = "none"

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { trafficColor } from '#lib/rosterMeta.js';
+	import { isMissionClosed } from '#lib/missionMeta.js';
 	import { api } from '#lib/api.js';
 	import { canPlot, canOperate } from '#lib/stores/session.js';
 	import { beaconPath } from '#lib/stores/paths.js';
@@ -920,7 +921,7 @@
 										{/if}
 									{/each}
 									{#if $canPlot && $activeNet && !isTerminalStatus(ann.status)}
-										{@const availableMissions = $netMissions.filter((m) => m.status !== 'complete' && !ann.missionIds?.includes(m.id))}
+										{@const availableMissions = $netMissions.filter((m) => !isMissionClosed(m.status) && !ann.missionIds?.includes(m.id))}
 										{#if availableMissions.length > 0}
 											<button class="add-mission-btn" onclick={(e) => toggleAddMissionPicker(ann.id, e)}>+ Mission</button>
 										{/if}
@@ -935,7 +936,7 @@
 										</button>
 									{/if}
 									{#if $canPlot && $activeNet && !isTerminalStatus(ann.status)}
-										{@const availableMissions = $netMissions.filter((m) => m.status !== 'complete')}
+										{@const availableMissions = $netMissions.filter((m) => !isMissionClosed(m.status))}
 										{#if availableMissions.length > 0}
 											<button class="add-mission-btn" onclick={(e) => toggleAddMissionPicker(ann.id, e)}>+ Add to mission</button>
 										{/if}
@@ -946,14 +947,14 @@
 								<!-- svelte-ignore a11y_no_static_element_interactions -->
 								<!-- svelte-ignore a11y_click_events_have_key_events -->
 								<div class="add-mission-picker" onclick={(e) => e.stopPropagation()}>
-									{#each $netMissions.filter((m) => m.status !== 'complete' && !ann.missionIds?.includes(m.id)) as m}
+									{#each $netMissions.filter((m) => !isMissionClosed(m.status) && !ann.missionIds?.includes(m.id)) as m}
 										<button class="add-mission-option" onclick={(e) => handleAddToMission(ann, m.id, e)}>
 											<span class="mission-chip-dot" style="background: {trafficColor(m.priority)}"></span>
 											<span class="add-mission-title">{m.title}</span>
 											<span class="add-mission-status">{m.status}</span>
 										</button>
 									{/each}
-									{#if $netMissions.filter((m) => m.status !== 'complete' && !ann.missionIds?.includes(m.id)).length === 0}
+									{#if $netMissions.filter((m) => !isMissionClosed(m.status) && !ann.missionIds?.includes(m.id)).length === 0}
 										<span class="add-mission-empty">No available missions</span>
 									{/if}
 								</div>

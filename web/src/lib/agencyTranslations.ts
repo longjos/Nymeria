@@ -24,6 +24,7 @@ export const missionStatusLabels: Record<MissionStatus, string> = {
 	open:     'Reported',
 	active:   'In Progress',
 	complete: 'Resolved',
+	cancelled: 'Cancelled',
 };
 
 /** Returns a human-friendly name for a check-in (prefer tactical call > operator name > callsign). */

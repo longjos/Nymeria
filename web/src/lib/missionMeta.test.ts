@@ -2,7 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { NetCheckIn, NetMission } from './types';
-import { MISSION_STATUSES, MISSION_STATUS_META, missionStatusMeta, missionElapsed, checkInsByMission } from './missionMeta';
+import {
+	MISSION_STATUSES,
+	MISSION_STATUS_META,
+	missionStatusMeta,
+	missionElapsed,
+	checkInsByMission,
+	isMissionClosed,
+	missionCloseMessage,
+	workedByLine
+} from './missionMeta';
 
 const appCss = readFileSync(fileURLToPath(new URL('../app.css', import.meta.url)), 'utf8');
 const definedTokens = new Set([...appCss.matchAll(/^\s*(--[a-z0-9-]+)\s*:/gm)].map((m) => m[1]));
@@ -19,8 +28,22 @@ describe('mission status words and colours', () => {
 		expect(MISSION_STATUS_META.active.textVar).toBe('--status-working-text');
 	});
 
-	it('complete reads "Done", matching the Done filter', () => {
-		expect(MISSION_STATUS_META.complete.label).toBe('Done');
+	it('the four stored statuses, in lifecycle order', () => {
+		expect(MISSION_STATUSES).toEqual(['open', 'active', 'complete', 'cancelled']);
+	});
+
+	it.each([
+		['open', 'Open'],
+		['active', 'In progress'],
+		['complete', 'Done'],
+		['cancelled', 'Cancelled']
+	])('%s reads "%s" (review M25: "Active" collided with the filter)', (s, label) => {
+		expect(missionStatusMeta(s).label).toBe(label);
+	});
+
+	it('closed statuses are muted: a finished job asks nothing of NCS', () => {
+		expect(MISSION_STATUS_META.complete.textVar).toBe('--color-text-muted');
+		expect(MISSION_STATUS_META.cancelled.textVar).toBe('--color-text-muted');
 	});
 
 	it('no mission status is red', () => {
@@ -80,5 +103,53 @@ describe('checkInsByMission: one pass for every mission card (review F29)', () =
 	it('copes with a missing missionIds list', () => {
 		const odd = { id: 'x', callsign: 'X', status: 'available' } as NetCheckIn;
 		expect(checkInsByMission([odd]).size).toBe(0);
+	});
+});
+
+describe('isMissionClosed: Done and Cancelled are both closed', () => {
+	it.each([
+		['open', false],
+		['active', false],
+		['complete', true],
+		['cancelled', true],
+		['paused', false]
+	])('%s → %s', (status, want) => {
+		expect(isMissionClosed(status)).toBe(want);
+	});
+});
+
+describe('missionCloseMessage: the toast when a mission closes (owner decision Q4)', () => {
+	it.each([
+		['complete', 3, 'Done: Relocate water · 3 stations released'],
+		['complete', 1, 'Done: Relocate water · 1 station released'],
+		['complete', 0, 'Done: Relocate water'],
+		['cancelled', 2, 'Cancelled: Relocate water · 2 stations released'],
+		['cancelled', 0, 'Cancelled: Relocate water']
+	])('%s with %i released → %j', (status, n, want) => {
+		expect(missionCloseMessage('Relocate water', status, n)).toBe(want);
+	});
+});
+
+describe('workedByLine: who handled a closed mission (owner decision Q3)', () => {
+	const roster = [
+		{ id: 'a', callsign: 'N4MED', tacticalCall: 'Medic 1', status: 'available' },
+		{ id: 'b', callsign: 'W4RST', status: 'released' }
+	] as NetCheckIn[];
+
+	it('names the stations by the roster identity, tactical first in ride nets', () => {
+		expect(workedByLine(['N4MED', 'W4RST'], roster, true)).toBe('Worked by Medic 1, W4RST');
+	});
+
+	it('callsign first in other nets', () => {
+		expect(workedByLine(['N4MED'], roster, false)).toBe('Worked by N4MED');
+	});
+
+	it('a callsign no longer on the roster is shown as stored', () => {
+		expect(workedByLine(['K4GONE'], roster, true)).toBe('Worked by K4GONE');
+	});
+
+	it('nothing to say when nobody worked it, or the list is missing', () => {
+		expect(workedByLine([], roster, true)).toBe('');
+		expect(workedByLine(undefined, roster, true)).toBe('');
 	});
 });
