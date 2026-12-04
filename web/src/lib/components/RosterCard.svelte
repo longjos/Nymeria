@@ -199,36 +199,17 @@
 		};
 	});
 
-	// ---- Status: pill + menu; focus stays on the pill after the change ----
-	let pendingStatus = $state<OperatorStatus | null>(null);
-
+	// ---- Status: pill + menu ----
+	// After a successful change the panel keeps the NCS's place: the row may
+	// move to another section (and remount), so NetControlPanel focuses the
+	// new row's pill, scrolls it into view and flashes it once the status
+	// lands. A failed change leaves focus here on the pill.
 	async function chooseStatus(st: OperatorStatus) {
 		closeMenu(true);
 		if (st === ci.status) return;
-		pendingStatus = st;
 		const ok = await actions.setStatus(st);
-		if (!ok) {
-			pendingStatus = null;
-			pillEl?.focus();
-			return;
-		}
-		// The row may already show the new status (fast socket) or get it shortly.
-		setTimeout(() => {
-			if (pendingStatus === st) pendingStatus = null;
-		}, 3000);
+		if (!ok) pillEl?.focus();
 	}
-
-	// When the new status lands, the row may have moved in the list (a keyed
-	// move drops focus): put focus back on the pill and bring the row into view.
-	$effect(() => {
-		if (!pendingStatus || ci.status !== pendingStatus) return;
-		pendingStatus = null;
-		void tick().then(() => {
-			pillEl?.focus({ preventScroll: true });
-			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-			rowEl?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
-		});
-	});
 
 	// ---- ⋯ menu ----
 	async function chooseMore(item: RowMenuId) {
@@ -765,8 +746,8 @@
 	/* ---- Row ------------------------------------------------------------- */
 	.rr {
 		position: relative;
-		/* Clear the sticky command bar when a row is scrolled into view. */
-		scroll-margin-top: calc(var(--roster-cmd-height, 0px) + var(--space-sm));
+		/* Clear the sticky command bar and section header when a row is scrolled into view. */
+		scroll-margin-top: calc(var(--roster-cmd-height, 0px) + var(--roster-group-height, 0px) + var(--space-sm));
 		padding: var(--space-xs) var(--space-md);
 		border-bottom: 1px solid var(--color-hairline);
 		display: flex;

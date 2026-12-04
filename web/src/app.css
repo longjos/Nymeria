@@ -191,6 +191,9 @@
 	--control-h-row: 28px;
 	/* The roster row's status edge: full row height. */
 	--roster-edge-w: 6px;
+	/* Sticky roster section header (review §3.1 F). Rows scroll clear of it
+	   (RosterCard scroll-margin-top). Coarse pointers use --control-h-coarse. */
+	--roster-group-height: 28px;
 
 	/* NWS alert tiers (internal/wxalert) alias the semantic trio; deliberately
 	   NOT new hues. "wx-warning" is RED (--color-error). "--color-warning"

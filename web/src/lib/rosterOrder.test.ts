@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { NetCheckIn, NetMission } from './types';
-import { rosterPriority, sortRoster, computeNetMetrics, attentionItemsAt, rosterSortNow, mergeAttention, attentionTone, type AttentionItem } from './rosterOrder';
+import { computeNetMetrics, attentionItemsAt, rosterSortNow, mergeAttention, attentionTone, type AttentionItem } from './rosterOrder';
+import { groupRoster } from './rosterGroups';
 
 const NOW = Date.parse('2026-12-04T15:00:00Z');
 const MIN = 60_000;
@@ -18,29 +19,11 @@ function ci(callsign: string, over: Partial<NetCheckIn> = {}): NetCheckIn {
 const mission = (status: NetMission['status']) => ({ id: `m${++seq}`, status }) as NetMission;
 const calls = (list: NetCheckIn[]) => list.map((c) => c.callsign);
 
-describe('rosterPriority', () => {
-	it('orders missing > emergency > stale > available > working > standing by > out', () => {
-		const order = [
-			ci('MISS', { status: 'missing', lastHeard: ago(40 * MIN) }),
-			ci('EMRG', { traffic: 'emergency', status: 'onscene' }),
-			ci('STALE', { status: 'onscene', lastHeard: ago(21 * MIN) }),
-			ci('AVAIL'),
-			ci('ASGN', { status: 'assigned' }),
-			ci('SCENE', { status: 'onscene' }),
-			ci('BRB', { status: 'brb' }),
-			ci('OUT', { status: 'released', lastHeard: ago(90 * MIN) })
-		].map((c) => rosterPriority(c, NOW));
-		expect(order).toEqual([...order].sort((a, b) => a - b));
-		expect(new Set(order).size).toBe(order.length);
-	});
+/** The roster's row order: sections in order, alphabetical inside (lib/rosterGroups.ts). */
+const sortRoster = (list: NetCheckIn[], now: number) =>
+	groupRoster(list, { now, leadTactical: false, warningIds: new Set() }).flatMap((g) => g.rows);
 
-	it('a checked-out station never ranks as stale', () => {
-		expect(rosterPriority(ci('OUT', { status: 'released', lastHeard: ago(90 * MIN) }), NOW))
-			.toBeGreaterThan(rosterPriority(ci('BRB', { status: 'brb' }), NOW));
-	});
-});
-
-describe('sortRoster with an injected clock', () => {
+describe('roster order with an injected clock', () => {
 	// QUIET was last heard 9 min before NOW; the other two are heard again
 	// (lastHeard = the clock) at every step, so only QUIET ages.
 	const at = (plus: number) => [
@@ -52,22 +35,17 @@ describe('sortRoster with an injected clock', () => {
 	it.each([
 		[0, ['FRESH', 'QUIET', 'ASGN']], // 9 min
 		[2, ['FRESH', 'QUIET', 'ASGN']], // 11 min: aging, not yet stale
-		[12, ['QUIET', 'FRESH', 'ASGN']], // 21 min: stale moves to the top
-		[22, ['QUIET', 'FRESH', 'ASGN']] // 31 min: overdue, still in the stale group
+		[12, ['QUIET', 'FRESH', 'ASGN']], // 21 min: stale moves to Needs attention
+		[22, ['QUIET', 'FRESH', 'ASGN']] // 31 min: overdue, still Needs attention
 	] as const)('+%i min → %j', (plus, expected) => {
 		expect(calls(sortRoster(at(plus), NOW + plus * MIN))).toEqual(expected);
 	});
 
-	it('re-sorts on the clock alone: same array, no store write', () => {
+	it('regroups on the clock alone: same array, no store write', () => {
 		const list = [ci('FRESH', { lastHeard: ago(0) }), ci('QUIET', { lastHeard: ago(9 * MIN) })];
 		expect(calls(sortRoster(list, NOW))).toEqual(['FRESH', 'QUIET']);
 		expect(calls(sortRoster(list, NOW + 12 * MIN))).toEqual(['QUIET', 'FRESH']);
 		expect(calls(list)).toEqual(['FRESH', 'QUIET']); // input untouched
-	});
-
-	it('keeps the incoming order inside a priority', () => {
-		const a = ci('AAA'), b = ci('BBB'), c = ci('CCC');
-		expect(calls(sortRoster([c, a, b], NOW))).toEqual(['CCC', 'AAA', 'BBB']);
 	});
 });
 
@@ -138,7 +116,7 @@ describe('rosterSortNow: a clock tick never moves the row the operator is workin
 	];
 	const later = NOW + 2 * MIN; // QUIET is now 21 min: stale
 
-	it('with nothing held, sorts by the live clock', () => {
+	it('with nothing held, groups by the live clock', () => {
 		expect(rosterSortNow(later, null)).toBe(later);
 		expect(calls(sortRoster(list, rosterSortNow(later, null)))).toEqual(['QUIET', 'FRESH', 'ASGN']);
 	});
@@ -148,7 +126,7 @@ describe('rosterSortNow: a clock tick never moves the row the operator is workin
 		expect(calls(sortRoster(list, rosterSortNow(later, NOW)))).toEqual(['FRESH', 'QUIET', 'ASGN']);
 	});
 
-	it('while held, a data change still re-sorts', () => {
+	it('while held, a status change still moves its row', () => {
 		const changed = list.map((c) => (c.callsign === 'FRESH' ? { ...c, status: 'onscene' as const } : c));
 		expect(calls(sortRoster(changed, rosterSortNow(later, NOW)))).toEqual(['QUIET', 'ASGN', 'FRESH']);
 	});

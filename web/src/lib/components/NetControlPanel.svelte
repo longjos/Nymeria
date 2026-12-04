@@ -27,7 +27,8 @@
 	import { showToast, announce } from '#lib/stores/toast.js';
 	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS } from '#lib/rosterAction.js';
 	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
-	import { sortRoster, rosterSortNow, attentionTone } from '#lib/rosterOrder.js';
+	import { rosterSortNow, attentionTone } from '#lib/rosterOrder.js';
+	import { groupRoster, groupTone, readGroupOpen, writeGroupOpen, rosterGroupOf, type RosterGroupId } from '#lib/rosterGroups.js';
 	import {
 		NO_FILTER, isFiltered, toggleStatusFilter, toggleCategoryFilter, statusFilterFromSitBoard,
 		applyRosterFilter, filterCount, filterDescription, categoryChips, showCategoryRow,
@@ -926,14 +927,101 @@
 	async function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus): Promise<boolean> {
 		const net = $activeNet;
 		if (!net || newStatus === ci.status) return false;
+		// The neighbour below (or above) takes focus if a filter hides the moved row.
+		const neighbourId = rowNeighbourId(ci.id);
 		const r = await rosterAction({
 			key: ci.id,
 			what: `change ${ci.callsign}'s status`,
 			run: () => api.updateCheckIn(net.id, ci.id, { status: newStatus }),
+			// The flash waits for the row to land in its new section (followStatus).
+			flash: false,
 			okAnnounce: `${ciLabel(ci)}: ${statusLabel(newStatus)}`
 		});
-		return r.status === 'ok';
+		if (r.status !== 'ok') return false;
+		startFollow({ id: ci.id, status: newStatus, neighbourId, checkout: false });
+		return true;
 	}
+
+	/** The row after (else before) this one on screen: it takes focus if the row leaves view. */
+	function rowNeighbourId(id: string): string | null {
+		const order = rosterRowOrder;
+		const at = order.findIndex((c) => c.id === id);
+		return (order[at + 1] ?? order[at - 1])?.id ?? null;
+	}
+
+	function startFollow(f: FollowStatus) {
+		followStatus = f;
+		if (followTimer) clearTimeout(followTimer);
+		// The new status arrives over the socket; if it never does, still confirm.
+		followTimer = setTimeout(() => {
+			if (followStatus?.id === f.id) {
+				followStatus = null;
+				void flashCheckIn(f.id);
+			}
+		}, 4000);
+	}
+
+	// ---- Keep your place after a status change (review F6) -------------------
+	// A status change can move the row to another section, which remounts it,
+	// so the row itself can't hold on to focus. When the new status lands:
+	// after tick(), focus the row's status pill, scroll it into view
+	// (block 'nearest', clear of the sticky command bar and section header)
+	// and flash it. If a filter (or the collapsed Checked out section) now
+	// hides it, say so and focus its neighbour. Focus only moves if the NCS
+	// hasn't moved on: it is on <body> (the row remounted) or still in the row.
+	type FollowStatus = { id: string; status: OperatorStatus; neighbourId: string | null; checkout: boolean };
+	let followStatus = $state<FollowStatus | null>(null);
+	let followTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function focusIsFree(rowId: string): boolean {
+		const a = document.activeElement;
+		if (!a || a === document.body) return true;
+		return a.closest<HTMLElement>('.operator-card')?.dataset.id === rowId;
+	}
+
+	$effect(() => {
+		const f = followStatus;
+		if (!f) return;
+		const ci = $checkIns.find((c) => c.id === f.id);
+		if (!ci || ci.status !== f.status) return;
+		followStatus = null;
+		if (followTimer) { clearTimeout(followTimer); followTimer = null; }
+		const filteredOut = !displayedCheckIns.some((c) => c.id === f.id);
+		const collapsed = f.checkout && !isGroupOpen('out');
+		void tick().then(() => {
+			const free = focusIsFree(f.id);
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
+			if (!filteredOut && !collapsed) {
+				const row = document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(f.id)}"]`);
+				// A checked-out row has no pill: its Check back in button holds the place.
+				const own =
+					row?.querySelector<HTMLElement>('button.rr-pill') ??
+					row?.querySelector<HTMLElement>('.rr-id') ??
+					row?.querySelector<HTMLElement>('button');
+				if (free) {
+					own?.focus({ preventScroll: true });
+					row?.scrollIntoView({ behavior, block: 'nearest' });
+				}
+				void flashCheckIn(f.id);
+				if (own || !free) return;
+			}
+			if (filteredOut || collapsed) {
+				announce(
+					filteredOut
+						? `${ciLabel(ci)} is now ${statusLabel(f.status)}. The filter (${filterDescription(rosterFilter)}) hides it.`
+						: `${ciLabel(ci)} checked out; in Checked out (collapsed).`
+				);
+			}
+			if (!free) return;
+			const next = f.neighbourId
+				? document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(f.neighbourId)}"]`)
+				: null;
+			const target = next?.querySelector<HTMLElement>('.rr-id') ?? quickAddRef;
+			target?.focus({ preventScroll: true });
+			next?.scrollIntoView({ behavior, block: 'nearest' });
+		});
+	});
 
 	function handleTrafficChange(ci: NetCheckIn, newTraffic: TrafficType, el?: HTMLSelectElement) {
 		const net = $activeNet;
@@ -962,9 +1050,12 @@
 	async function handleCheckOut(ci: NetCheckIn) {
 		if (!$activeNet || rosterBusy.has(ci.id)) return;
 		const label = ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign;
+		// Checked out usually starts collapsed, so the row leaves view: keep the place (review F6).
+		const neighbourId = rowNeighbourId(ci.id);
 		setRosterBusy(ci.id, true);
 		try {
 			await api.checkOut($activeNet.id, ci.id);
+			startFollow({ id: ci.id, status: 'released', neighbourId, checkout: true });
 			showToast(`${label} checked out.`, 'info', 8000, { label: 'Undo', run: () => void handleReCheckIn(ci) });
 		} catch (e) {
 			showToast(`Couldn't check ${ci.callsign} out: ${e instanceof Error ? e.message : 'try again'}`, 'error', 6000);
@@ -1066,6 +1157,8 @@
 			rosterFilter = NO_FILTER;
 			announce(`Filter cleared to show ${ci.callsign}`);
 		}
+		const group = rosterGroupOf(ci, rosterSortNow($ageClock, sortHeldAt), $weatherCheckInIds.has(ci.id));
+		if (!isGroupOpen(group)) setGroupOpen(group, true);
 		await tick();
 		const el = document.querySelector(`.operator-card[data-callsign="${ci.callsign}"]`);
 		if (el) {
@@ -2277,7 +2370,6 @@
 		const next = e.relatedTarget as Node | null;
 		if (!next || !root.contains(next)) sortHeldAt = null;
 	}
-	let sortedCheckIns = $derived(sortRoster($checkIns, rosterSortNow($ageClock, sortHeldAt)));
 
 	// SitBoard's "Needs attention" stations: the Attention metric counts them
 	// and the Attention filter shows them, so the three always agree.
@@ -2296,9 +2388,37 @@
 	// station going quiet joins it on the tick.
 	let displayedCheckIns = $derived(
 		// A checked-out station shows once, and not at all once it is back.
-		applyRosterFilter(rosterVisible(sortedCheckIns), rosterFilter, $ageClock, attentionIds)
+		applyRosterFilter(rosterVisible($checkIns), rosterFilter, $ageClock, attentionIds)
 	);
 	let rosterFiltered = $derived(isFiltered(rosterFilter));
+
+	// ---- Roster sections (review F25) ----------------------------------------
+	// Needs attention / Available / Working / Standing by / Checked out, each
+	// alphabetical by the identity the row leads with (lib/rosterGroups.ts).
+	// Section membership reads the held sort clock, so a station crossing
+	// 20 min while the NCS works in the roster waits for focus to leave.
+	let rosterSections = $derived(
+		groupRoster(displayedCheckIns, {
+			now: rosterSortNow($ageClock, sortHeldAt),
+			leadTactical: $rideMode,
+			warningIds: $weatherCheckInIds
+		})
+	);
+	/** The flat row order on screen (open sections in order), for neighbours. */
+	let rosterRowOrder = $derived(rosterSections.flatMap((g) => (isGroupOpen(g.id) ? g.rows : [])));
+
+	function groupStorage(): Storage | null {
+		try { return globalThis.localStorage ?? null; } catch { return null; }
+	}
+	/** Open state of the collapsible sections (Checked out), remembered across reloads. */
+	let groupOpen = $state<Partial<Record<RosterGroupId, boolean>>>({ out: readGroupOpen('out', groupStorage()) });
+	function isGroupOpen(id: RosterGroupId): boolean {
+		return groupOpen[id] ?? true;
+	}
+	function setGroupOpen(id: RosterGroupId, open: boolean) {
+		groupOpen = { ...groupOpen, [id]: open };
+		writeGroupOpen(id, open, groupStorage());
+	}
 
 	// ---- Roster rows (RosterCard) -------------------------------------------
 	const NO_NOTES: NetNote[] = [];
@@ -3230,34 +3350,70 @@
 					</div>
 				{/snippet}
 
-				<div class="roster" onfocusin={rosterFocusIn} onfocusout={rosterFocusOut}>
-					{#each displayedCheckIns as ci (ci.id)}
-						{@const phone = $phoneBook.forCheckIn(ci.id)}
-						{@const holder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
-						<RosterCard
-							{ci}
-							now={$ageClock}
-							netId={$activeNet?.id ?? ''}
-							leadTactical={$rideMode}
-							canOperate={$canOperate}
-							{phone}
-							phoneHolder={phone && holder && holderDiffers(holder, ci) ? phone.holder : null}
-							phoneFallback={phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
-							missions={(ci.missionIds ?? []).map((mid) => missionsById.get(mid)).filter((mm) => !!mm)}
-							assignable={assignableMissions}
-							notes={$notesByCheckIn.get(ci.id) ?? NO_NOTES}
-							pinned={isPinned(ci.callsign)}
-							inWarning={$weatherCheckInIds.has(ci.id)}
-							busy={rosterBusy.has(ci.id)}
-							highlighted={highlightedCheckInId === ci.id}
-							missionHighlighted={$highlightedCheckIns.has(ci.id)}
-							hoveredMissionId={$hoveredMissionId}
-							section={rowOpen?.id === ci.id ? rowOpen.section : null}
-							canCheckBackIn={ci.status === 'released' && canCheckBackIn(ci, $checkIns)}
-							checkedOutText={checkedOutLabel(ci)}
-							actions={rowActions(ci)}
-							noteComposer={rowNoteComposer}
-						/>
+				<!-- One roster row; rendered by each section below. -->
+				{#snippet rosterRow(ci: NetCheckIn)}
+					{@const phone = $phoneBook.forCheckIn(ci.id)}
+					{@const holder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
+					<RosterCard
+						{ci}
+						now={$ageClock}
+						netId={$activeNet?.id ?? ''}
+						leadTactical={$rideMode}
+						canOperate={$canOperate}
+						{phone}
+						phoneHolder={phone && holder && holderDiffers(holder, ci) ? phone.holder : null}
+						phoneFallback={phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
+						missions={(ci.missionIds ?? []).map((mid) => missionsById.get(mid)).filter((mm) => !!mm)}
+						assignable={assignableMissions}
+						notes={$notesByCheckIn.get(ci.id) ?? NO_NOTES}
+						pinned={isPinned(ci.callsign)}
+						inWarning={$weatherCheckInIds.has(ci.id)}
+						busy={rosterBusy.has(ci.id)}
+						highlighted={highlightedCheckInId === ci.id}
+						missionHighlighted={$highlightedCheckIns.has(ci.id)}
+						hoveredMissionId={$hoveredMissionId}
+						section={rowOpen?.id === ci.id ? rowOpen.section : null}
+						canCheckBackIn={ci.status === 'released' && canCheckBackIn(ci, $checkIns)}
+						checkedOutText={checkedOutLabel(ci)}
+						actions={rowActions(ci)}
+						noteComposer={rowNoteComposer}
+					/>
+				{/snippet}
+
+				<!-- F: sections with sticky headers and counts (review F25). Alphabetical
+				     inside each, so only a status (or attention) change moves a row. -->
+				<div class="roster" class:roster--no-cmd={!$canOperate} onfocusin={rosterFocusIn} onfocusout={rosterFocusOut}>
+					{#each rosterSections as g (g.id)}
+						{@const open = isGroupOpen(g.id)}
+						{@const tone = g.id === 'attention' ? groupTone(g.rows, $ageClock) : 'neutral'}
+						<section class="roster-group rg-{g.id}" aria-labelledby="rg-h-{g.id}">
+							<h3 class="rg-head" id="rg-h-{g.id}">
+								{#if g.collapsible}
+									<button
+										class="rg-toggle"
+										aria-expanded={open}
+										aria-controls="rg-rows-{g.id}"
+										aria-label="{g.label}, {g.count} station{g.count === 1 ? '' : 's'}. {open ? 'Hide' : 'Show'}"
+										onclick={() => setGroupOpen(g.id, !open)}
+									>
+										<svg class="rg-chevron" class:open width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+										<span class="rg-label">{g.label}</span>
+										<span class="rg-count">{g.count}</span>
+									</button>
+								{:else}
+									<span class="rg-label">{g.label}</span>
+									<span class="rg-count rg-count--{tone}">{g.count}<span class="sr-only">{g.count === 1 ? ' station' : ' stations'}</span></span>
+								{/if}
+							</h3>
+							<!-- Always rendered so the toggle's aria-controls resolves; rows mount only when open. -->
+							<div class="rg-rows" id="rg-rows-{g.id}" hidden={!open}>
+								{#if open}
+									{#each g.rows as ci (ci.id)}
+										{@render rosterRow(ci)}
+									{/each}
+								{/if}
+							</div>
+						</section>
 					{/each}
 					{#if $checkIns.length === 0}
 						<div class="roster-empty">
@@ -4912,6 +5068,82 @@
 	.roster {
 		padding: 0;
 		container: roster / inline-size;
+	}
+
+	/* Observers have no sticky command bar: headers stick at the top. */
+	.roster--no-cmd {
+		--roster-cmd-height: 0px;
+	}
+
+	.rg-head {
+		position: sticky;
+		top: var(--roster-cmd-height);
+		z-index: calc(var(--z-roster-sticky) - 1);
+		box-sizing: border-box;
+		height: var(--roster-group-height);
+		margin: 0;
+		padding: 0 var(--space-md);
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		background: var(--color-bg);
+		border-bottom: 1px solid var(--color-hairline);
+		font-size: var(--roster-t-tag);
+		font-weight: 700;
+		letter-spacing: var(--roster-tag-tracking);
+		text-transform: uppercase;
+		color: var(--color-text-muted);
+	}
+
+	.rg-count {
+		min-width: 1.5em;
+		padding: 0 var(--space-xs);
+		border-radius: var(--radius-full);
+		background: var(--color-raised-strong);
+		color: var(--color-text);
+		font-variant-numeric: tabular-nums;
+		text-align: center;
+		letter-spacing: 0;
+		line-height: 1.6;
+	}
+	.rg-count--alert { color: var(--color-error-text); }
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+	.rg-count--caution { color: var(--color-warning); }
+
+	/* The Checked out header is a toggle spanning the header. */
+	.rg-toggle {
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		width: calc(100% + 2 * var(--space-md));
+		height: 100%;
+		margin: 0 calc(-1 * var(--space-md));
+		padding: 0 var(--space-md);
+		background: none;
+		border: none;
+		font: inherit;
+		letter-spacing: inherit;
+		text-transform: inherit;
+		color: inherit;
+		cursor: pointer;
+	}
+	.rg-toggle:hover { color: var(--color-text); background: var(--color-raised); }
+	.rg-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+	.rg-chevron { flex-shrink: 0; transition: transform var(--duration-fast); }
+	.rg-chevron.open { transform: rotate(90deg); }
+
+	@media (pointer: coarse) {
+		.rg-out { --roster-group-height: var(--control-h-coarse); }
 	}
 
 	.pin-age.stale-yellow { color: var(--color-age-quiet); }

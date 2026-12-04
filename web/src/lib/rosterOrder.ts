@@ -1,31 +1,11 @@
-// Roster logic that depends on the clock: the urgency sort, the metrics bar
-// counts, the metrics filter and SitBoard's "Needs attention" list. Pure, with
-// `now` injected, so stores/netcontrol.ts can derive them from the ticking
-// `ageClock` and a station going quiet changes its group, the Stale count and
-// the filter without any check-in being written.
+// Roster logic that depends on the clock: the held sort clock (the sections
+// themselves live in rosterGroups.ts), the metrics bar counts, the metrics
+// filter and SitBoard's "Needs attention" list. Pure, with `now` injected, so
+// stores/netcontrol.ts can derive them from the ticking `ageClock` and a
+// station going quiet changes its section, the Stale count and the filter
+// without any check-in being written.
 import type { NetCheckIn, NetMission } from './types';
 import { isStaleCheckIn, minutesSince, staleLevel } from './staleness';
-
-/** Smart sort: missing > emergency > stale > available > working > standing by > out. */
-export function rosterPriority(ci: NetCheckIn, now: number): number {
-	if (ci.status === 'missing') return 0;
-	if (ci.traffic === 'emergency') return 1;
-	if (isStaleCheckIn(ci, now)) return 2;
-	if (ci.status === 'available') return 3;
-	if (ci.status === 'assigned' || ci.status === 'enroute') return 4;
-	if (ci.status === 'onscene') return 5;
-	if (ci.status === 'brb') return 6;
-	if (ci.status === 'released') return 10;
-	return 7;
-}
-
-/** A sorted copy; stable, so rows keep their incoming order inside a priority. */
-export function sortRoster(list: readonly NetCheckIn[], now: number): NetCheckIn[] {
-	return list
-		.map((ci) => ({ ci, p: rosterPriority(ci, now) }))
-		.sort((a, b) => a.p - b.p)
-		.map((x) => x.ci);
-}
 
 /**
  * The `now` the roster sorts by. While the operator is working inside the

@@ -147,10 +147,10 @@ export const progressElements = derived(checkpoints, ($cps) => {
 	return [...elemMap.values()].sort((a, b) => b.lastCheckpointSeq - a.lastCheckpointSeq);
 });
 
-// The roster's smart sort (lib/rosterOrder.ts sortRoster) is derived in
-// NetControlPanel, not here: it re-sorts on every ageClock tick so a station
-// going quiet moves up, but holds clock-only moves while focus is inside the
-// roster (rosterSortNow), which only the component can see.
+// The roster's sections (lib/rosterGroups.ts groupRoster) are derived in
+// NetControlPanel, not here: they regroup on every ageClock tick so a station
+// going quiet moves to Needs attention, but hold clock-only moves while focus
+// is inside the roster (rosterSortNow), which only the component can see.
 
 // Scoped to the active net as well as status: the reset above lands via a store
 // subscription, so scoping here is what guarantees no stale row is ever rendered,
