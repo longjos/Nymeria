@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { trafficColor } from '#lib/rosterMeta.js';
 	import { api } from '#lib/api.js';
 	import { canPlot, canOperate } from '#lib/stores/session.js';
 	import { beaconPath } from '#lib/stores/paths.js';
@@ -445,12 +446,6 @@
 	// Add-to-mission picker
 	let addMissionPickerId = $state<string | null>(null);
 
-	const trafficColors: Record<string, string> = {
-		routine: '#22c55e',
-		priority: '#f59e0b',
-		welfare: '#3b82f6',
-		emergency: '#ef4444'
-	};
 
 	// File import
 	let importInput = $state<HTMLInputElement>(null!);
@@ -909,7 +904,7 @@
 										{@const linkedMission = $netMissions.find((m) => m.id === mid)}
 										{#if linkedMission}
 											<span class="mission-chip">
-												<span class="mission-chip-dot" style="background: {trafficColors[linkedMission.priority] ?? '#6b7280'}"></span>
+												<span class="mission-chip-dot" style="background: {trafficColor(linkedMission.priority)}"></span>
 												<span class="mission-chip-title">{linkedMission.title}</span>
 												{#if $canPlot}
 													<button class="mission-chip-remove" onclick={(e) => handleUnlinkSpecific(ann, mid, e)}>×</button>
@@ -953,7 +948,7 @@
 								<div class="add-mission-picker" onclick={(e) => e.stopPropagation()}>
 									{#each $netMissions.filter((m) => m.status !== 'complete' && !ann.missionIds?.includes(m.id)) as m}
 										<button class="add-mission-option" onclick={(e) => handleAddToMission(ann, m.id, e)}>
-											<span class="mission-chip-dot" style="background: {trafficColors[m.priority] ?? '#6b7280'}"></span>
+											<span class="mission-chip-dot" style="background: {trafficColor(m.priority)}"></span>
 											<span class="add-mission-title">{m.title}</span>
 											<span class="add-mission-status">{m.status}</span>
 										</button>

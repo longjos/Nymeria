@@ -281,30 +281,7 @@ export const severityMeta: Record<NoteSeverity, { label: string; color: string }
 	urgent: { label: 'Urgent', color: '#ef4444' },
 };
 
-export const statusColors: Record<string, string> = {
-	available: '#22c55e',
-	assigned: '#3b82f6',
-	enroute: '#8b5cf6',
-	onscene: '#06b6d4',
-	brb: '#f59e0b',
-	missing: '#ef4444',
-	released: '#6b7280',
-};
-
-export const missionPriorityColors: Record<string, string> = {
-	routine: '#22c55e',
-	priority: '#f59e0b',
-	urgent: '#ef4444',
-	emergency: '#ef4444',
-};
-
-export const trafficMeta: Record<string, { label: string; color: string }> = {
-	none: { label: 'None', color: '#6b7280' },
-	routine: { label: 'Routine', color: '#22c55e' },
-	priority: { label: 'Priority', color: '#f59e0b' },
-	welfare: { label: 'Welfare', color: '#3b82f6' },
-	emergency: { label: 'Emergency', color: '#ef4444' },
-};
+// Status and traffic labels / colours live in lib/rosterMeta.ts.
 
 export const stationCategoryMeta: Record<string, { label: string; short: string; color: string }> = {
 	general:  { label: 'General',  short: 'GEN', color: '#6b7280' },

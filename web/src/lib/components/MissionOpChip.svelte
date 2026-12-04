@@ -5,26 +5,27 @@
 	 *  - the mission create form's "picked so far" row
 	 * That equivalence is the point — what you pick while composing looks
 	 * exactly like what you get once the mission exists.
+	 * Status word and dot colour come from rosterMeta, like the roster's.
 	 */
+	import { statusColor, statusLabel } from '#lib/rosterMeta.js';
+
 	let {
 		callsign,
 		status,
-		color,
 		removable = false,
 		onRemove
 	}: {
 		callsign: string;
 		status: string;
-		color: string;
 		removable?: boolean;
 		onRemove?: () => void;
 	} = $props();
 </script>
 
 <div class="mission-op-chip">
-	<span class="mission-op-dot" style="background: {color}"></span>
+	<span class="mission-op-dot" style="background: {statusColor(status)}"></span>
 	<span class="mission-op-call">{callsign}</span>
-	<span class="mission-op-status">{status}</span>
+	<span class="mission-op-status">{statusLabel(status)}</span>
 	{#if removable}
 		<button
 			type="button"
@@ -83,7 +84,7 @@
 	}
 
 	.mission-op-remove:hover {
-		color: #ef4444;
+		color: var(--color-error-text);
 	}
 
 	.mission-op-remove:focus-visible {

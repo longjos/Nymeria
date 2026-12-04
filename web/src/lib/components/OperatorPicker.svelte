@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { NetCheckIn } from '#lib/types.js';
-	import { statusColors } from '#lib/stores/commandpalette.js';
+	import { statusColor, statusLabel } from '#lib/rosterMeta.js';
 
 	/**
 	 * The one operator picker. Used from the mission card ("+ Assign", single
@@ -114,7 +114,7 @@
 			onmouseenter={() => onHover?.(ci)}
 			onmouseleave={() => onHoverEnd?.()}
 		>
-			<span class="mission-op-dot" style="background: {statusColors[ci.status] ?? '#6b7280'}"></span>
+			<span class="mission-op-dot" style="background: {statusColor(ci.status)}" title={statusLabel(ci.status)}></span>
 			{ci.callsign}
 			{#if ci.tacticalCall}
 				<span class="assign-option-tactical">"{ci.tacticalCall}"</span>

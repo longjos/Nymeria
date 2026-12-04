@@ -3,6 +3,8 @@
  * Stateless, pure functions — no side effects or store dependencies.
  */
 
+import { statusLabel } from './rosterMeta';
+
 // --- Constants ---
 
 const TRAFFIC_SHORTCUTS: Record<string, string> = {
@@ -196,7 +198,7 @@ export function getModeIndicator(parsed: ParsedCommand): string {
 			return parts.length > 1 ? `[${parts.join(' · ')}]` : `[${parts[0]}]`;
 		}
 		case 'status':
-			return `[STATUS → ${parsed.status}]`;
+			return `[STATUS → ${statusLabel(parsed.status)}]`;
 		case 'checkout':
 			return '[CHECKOUT]';
 		case 'note':

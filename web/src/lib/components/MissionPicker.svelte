@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { NetMission } from '#lib/types.js';
+	import { trafficColor } from '#lib/rosterMeta.js';
 
 	/**
 	 * Mirror of OperatorPicker for the other direction: pick a MISSION from an
@@ -23,13 +24,6 @@
 		onClose?: () => void;
 	} = $props();
 
-	// keep in sync with NetControlPanel.svelte trafficColors
-	const trafficColors: Record<string, string> = {
-		routine: '#22c55e',
-		priority: '#f59e0b',
-		welfare: '#3b82f6',
-		emergency: '#ef4444'
-	};
 
 	const rows = $derived(missions.filter((m) => !excludeIds.includes(m.id)));
 
@@ -98,7 +92,7 @@
 			onfocus={() => (activeIndex = i)}
 			onclick={() => onSelect(m)}
 		>
-			<span class="mission-op-dot" style="background: {trafficColors[m.priority] ?? '#6b7280'}"></span>
+			<span class="mission-op-dot" style="background: {trafficColor(m.priority)}"></span>
 			{m.title}
 		</button>
 	{/each}

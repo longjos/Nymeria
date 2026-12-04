@@ -326,9 +326,11 @@ describe('getModeIndicator', () => {
 			.toBe('[CHECK IN · command]');
 	});
 
-	it('status change', () => {
+	it('status change uses the roster status word', () => {
 		expect(getModeIndicator({ type: 'status', callsign: 'X', status: 'assigned' }))
-			.toBe('[STATUS → assigned]');
+			.toBe('[STATUS → Assigned]');
+		expect(getModeIndicator({ type: 'status', callsign: 'X', status: 'brb' }))
+			.toBe('[STATUS → Standing by]');
 	});
 
 	it('checkout', () => {

@@ -31,6 +31,7 @@
 	import { matchesMetricsFilter, sortRoster, rosterSortNow, type MetricsFilter } from '#lib/rosterOrder.js';
 	import { staleClass, ageLabel, isStaleCheckIn } from '#lib/staleness.js';
 	import { ageClock } from '#lib/stores/clock.js';
+	import { ROSTER_STATUSES, TRAFFIC_TYPES, statusColor, statusLabel, trafficColor, trafficLabel, trafficMeta } from '#lib/rosterMeta.js';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
@@ -401,32 +402,6 @@
 	let openMissionCount = $derived($missions.filter((m) => m.status !== 'complete').length);
 	let openLocationCount = $derived($netAnnotations.filter((a) => !isTerminalStatus(a.status)).length);
 
-	// Status colors
-	const statusColors: Record<OperatorStatus, string> = {
-		available: '#22c55e',
-		assigned: '#3b82f6',
-		enroute: '#8b5cf6',
-		onscene: '#06b6d4',
-		brb: '#f59e0b',
-		missing: '#ef4444',
-		released: '#6b7280'
-	};
-
-	const trafficLabels: Record<TrafficType, string> = {
-		none: '',
-		routine: 'R',
-		priority: 'P',
-		welfare: 'W',
-		emergency: 'E'
-	};
-
-	const trafficColors: Record<string, string> = {
-		routine: '#22c55e',
-		priority: '#f59e0b',
-		welfare: '#3b82f6',
-		emergency: '#ef4444'
-	};
-
 	const eventIcons: Record<string, string> = {
 		net_opened: '📡',
 		net_closed: '🔒',
@@ -706,7 +681,7 @@
 					const ci = findCheckInByCallsign(parsed.callsign);
 					if (!ci) { showToast(`${parsed.callsign} not found in roster`, 'error'); break; }
 					await api.updateCheckIn($activeNet.id, ci.id, { status: parsed.status as OperatorStatus });
-					showToast(`${parsed.callsign} → ${parsed.status}`, 'success');
+					showToast(`${parsed.callsign} → ${statusLabel(parsed.status)}`, 'success');
 					break;
 				}
 				case 'checkout': {
@@ -967,16 +942,6 @@
 		if (ac?.phase === 'category') return 'Station category';
 		return '';
 	}
-
-	const cmdModeColors: Record<string, string> = {
-		checkin: '#22c55e',
-		status: '#3b82f6',
-		checkout: '#6b7280',
-		note: '#f59e0b',
-		mission_create: '#8b5cf6',
-		mission_assign: '#8b5cf6',
-		location: '#06b6d4',
-	};
 
 	async function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus) {
 		if (!$activeNet) return;
@@ -3030,7 +2995,7 @@
 				<div class="quick-add">
 					<div class="quick-add-wrap">
 						{#if cmdModeLabel}
-							<span class="cmd-mode-badge" style="background: {cmdModeColors[cmdParsed.type] ?? '#6b7280'}">{cmdModeLabel}</span>
+							<span class="cmd-mode-badge">{cmdModeLabel}</span>
 						{/if}
 						<input
 							bind:this={quickAddRef}
@@ -3075,7 +3040,7 @@
 									{#if cmdAutocomplete?.phase === 'callsign'}
 										{@const ci = findCheckInByCallsign(suggestion)}
 										{#if ci}
-											<span class="search-comment">{ci.status}{ci.tacticalCall ? ` · ${ci.tacticalCall}` : ''}</span>
+											<span class="search-comment">{statusLabel(ci.status)}{ci.tacticalCall ? ` · ${ci.tacticalCall}` : ''}</span>
 										{/if}
 									{/if}
 								</button>
@@ -3101,9 +3066,9 @@
 					<div class="pinned-banner">
 						{#each $pinnedNotes as pn}
 							{@const pnCat = noteCategoryMeta[pn.category as NoteCategory]}
-							<div class="pinned-note" style="--note-border-color: {pnCat?.color ?? '#6b7280'}">
+							<div class="pinned-note" style="--note-border-color: {pnCat?.color ?? 'var(--color-tag-neutral)'}">
 								<span class="pinned-icon">📌</span>
-								<span class="pinned-cat" style="background: {pnCat?.color ?? '#6b7280'}">{pn.category}</span>
+								<span class="pinned-cat" style="background: {pnCat?.color ?? 'var(--color-tag-neutral)'}">{pn.category}</span>
 								<span class="pinned-text">{pn.content}</span>
 								<span class="pinned-age">{timeAgo(pn.createdAt)}</span>
 								<button class="pinned-remove" title="Unpin" onclick={() => handleTogglePin(pn.id)}>✕</button>
@@ -3131,9 +3096,9 @@
 								ondrop={(e) => onPinDrop(e, pci.callsign)}
 								onclick={() => scrollToOperator(pci.callsign)}
 								onkeydown={(e) => { if (e.key === 'Enter') scrollToOperator(pci.callsign); }}
-								title="{pci.callsign} — {pci.status} — click to scroll"
+								title="{pci.callsign} — {statusLabel(pci.status)} — click to scroll"
 							>
-								<span class="pin-dot" style="background: {statusColors[pci.status]}"></span>
+								<span class="pin-dot" style="background: {statusColor(pci.status)}"></span>
 								<span class="pin-call">{pci.callsign}</span>
 								{#if pci.tacticalCall}
 									<span class="pin-tactical">{pci.tacticalCall}</span>
@@ -3152,7 +3117,7 @@
 						{@const phoneHolder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
 						{@const phoneFallback = phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
 						<div class="operator-card" data-callsign={ci.callsign} class:released={ci.status === 'released'} class:highlighted={highlightedCheckInId === ci.id} class:mission-highlighted={$highlightedCheckIns.has(ci.id)}>
-							<div class="op-status-bar" class:wx-warning={$weatherCheckInIds.has(ci.id)} style="background: {statusColors[ci.status]}"></div>
+							<div class="op-status-bar" class:wx-warning={$weatherCheckInIds.has(ci.id)} style="background: {statusColor(ci.status)}"></div>
 							<div class="op-main">
 								<div class="op-header">
 									<span class="op-callsign">{ci.callsign}</span>
@@ -3178,7 +3143,7 @@
 										<button class="device-badge" onclick={() => toggleDeviceList(ci.id)}>{ci.trackedStations.length} dev</button>
 									{/if}
 									{#if ci.traffic && ci.traffic !== 'none'}
-										<span class="traffic-badge" style="background: {trafficColors[ci.traffic]}">{trafficLabels[ci.traffic as TrafficType]}</span>
+										<span class="traffic-badge" style="background: {trafficColor(ci.traffic)}" title="{trafficLabel(ci.traffic)} traffic">{trafficMeta(ci.traffic).code}</span>
 									{/if}
 									<!-- A checked-out station has left the net: its "Checked out HH:MM" line says when, and a ticking age would read OVERDUE. -->
 									{#if ci.status !== 'released'}
@@ -3223,7 +3188,7 @@
 											<div
 													class="op-mission-chip"
 													class:chip-highlighted={$hoveredMissionId === mid}
-													style="--mission-color: {trafficColors[linkedMission.priority] ?? '#6b7280'}"
+													style="--mission-color: {trafficColor(linkedMission.priority)}"
 													onmouseenter={() => hoveredMissionId.set(mid)}
 													onmouseleave={() => hoveredMissionId.set(null)}
 												>
@@ -3247,7 +3212,7 @@
 									{@const latest = ciNotes[0]}
 									{@const catMeta = noteCategoryMeta[latest.category as NoteCategory]}
 									<button class="note-preview" onclick={() => { expandedNotesCheckInId = expandedNotesCheckInId === ci.id ? null : ci.id; }}>
-										<span class="note-preview-cat" style="background: {catMeta?.color ?? '#6b7280'}">{latest.category}</span>
+										<span class="note-preview-cat" style="background: {catMeta?.color ?? 'var(--color-tag-neutral)'}">{latest.category}</span>
 										<span class="note-preview-text">{latest.content}</span>
 										{#if ciNotes.length > 1}
 											<span class="note-preview-count">+{ciNotes.length - 1}</span>
@@ -3272,23 +3237,19 @@
 									value={ci.status}
 									onchange={(e) => handleStatusChange(ci, (e.target as HTMLSelectElement).value as OperatorStatus)}
 								>
-									<option value="available">Available</option>
-									<option value="assigned">Assigned</option>
-									<option value="enroute">En Route</option>
-									<option value="onscene">On Scene</option>
-									<option value="brb">BRB</option>
-									<option value="missing">Missing</option>
+									{#each ROSTER_STATUSES as st (st)}
+										<option value={st}>{statusLabel(st)}</option>
+									{/each}
 								</select>
 								<select
 									class="bar-select"
 									value={ci.traffic || 'none'}
 									onchange={(e) => handleTrafficChange(ci, (e.target as HTMLSelectElement).value as TrafficType)}
 								>
-									<option value="none">Traffic</option>
-									<option value="routine">Routine</option>
-									<option value="priority">Priority</option>
-									<option value="welfare">Welfare</option>
-									<option value="emergency">Emergency</option>
+									{#each TRAFFIC_TYPES as tt (tt)}
+										<!-- "none" keeps its old placeholder wording until the row rebuild (review F6). -->
+										<option value={tt}>{tt === 'none' ? 'Traffic' : trafficLabel(tt)}</option>
+									{/each}
 								</select>
 								<select
 									class="bar-select"
@@ -3417,11 +3378,11 @@
 									<div class="note-history">
 										{#each ciNotes as n}
 											{@const nCat = noteCategoryMeta[n.category as NoteCategory]}
-											<div class="note-history-item" style="--note-border-color: {nCat?.color ?? '#6b7280'}">
+											<div class="note-history-item" style="--note-border-color: {nCat?.color ?? 'var(--color-tag-neutral)'}">
 												<div class="note-history-header">
-													<span class="note-history-cat" style="background: {nCat?.color ?? '#6b7280'}">{n.category}</span>
+													<span class="note-history-cat" style="background: {nCat?.color ?? 'var(--color-tag-neutral)'}">{n.category}</span>
 													{#if n.severity && n.severity !== 'info'}
-														<span class="note-history-sev" style="color: {severityMeta[n.severity as NoteSeverity]?.color ?? '#6b7280'}">{n.severity}</span>
+														<span class="note-history-sev" style="color: {severityMeta[n.severity as NoteSeverity]?.color ?? 'var(--color-tag-neutral)'}">{n.severity}</span>
 													{/if}
 													<span class="note-history-author">{n.authorName}</span>
 													<span class="note-history-time">{timeAgo(n.createdAt)}</span>
@@ -3507,11 +3468,11 @@
 										}
 									>
 										{#if missionLocAnn}
-											<span class="loc-chip-icon" style="--loc-cat-color: {categoryMeta[missionLocAnn.category]?.defaultColor ?? '#6b7280'}">
+											<span class="loc-chip-icon" style="--loc-cat-color: {categoryMeta[missionLocAnn.category]?.defaultColor ?? 'var(--color-tag-neutral)'}">
 												<svg width="16" height="16" viewBox="0 0 16 16"><path d={categoryMeta[missionLocAnn.category]?.icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
 											</span>
 										{:else}
-											<span class="loc-chip-icon" style="--loc-cat-color: #6b7280">
+											<span class="loc-chip-icon" style="--loc-cat-color: var(--color-tag-neutral)">
 												<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 1C5.24 1 3 3.24 3 6c0 3.75 5 9 5 9s5-5.25 5-9c0-2.76-2.24-5-5-5zm0 7a2 2 0 110-4 2 2 0 010 4z" fill="currentColor"/></svg>
 											</span>
 										{/if}
@@ -3692,7 +3653,7 @@
 												class:highlight={locHighlight === rowIdx}
 												onmousedown={() => selectLocationAnnotation(ann)}
 											>
-												<span class="loc-opt-icon" style="--loc-cat-color: {categoryMeta[ann.category]?.defaultColor ?? '#6b7280'}">
+												<span class="loc-opt-icon" style="--loc-cat-color: {categoryMeta[ann.category]?.defaultColor ?? 'var(--color-tag-neutral)'}">
 													<svg width="16" height="16" viewBox="0 0 16 16"><path d={categoryMeta[ann.category]?.icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
 												</span>
 												<span class="loc-opt-label">{ann.label}</span>
@@ -3760,7 +3721,6 @@
 											<MissionOpChip
 												callsign={pickedCi.callsign}
 												status={pickedCi.status}
-												color={statusColors[pickedCi.status]}
 												removable
 												onRemove={() => toggleMissionAssignee(pickedCi.id)}
 											/>
@@ -3894,7 +3854,6 @@
 										<MissionOpChip
 											callsign={op.callsign}
 											status={op.status}
-											color={statusColors[op.status]}
 											removable={m.status !== 'complete'}
 											onRemove={() => unassignOperator(m.id, op.id)}
 										/>
@@ -3961,7 +3920,7 @@
 									{@const mLatest = mNotes[0]}
 									{@const mNoteCat = noteCategoryMeta[mLatest.category as NoteCategory]}
 									<button class="note-preview" onclick={() => { expandedNotesMissionId = expandedNotesMissionId === m.id ? null : m.id; }}>
-										<span class="note-preview-cat" style="background: {mNoteCat?.color ?? '#6b7280'}">{mLatest.category}</span>
+										<span class="note-preview-cat" style="background: {mNoteCat?.color ?? 'var(--color-tag-neutral)'}">{mLatest.category}</span>
 										<span class="note-preview-text">{mLatest.content}</span>
 										{#if mNotes.length > 1}
 											<span class="note-preview-count">+{mNotes.length - 1}</span>
@@ -3976,11 +3935,11 @@
 									<div class="note-history">
 										{#each mNotesAll as n}
 											{@const nCat = noteCategoryMeta[n.category as NoteCategory]}
-											<div class="note-history-item" style="--note-border-color: {nCat?.color ?? '#6b7280'}">
+											<div class="note-history-item" style="--note-border-color: {nCat?.color ?? 'var(--color-tag-neutral)'}">
 												<div class="note-history-header">
-													<span class="note-history-cat" style="background: {nCat?.color ?? '#6b7280'}">{n.category}</span>
+													<span class="note-history-cat" style="background: {nCat?.color ?? 'var(--color-tag-neutral)'}">{n.category}</span>
 													{#if n.severity && n.severity !== 'info'}
-														<span class="note-history-sev" style="color: {severityMeta[n.severity as NoteSeverity]?.color ?? '#6b7280'}">{n.severity}</span>
+														<span class="note-history-sev" style="color: {severityMeta[n.severity as NoteSeverity]?.color ?? 'var(--color-tag-neutral)'}">{n.severity}</span>
 													{/if}
 													<span class="note-history-author">{n.authorName}</span>
 													<span class="note-history-time">{timeAgo(n.createdAt)}</span>
@@ -4130,11 +4089,11 @@
 					{#each filteredTimeline as evt (evt.id)}
 						{@const noteCat = evt.type === 'note' ? parseNoteCategory(evt.summary) : null}
 						{#if evt.type === 'note' && noteCat}
-							<div class="timeline-entry timeline-note" style="--note-border-color: {noteCategoryMeta[noteCat]?.color ?? '#6b7280'}">
+							<div class="timeline-entry timeline-note" style="--note-border-color: {noteCategoryMeta[noteCat]?.color ?? 'var(--color-tag-neutral)'}">
 								<span class="tl-icon">{eventIcons[evt.type] ?? '•'}</span>
 								<div class="tl-content">
 									<div class="tl-note-header">
-										<span class="tl-note-cat" style="background: {noteCategoryMeta[noteCat]?.color ?? '#6b7280'}">{noteCat}</span>
+										<span class="tl-note-cat" style="background: {noteCategoryMeta[noteCat]?.color ?? 'var(--color-tag-neutral)'}">{noteCat}</span>
 									</div>
 									<span class="tl-summary">{evt.summary.replace(/^\[\w+\]\s*/, '')}</span>
 									<span class="tl-time">{timeAgo(evt.createdAt)}</span>
@@ -4811,7 +4770,7 @@
 		gap: 2px;
 		padding: 6px var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
-		background: rgba(15, 52, 96, 0.3);
+		background: color-mix(in srgb, var(--color-primary) 30%, transparent);
 		flex-shrink: 0;
 		flex-wrap: wrap;
 	}
@@ -4832,14 +4791,14 @@
 	}
 
 	.metric:hover {
-		background: rgba(255, 255, 255, 0.05);
+		background: var(--color-raised-strong);
 		border-color: var(--color-primary);
 		color: var(--color-text);
 	}
 
 	.metric.active {
-		background: rgba(233, 69, 96, 0.1);
-		border-color: var(--color-accent);
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
 		color: var(--color-text);
 	}
 
@@ -4857,16 +4816,16 @@
 		opacity: 0.7;
 	}
 
-	.metric-available .metric-value { color: #22c55e; }
-	.metric-assigned .metric-value { color: #3b82f6; }
-	.metric-missing .metric-value { color: #6b7280; }
-	.metric-missing.alert .metric-value { color: #ef4444; }
+	.metric-available .metric-value { color: var(--status-available-text); }
+	.metric-assigned .metric-value { color: var(--status-working-text); }
+	.metric-missing .metric-value { color: var(--color-text-muted); }
+	.metric-missing.alert .metric-value { color: var(--status-missing-text); }
 	.metric-missing.alert {
 		animation: pulse-alert 2s ease-in-out infinite;
 	}
-	.metric-stale .metric-value { color: #f59e0b; }
-	.metric-missions .metric-value { color: #8b5cf6; }
-	.metric-done .metric-value { color: #6b7280; }
+	.metric-stale .metric-value { color: var(--color-warning); }
+	.metric-missions .metric-value { color: var(--color-text); }
+	.metric-done .metric-value { color: var(--color-text-muted); }
 
 	.metric-divider {
 		width: 1px;
@@ -4883,9 +4842,9 @@
 		width: 22px;
 		height: 22px;
 		background: none;
-		border: 1px solid rgba(239, 68, 68, 0.4);
+		border: 1px solid color-mix(in srgb, var(--color-error) 40%, transparent);
 		border-radius: var(--radius-sm);
-		color: #ef4444;
+		color: var(--color-error-text);
 		cursor: pointer;
 		font-size: 0.9rem;
 		line-height: 1;
@@ -4894,13 +4853,13 @@
 	}
 
 	.metric-clear:hover {
-		background: rgba(239, 68, 68, 0.15);
-		border-color: #ef4444;
+		background: var(--status-missing-soft);
+		border-color: var(--color-error);
 	}
 
 	@keyframes pulse-alert {
 		0%, 100% { background: transparent; }
-		50% { background: rgba(239, 68, 68, 0.1); }
+		50% { background: var(--status-missing-soft); }
 	}
 
 	.link-btn {
@@ -4933,7 +4892,10 @@
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
-		color: #fff;
+		/* Neutral: the word names the mode; colour is kept for status (review §3.5). */
+		background: var(--color-primary);
+		border: 1px solid var(--color-control-border);
+		color: var(--color-text);
 		border-radius: var(--radius-sm);
 		white-space: nowrap;
 		animation: cmd-badge-in 150ms ease-out;
@@ -5125,12 +5087,12 @@
 	}
 
 	@keyframes highlight-flash {
-		0% { background: rgba(59, 130, 246, 0.3); }
+		0% { background: color-mix(in srgb, var(--color-info) 30%, transparent); }
 		100% { background: transparent; }
 	}
 
 	.operator-card.mission-highlighted {
-		background: rgba(59, 130, 246, 0.08);
+		background: color-mix(in srgb, var(--color-info) 8%, transparent);
 	}
 
 	.op-status-bar {
@@ -5175,14 +5137,14 @@
 	}
 
 	.source-badge.vox {
-		background: #6b7280;
-		color: #fff;
+		background: color-mix(in srgb, var(--color-text-muted) 50%, var(--color-bg));
+		color: var(--color-text);
 	}
 
 	.traffic-badge {
 		font-size: 0.7rem;
 		font-weight: 700;
-		color: #000;
+		color: var(--color-on-status);
 		padding: 2px 8px;
 		border-radius: 3px;
 	}
@@ -5288,7 +5250,7 @@
 
 	.op-mission-chip.chip-highlighted {
 		box-shadow: 0 0 0 2px var(--mission-color);
-		background: rgba(255, 255, 255, 0.06);
+		background: var(--color-raised-strong);
 	}
 
 	.mission-chip-dot {
@@ -5325,7 +5287,7 @@
 	}
 
 	.mission-chip-remove:hover {
-		color: #ef4444;
+		color: var(--color-error-text);
 	}
 
 	.missed-badge {
@@ -5333,7 +5295,7 @@
 		align-items: center;
 		gap: 8px;
 		font-size: 0.75rem;
-		color: #ef4444;
+		color: var(--status-missing-text);
 		font-weight: 600;
 		margin-top: 3px;
 	}
@@ -5341,18 +5303,18 @@
 	.rollcall-respond-btn {
 		font-size: 0.65rem;
 		padding: 2px 8px;
-		background: rgba(34, 197, 94, 0.15);
-		border: 1px solid rgba(34, 197, 94, 0.4);
+		background: var(--status-available-soft);
+		border: 1px solid color-mix(in srgb, var(--color-success) 40%, transparent);
 		border-radius: var(--radius-sm);
-		color: #22c55e;
+		color: var(--status-available-text);
 		cursor: pointer;
 		font-weight: 600;
 		transition: all var(--duration-fast);
 	}
 
 	.rollcall-respond-btn:hover {
-		background: rgba(34, 197, 94, 0.25);
-		border-color: #22c55e;
+		background: color-mix(in srgb, var(--color-success) 25%, transparent);
+		border-color: var(--color-success);
 	}
 
 	.device-badge {
@@ -5422,7 +5384,7 @@
 	}
 
 	.device-remove:hover {
-		color: #ef4444;
+		color: var(--color-error-text);
 	}
 
 	.device-add {
@@ -5726,7 +5688,7 @@
 		border: 1px solid var(--color-primary);
 		border-radius: var(--radius-sm);
 		z-index: var(--z-overlay, 1000);
-		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+		box-shadow: var(--shadow-md);
 		color: var(--color-text);
 	}
 
@@ -5762,11 +5724,11 @@
 	}
 
 	.overflow-item.overflow-danger {
-		color: #ef4444;
+		color: var(--color-error-text);
 	}
 
 	.overflow-item.overflow-danger:hover {
-		background: rgba(239, 68, 68, 0.1);
+		background: var(--status-missing-soft);
 	}
 
 	/* Old op-btn kept for mission card unassign buttons */
@@ -5833,7 +5795,7 @@
 		flex: 1; min-width: 0; background: none; border: none; padding: 0;
 		color: var(--color-text); text-align: left; cursor: pointer;
 	}
-	.loc-chip-icon { flex: 0 0 16px; color: var(--loc-cat-color, #6b7280); }
+	.loc-chip-icon { flex: 0 0 16px; color: var(--loc-cat-color, var(--color-tag-neutral)); }
 	.loc-chip-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 	.loc-chip-label {
 		font-size: 0.85rem; font-weight: 600; color: var(--color-text);
@@ -5922,7 +5884,7 @@
 	}
 	.loc-opt:hover, .loc-opt.highlight { background: rgba(255,255,255,0.06); }
 	.loc-opt-map { color: var(--color-accent); font-weight: 600; border-bottom: 1px solid var(--color-primary); }
-	.loc-opt-icon { flex: 0 0 16px; color: var(--loc-cat-color, #6b7280); }
+	.loc-opt-icon { flex: 0 0 16px; color: var(--loc-cat-color, var(--color-tag-neutral)); }
 	.loc-opt-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.loc-opt-short {
 		font-family: 'SF Mono','Fira Code',monospace; font-size: 0.7rem;
@@ -6499,7 +6461,7 @@
 
 	.timeline-entry.timeline-note {
 		background: rgba(255, 255, 255, 0.02);
-		border-left: 3px solid var(--note-border-color, #6b7280);
+		border-left: 3px solid var(--note-border-color, var(--color-tag-neutral));
 	}
 
 	.tl-icon {
@@ -6674,7 +6636,7 @@
 		width: 100%;
 		padding: 6px 8px;
 		margin-top: 4px;
-		background: rgba(255, 255, 255, 0.03);
+		background: var(--color-raised);
 		border: 1px solid var(--color-primary);
 		border-radius: var(--radius-sm);
 		cursor: pointer;
@@ -6686,7 +6648,7 @@
 	}
 
 	.note-preview:hover {
-		background: rgba(255, 255, 255, 0.06);
+		background: var(--color-raised-strong);
 	}
 
 	.note-preview-cat {
@@ -6734,8 +6696,8 @@
 
 	.note-history-item {
 		padding: 8px 10px;
-		background: rgba(255, 255, 255, 0.02);
-		border-left: 3px solid var(--note-border-color, #6b7280);
+		background: var(--color-raised);
+		border-left: 3px solid var(--note-border-color, var(--color-text-muted));
 		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 	}
 
@@ -6783,7 +6745,7 @@
 	/* --- Pinned notes banner --- */
 	.pinned-banner {
 		border-bottom: 1px solid var(--color-primary);
-		background: rgba(239, 68, 68, 0.04);
+		background: color-mix(in srgb, var(--color-error) 4%, transparent);
 	}
 
 	.pinned-note {
@@ -6791,7 +6753,7 @@
 		align-items: flex-start;
 		gap: 6px;
 		padding: 8px var(--space-md);
-		border-left: 3px solid var(--note-border-color, #ef4444);
+		border-left: 3px solid var(--note-border-color, var(--color-error));
 		border-bottom: 1px solid var(--color-primary);
 	}
 
@@ -6855,7 +6817,7 @@
 		gap: 6px;
 		padding: 6px var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
-		background: rgba(59, 130, 246, 0.04);
+		background: color-mix(in srgb, var(--color-info) 4%, transparent);
 		overflow-x: auto;
 		flex-shrink: 0;
 		scrollbar-width: thin;
@@ -6866,8 +6828,8 @@
 		align-items: center;
 		gap: 4px;
 		padding: 4px 8px;
-		background: rgba(255, 255, 255, 0.06);
-		border: 1px solid rgba(255, 255, 255, 0.1);
+		background: var(--color-raised-strong);
+		border: 1px solid var(--color-hairline);
 		border-radius: var(--radius-sm);
 		cursor: pointer;
 		font-size: 0.75rem;
@@ -6878,23 +6840,23 @@
 	}
 
 	.pin-chip:hover {
-		background: rgba(255, 255, 255, 0.1);
-		border-color: rgba(255, 255, 255, 0.2);
+		background: var(--color-raised-hover);
+		border-color: color-mix(in srgb, var(--color-text) 20%, transparent);
 	}
 
 	.pin-chip.pin-stale {
-		border-color: #f59e0b;
+		border-color: var(--color-warning);
 		opacity: 0.75;
 	}
 
 	.pin-chip.pin-urgent {
-		border-color: #ef4444;
+		border-color: var(--color-error);
 		animation: pin-pulse 1.5s ease-in-out infinite;
 	}
 
 	@keyframes pin-pulse {
-		0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
-		50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+		0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-error) 40%, transparent); }
+		50% { box-shadow: 0 0 0 4px transparent; }
 	}
 
 	.pin-dot {
@@ -6939,7 +6901,7 @@
 
 	.pin-remove:hover {
 		opacity: 1 !important;
-		color: #ef4444;
+		color: var(--color-error-text);
 	}
 
 	/* --- Category filter chips --- */
@@ -6949,7 +6911,7 @@
 		gap: 4px;
 		padding: 4px var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
-		background: rgba(15, 52, 96, 0.15);
+		background: color-mix(in srgb, var(--color-primary) 15%, transparent);
 		flex-wrap: wrap;
 		flex-shrink: 0;
 	}
@@ -6961,7 +6923,7 @@
 		padding: 2px 8px;
 		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
-		background: rgba(255, 255, 255, 0.05);
+		background: var(--color-raised-strong);
 		color: var(--color-text-muted);
 		font-size: 0.7rem;
 		font-weight: 600;
@@ -6971,7 +6933,7 @@
 	}
 
 	.cat-chip:hover {
-		background: rgba(255, 255, 255, 0.1);
+		background: var(--color-raised-hover);
 		color: var(--color-text);
 	}
 
@@ -6995,7 +6957,7 @@
 		padding: 0;
 		border: none;
 		border-radius: 50%;
-		background: rgba(255, 255, 255, 0.1);
+		background: var(--color-raised-hover);
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 		cursor: pointer;
