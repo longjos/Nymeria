@@ -8,7 +8,7 @@
 	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion } from '#lib/types.js';
 	import {
 		activeNet, checkIns, missions, timeline, notes,
-		sortedCheckIns, activeCheckIns,
+		activeCheckIns,
 		notesByCheckIn, notesByMission, pinnedNotes, pinnedCheckIns,
 		netMetrics, categoryCounts,
 		attentionItems,
@@ -28,6 +28,9 @@
 	import { parseCommand, getModeIndicator, getAutocompleteContext, type ParsedCommand, type AutocompleteContext } from '#lib/commandParser.js';
 	import { showToast } from '#lib/stores/toast.js';
 	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
+	import { matchesMetricsFilter, sortRoster, rosterSortNow, type MetricsFilter } from '#lib/rosterOrder.js';
+	import { staleClass, ageLabel, isStaleCheckIn } from '#lib/staleness.js';
+	import { ageClock } from '#lib/stores/clock.js';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
@@ -142,7 +145,6 @@
 	});
 
 	// Metrics bar filter — clicking a metric filters the roster
-	type MetricsFilter = null | 'available' | 'assigned' | 'missing' | 'stale';
 	let metricsFilter = $state<MetricsFilter>(null);
 
 	// Category filter — clicking a category chip filters the roster (AND with metricsFilter)
@@ -490,22 +492,6 @@
 			clearInterval(timerInterval);
 		};
 	});
-
-	function stalenessClass(lastHeard: string): string {
-		const ms = Date.now() - new Date(lastHeard).getTime();
-		const mins = ms / 60000;
-		if (mins > 30) return 'overdue';
-		if (mins > 20) return 'stale-amber';
-		if (mins > 10) return 'stale-yellow';
-		return '';
-	}
-
-	function stalenessLabel(lastHeard: string): string {
-		const ms = Date.now() - new Date(lastHeard).getTime();
-		const mins = Math.floor(ms / 60000);
-		if (mins > 30) return `${mins}m OVERDUE`;
-		return `${mins}m ago`;
-	}
 
 	// --- Actions ---
 
@@ -2360,11 +2346,27 @@
 	let activeMissionCount = $derived($missions.filter((m) => m.status !== 'complete').length);
 	let completeMissionCount = $derived($missions.filter((m) => m.status === 'complete').length);
 
-	// Roster filtered by metrics bar click + category filter (AND logic)
-	const STALE_MS = 20 * 60 * 1000;
+	// While focus is inside the roster, clock-only re-sorts wait: a station
+	// crossing 20 min would otherwise move the card under the operator and the
+	// keyed {#each} move blurs the focused control. Held from focusin, released
+	// on a focusout that leaves the roster (which also covers a focused node
+	// being removed by a data change). Ages, classes and counts stay live.
+	let sortHeldAt = $state<number | null>(null);
+	function rosterFocusIn() {
+		sortHeldAt ??= get(ageClock);
+	}
+	function rosterFocusOut(e: FocusEvent) {
+		const root = e.currentTarget as HTMLElement;
+		const next = e.relatedTarget as Node | null;
+		if (!next || !root.contains(next)) sortHeldAt = null;
+	}
+	let sortedCheckIns = $derived(sortRoster($checkIns, rosterSortNow($ageClock, sortHeldAt)));
+
+	// Roster filtered by metrics bar click + category filter (AND logic). The
+	// stale filter reads ageClock, so a station going quiet joins it on the tick.
 	let displayedCheckIns = $derived.by(() => {
 		// A checked-out station shows once, and not at all once it is back.
-		let list = rosterVisible($sortedCheckIns);
+		let list = rosterVisible(sortedCheckIns);
 
 		// Apply category filter first
 		if (categoryFilter) {
@@ -2372,16 +2374,8 @@
 		}
 
 		if (!metricsFilter) return list;
-		const now = Date.now();
-		return list.filter((ci) => {
-			switch (metricsFilter) {
-				case 'available': return ci.status === 'available';
-				case 'assigned': return ci.status === 'assigned' || ci.status === 'enroute' || ci.status === 'onscene';
-				case 'missing': return ci.status === 'missing' || ci.traffic === 'emergency';
-				case 'stale': return ci.status !== 'released' && ci.status !== 'missing' && (now - new Date(ci.lastHeard).getTime()) > STALE_MS;
-				default: return true;
-			}
-		});
+		const now = $ageClock;
+		return list.filter((ci) => matchesMetricsFilter(ci, metricsFilter, now));
 	});
 
 	function handleMetricClick(filter: MetricsFilter) {
@@ -3006,7 +3000,7 @@
 				<!-- Tailgate degraded mode (#131): said once, above the roster -->
 				<TailgateDegradedLine />
 				<!-- Roster header with export -->
-				{#if $activeNet && $sortedCheckIns.length > 0}
+				{#if $activeNet && $checkIns.length > 0}
 					<div class="roster-header">
 						<span class="roster-count">{#if metricsFilter || categoryFilter}{displayedCheckIns.length} of {$activeCheckIns.length}{:else}{$activeCheckIns.length} active{/if}</span>
 						<a href={api.rosterExportUrl($activeNet.id)} class="export-link" download>CSV</a>
@@ -3122,8 +3116,7 @@
 				{#if $pinnedCheckIns.length > 0}
 					<div class="pin-strip">
 						{#each $pinnedCheckIns as pci (pci.callsign)}
-							{@const staleMs = Date.now() - new Date(pci.lastHeard).getTime()}
-							{@const isStale = staleMs > 20 * 60 * 1000}
+							{@const isStale = isStaleCheckIn(pci, $ageClock)}
 							{@const isUrgent = pci.status === 'missing' || pci.traffic === 'emergency'}
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
 							<div
@@ -3145,7 +3138,7 @@
 								{#if pci.tacticalCall}
 									<span class="pin-tactical">{pci.tacticalCall}</span>
 								{/if}
-								<span class="pin-age {stalenessClass(pci.lastHeard)}">{stalenessLabel(pci.lastHeard)}</span>
+								<span class="pin-age {staleClass(pci.lastHeard, $ageClock)}">{ageLabel(pci.lastHeard, $ageClock)}</span>
 								<button class="pin-remove" title="Unpin" onclick={(e) => { e.stopPropagation(); handleUnpinStation(pci.callsign); }}>✕</button>
 							</div>
 						{/each}
@@ -3153,7 +3146,7 @@
 				{/if}
 
 				<!-- Roster -->
-				<div class="roster">
+				<div class="roster" onfocusin={rosterFocusIn} onfocusout={rosterFocusOut}>
 					{#each displayedCheckIns as ci (ci.id)}
 						{@const phone = $phoneBook.forCheckIn(ci.id)}
 						{@const phoneHolder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
@@ -3187,7 +3180,10 @@
 									{#if ci.traffic && ci.traffic !== 'none'}
 										<span class="traffic-badge" style="background: {trafficColors[ci.traffic]}">{trafficLabels[ci.traffic as TrafficType]}</span>
 									{/if}
-									<span class="op-age {stalenessClass(ci.lastHeard)}">{stalenessLabel(ci.lastHeard)}</span>
+									<!-- A checked-out station has left the net: its "Checked out HH:MM" line says when, and a ticking age would read OVERDUE. -->
+									{#if ci.status !== 'released'}
+										<span class="op-age {staleClass(ci.lastHeard, $ageClock)}">{ageLabel(ci.lastHeard, $ageClock)}</span>
+									{/if}
 								</div>
 								{#if ci.operatorName || ci.location}
 									<div class="op-detail">
@@ -3441,7 +3437,7 @@
 							{/if}
 						</div>
 					{/each}
-					{#if $sortedCheckIns.length === 0}
+					{#if $checkIns.length === 0}
 						<p class="empty">No operators checked in. Use the input above to add.</p>
 					{:else if displayedCheckIns.length === 0 && (metricsFilter || categoryFilter)}
 						<p class="empty">No operators match filter. <button class="link-btn" onclick={() => { metricsFilter = null; categoryFilter = null; }}>Clear filters</button></p>
@@ -5197,9 +5193,12 @@
 		margin-left: auto;
 	}
 
-	.op-age.stale-yellow { color: #f59e0b; }
-	.op-age.stale-amber { color: #f97316; }
-	.op-age.overdue { color: #ef4444; font-weight: 700; }
+	.op-age.stale-yellow,
+	.pin-age.stale-yellow { color: var(--color-age-quiet); }
+	.op-age.stale-amber,
+	.pin-age.stale-amber { color: var(--color-age-stale); }
+	.op-age.overdue,
+	.pin-age.overdue { color: var(--color-age-overdue); font-weight: 700; }
 
 	.op-detail {
 		display: flex;

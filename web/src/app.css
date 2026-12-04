@@ -82,6 +82,15 @@
 	--color-raised: rgba(255, 255, 255, 0.03); /* subtle inset panel on --color-surface */
 	--color-raised-strong: rgba(255, 255, 255, 0.07); /* selected / nested inset */
 	--color-hairline: rgba(255, 255, 255, 0.08);      /* 1px divider */
+	/* "Last heard" age tiers (lib/staleness.ts: 10 / 20 / 30 min), text only.
+	   Contrast on --color-surface #16213e / --color-bg #1a1a2e:
+	     quiet   #f59e0b      -> 7.40 / 7.94  pass AA
+	     stale   #f97316      -> 5.67 / 6.09  pass AA
+	     overdue #fa7a6a      -> 6.10 / 6.54  pass AA (#ef4444 was 4.22, FAIL)
+	   Overdue is red on purpose: red means only Missing, emergency, overdue. */
+	--color-age-quiet: var(--color-warning);
+	--color-age-stale: #f97316;
+	--color-age-overdue: var(--color-error-text);
 
 	/* NWS alert tiers (internal/wxalert) alias the semantic trio; deliberately
 	   NOT new hues. "wx-warning" is RED (--color-error). "--color-warning"

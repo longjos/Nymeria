@@ -3,6 +3,8 @@
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { statusLabels, humanName } from '#lib/agencyTranslations.js';
 	import { phoneSummary, type PhoneCounts } from '#lib/tailgate/chip.js';
+	import { isStaleCheckIn } from '#lib/staleness.js';
+	import { ageClock } from '#lib/stores/clock.js';
 
 	let {
 		checkIns,
@@ -16,8 +18,6 @@
 	} = $props();
 
 	let phoneLine = $derived(phones ? phoneSummary(phones) : '');
-
-	const STALE_MS = 20 * 60 * 1000;
 
 	let expandedCategory = $state<StationCategory | null>(null);
 
@@ -44,7 +44,7 @@
 			byCategory.set(cat, list);
 		}
 
-		const now = Date.now();
+		const now = $ageClock;
 		const result: CategoryGroup[] = [];
 
 		for (const [cat, ops] of byCategory) {
@@ -57,8 +57,7 @@
 				else if (op.status === 'enroute') responding++;
 				else if (op.status === 'onscene') onScene++;
 
-				const elapsed = now - new Date(op.lastHeard).getTime();
-				if (elapsed > STALE_MS && op.status !== 'missing') stale++;
+				if (isStaleCheckIn(op, now)) stale++;
 			}
 
 			result.push({

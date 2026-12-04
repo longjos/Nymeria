@@ -24,6 +24,7 @@
 		tailgateClock, tgNow, phoneClock
 	} from '#lib/stores/tailgate.js';
 	import { buildPhoneBook, emptyPhoneBook, phoneCounts } from '#lib/tailgate/chip.js';
+	import { ageClock } from '#lib/stores/clock.js';
 
 	// --- Local state (not shared with main app stores) ---
 	let sessionReady = $state(false);
@@ -44,8 +45,10 @@
 	// reports, and the ride phase — the same inputs the main app's rail uses.
 	let courseState = $state<CourseState | null>(null);
 	let ridePhase = $state<RidePhaseID | null>(null);
-	/** Ages on the rail ("sweep 22m") tick without a data change. */
-	let nowMs = $state(Date.now());
+	/** Ages on the rail ("sweep 22m") tick without a data change. The shared
+	 * ageClock, so the rail and ResourceSummary's stale count agree and both
+	 * pause while the tab is hidden. */
+	let nowMs = $derived($ageClock);
 
 	let ws: WSClient | null = null;
 
@@ -118,10 +121,7 @@
 			sessionReady = true;
 		})();
 
-		const tick = setInterval(() => (nowMs = Date.now()), 15_000);
-
 		return () => {
-			clearInterval(tick);
 			ws?.disconnect();
 			ws = null;
 		};

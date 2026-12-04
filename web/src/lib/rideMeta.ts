@@ -2,7 +2,7 @@
 // shape/discipline as wxAlertMeta.ts: plain data + small pure functions, no
 // store imports, `now` always an explicit parameter.
 import type { PriorityTier, RidePhaseID } from './types';
-import { STALE_THRESHOLD_MS } from './stores/netcontrol';
+import { AGING_MS, STALE_MS } from './staleness';
 
 export interface RideTierStyle {
 	colorVar: string;
@@ -151,9 +151,9 @@ export function enumLabel(value: string | undefined, table?: Record<string, stri
 	return value.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 }
 
-export const AGE_FRESH_MS = 10 * 60_000;
-/** === STALE_THRESHOLD_MS in netcontrol.ts, imported rather than duplicated. */
-export const AGE_AGING_MS = STALE_THRESHOLD_MS;
+/** The roster's thresholds (lib/staleness.ts), imported rather than duplicated. */
+export const AGE_FRESH_MS = AGING_MS;
+export const AGE_AGING_MS = STALE_MS;
 
 export type AgeState = 'fresh' | 'aging' | 'stale' | 'never';
 
