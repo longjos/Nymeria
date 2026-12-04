@@ -11,21 +11,43 @@
  *
  * The host supplies the side effects, so the policy is testable without a
  * component (see rosterAction.test.ts).
+ *
+ * Mission writes run through it too, keyed `mission:<id>` (missionKey). An
+ * assignment touches two rows, so assign and unassign pass both keys
+ * ([missionKey(m), ci.id]): both rows go busy, either one being busy skips
+ * the write, and both flash.
  */
+
+const MISSION_KEY_PREFIX = 'mission:';
+
+/** The busy/flash key for a mission row; never collides with a check-in id. */
+export function missionKey(missionId: string): string {
+	return MISSION_KEY_PREFIX + missionId;
+}
+
+/** The mission id in a missionKey, else null (a check-in key). */
+export function missionIdFromKey(key: string): string | null {
+	if (!key.startsWith(MISSION_KEY_PREFIX)) return null;
+	const id = key.slice(MISSION_KEY_PREFIX.length);
+	return id || null;
+}
 
 export interface RosterActionHost {
 	isBusy(key: string): boolean;
 	setBusy(key: string, on: boolean): void;
 	notify(message: string, kind: 'success' | 'error' | 'info', duration?: number): void;
-	/** Flash the row for `key` (a check-in id). */
+	/** Flash the row for `key` (a check-in id or a missionKey). */
 	flash?(key: string): void;
 	/** Say a sentence to screen readers without a visible toast. */
 	announce?(message: string): void;
 }
 
 export interface RosterActionSpec<T> {
-	/** Busy key: the check-in id for a row action. */
-	key: string;
+	/**
+	 * Busy key: the check-in id for a row action, missionKey(id) for a
+	 * mission, or both for an assignment (every key is held together).
+	 */
+	key: string | readonly string[];
 	/** Verb phrase for the error toast: "change N4MED's status". */
 	what: string;
 	run: () => Promise<T>;
@@ -57,23 +79,24 @@ export function actionErrorMessage(what: string, e: unknown): string {
 
 export function createRosterAction(host: RosterActionHost) {
 	return async function rosterAction<T>(spec: RosterActionSpec<T>): Promise<RosterActionResult<T>> {
-		if (host.isBusy(spec.key)) {
+		const keys: readonly string[] = typeof spec.key === 'string' ? [spec.key] : spec.key;
+		if (keys.some((k) => host.isBusy(k))) {
 			spec.revert?.();
 			return { status: 'skipped' };
 		}
-		host.setBusy(spec.key, true);
+		for (const k of keys) host.setBusy(k, true);
 		let value: T;
 		try {
 			value = await spec.run();
 		} catch (error) {
-			host.setBusy(spec.key, false);
+			for (const k of keys) host.setBusy(k, false);
 			spec.revert?.();
 			host.notify(actionErrorMessage(spec.what, error), 'error', ROSTER_ERROR_TOAST_MS);
 			return { status: 'failed', error };
 		}
-		host.setBusy(spec.key, false);
+		for (const k of keys) host.setBusy(k, false);
 		spec.onSuccess?.(value);
-		if (spec.flash !== false) host.flash?.(spec.key);
+		if (spec.flash !== false) for (const k of keys) host.flash?.(k);
 		if (spec.ok) host.notify(spec.ok, 'success');
 		else if (spec.okAnnounce) host.announce?.(spec.okAnnounce);
 		return { status: 'ok', value };

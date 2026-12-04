@@ -5,7 +5,7 @@
 	import { openICS309, openSettings, openConversation, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
 	import { get } from 'svelte/store';
 	import { canAdmin, canOperate } from '#lib/stores/session.js';
-	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion } from '#lib/types.js';
+	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion, ReleasedStation } from '#lib/types.js';
 	import {
 		activeNet, checkIns, missions, timeline, notes,
 		activeCheckIns,
@@ -25,7 +25,8 @@
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { parseCommand, getModeIndicator, getAutocompleteContext, type ParsedCommand, type AutocompleteContext } from '#lib/commandParser.js';
 	import { showToast, announce } from '#lib/stores/toast.js';
-	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS } from '#lib/rosterAction.js';
+	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS, missionKey, missionIdFromKey, type RosterActionSpec } from '#lib/rosterAction.js';
+	import { assignKeys, stationRestore, closeUndoPlan, runCloseUndo, closeUndoMessage, unassignMessage, missionStationLabel, missionLandingNeighbour, undoBusyMessage } from '#lib/missionActions.js';
 	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
 	import { rosterSortNow, attentionTone } from '#lib/rosterOrder.js';
 	import { groupRoster, groupTone, readGroupOpen, writeGroupOpen, rosterGroupOf, type RosterGroupId } from '#lib/rosterGroups.js';
@@ -657,8 +658,13 @@
 					if (!ci) { showToast(`${parsed.callsign} not found in roster`, 'error'); break; }
 					const mission = findMissionByTitle(parsed.missionTitle);
 					if (!mission) { showToast(`Mission "${parsed.missionTitle}" not found`, 'error'); break; }
-					await api.assignMission($activeNet.id, ci.id, mission.id);
-					showToast(`${parsed.callsign} assigned to ${mission.title}`, 'success');
+					// A failed or skipped assign keeps the typed command for a retry.
+					const r = await assignStation(mission, ci, { from: 'command' });
+					if (r?.status !== 'ok') {
+						if (r?.status === 'skipped') showToast(`${mission.title} or ${parsed.callsign} is busy. Try again.`, 'error', ROSTER_ERROR_TOAST_MS);
+						quickAddRef?.focus();
+						return;
+					}
 					break;
 				}
 				case 'location': {
@@ -913,7 +919,11 @@
 		isBusy: (k) => rosterBusy.has(k),
 		setBusy: setRosterBusy,
 		notify: (msg, kind, duration) => showToast(msg, kind, duration),
-		flash: (k) => { if ($checkIns.some((c) => c.id === k)) void flashCheckIn(k); },
+		flash: (k) => {
+			const mid = missionIdFromKey(k);
+			if (mid) void flashMission(mid);
+			else if ($checkIns.some((c) => c.id === k)) void flashCheckIn(k);
+		},
 		announce
 	});
 
@@ -2179,9 +2189,7 @@
 			if (failed > 0) {
 				showToast(`Mission created — ${failed} annotation link(s) failed`, 'error', 5000);
 			}
-			if (recentlyChangedTimer) clearTimeout(recentlyChangedTimer);
-			recentlyChangedMissionId = mission.id;
-			recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
+			void flashMission(mission.id);
 		} catch (e) {
 			console.error('Create mission failed:', e);
 			formError = 'Could not create mission — check the connection and try again';
@@ -2192,81 +2200,265 @@
 	}
 
 	// Mission writes go through rosterAction too (busy, error toast), keyed
-	// by mission so they never block a station row. The card's own flash
-	// (recentlyChangedMissionId) replaces the row flash.
-	function flashMission(id: string) {
+	// missionKey(id) so they never block a station row; an assignment holds
+	// both rows. The card's own flash (recentlyChangedMissionId) is the
+	// mission row's flash.
+	async function flashMission(id: string) {
 		if (recentlyChangedTimer) clearTimeout(recentlyChangedTimer);
+		// Clear first so a second flash on the same card restarts the animation.
+		recentlyChangedMissionId = null;
+		await tick();
 		recentlyChangedMissionId = id;
 		recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
 	}
 
+	// ---- Keep your place on the Missions tab (review M12) --------------------
+	// A status change or a first/last station moves the card (the list sorts
+	// by status), and the button that was pressed is gone, so focus drops to
+	// <body>. When the mission reaches the state the write was after (or 4 s
+	// pass), focus the card's own control, scroll it into view and flash it,
+	// the roster's F6 treatment. If the filter now hides it, say so and focus
+	// the card that was next to it. A mission that closed is not followed
+	// into Closed: focus stays with the open work, on the card that was next
+	// to it (its toast has the Undo). A neighbour gets focus on the card
+	// itself, never on a button, so a repeated Enter can't close a second
+	// mission. Focus only moves if the NCS hasn't moved on: it is on <body>
+	// or still inside the card.
+	type MissionFocus = 'status' | 'assign';
+	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean };
+	let missionFollow = $state<MissionFollow | null>(null);
+	let missionFollowTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/**
+	 * `neighbourId` should be taken before the write: by the time it answers,
+	 * the socket may already have moved or hidden the card.
+	 */
+	function followMission(
+		id: string,
+		until: (m: NetMission) => boolean,
+		focus: MissionFocus,
+		opts: { leave?: boolean; neighbourId?: string | null } = {}
+	) {
+		const neighbourId = opts.neighbourId !== undefined ? opts.neighbourId : missionLandingNeighbour(filteredMissions, id);
+		const f: MissionFollow = { id, until, focus, neighbourId, leave: opts.leave ?? false };
+		missionFollow = f;
+		if (missionFollowTimer) clearTimeout(missionFollowTimer);
+		// The change arrives over the socket; if it never does, still land.
+		missionFollowTimer = setTimeout(() => { if (missionFollow === f) landMission(f); }, 4000);
+	}
+
+	$effect(() => {
+		const f = missionFollow;
+		if (!f) return;
+		const m = $missions.find((x) => x.id === f.id);
+		if (m && f.until(m)) landMission(f);
+	});
+
+	function missionCardEl(id: string): HTMLElement | null {
+		return document.querySelector<HTMLElement>(`.mission-card[data-mission-id="${CSS.escape(id)}"]`);
+	}
+
+	/**
+	 * Bring a landed card into view. A card taller than the list (a phone,
+	 * until the compact row lands) can't fit, so show the focused control
+	 * instead, or the card's top when the card itself holds focus.
+	 */
+	function revealMissionCard(card: HTMLElement, target: HTMLElement | null, behavior: ScrollBehavior) {
+		const port = card.closest<HTMLElement>('.tab-content');
+		if (!port || card.offsetHeight <= port.clientHeight) card.scrollIntoView({ behavior, block: 'nearest' });
+		else if (target && target !== card) target.scrollIntoView({ behavior, block: 'nearest' });
+		else card.scrollIntoView({ behavior, block: 'start' });
+	}
+
+	/**
+	 * The card's own control for this kind of change, else the card itself.
+	 * Until the status pill (chunk 5) nothing carries `status`, so a status
+	 * change lands on the card: never on Complete or Cancel.
+	 */
+	function missionFocusTarget(card: HTMLElement | null, focus: MissionFocus): HTMLElement | null {
+		if (!card) return null;
+		return card.querySelector<HTMLElement>(`[data-mission-focus="${focus}"]`) ?? card;
+	}
+
+	function landMission(f: MissionFollow) {
+		missionFollow = null;
+		if (missionFollowTimer) { clearTimeout(missionFollowTimer); missionFollowTimer = null; }
+		if (currentTab !== 'missions') return;
+		void tick().then(() => {
+			const a = document.activeElement;
+			const card = missionCardEl(f.id);
+			const free = !a || a === document.body || (card != null && card.contains(a));
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
+			if (card && !f.leave) {
+				if (free) {
+					const target = missionFocusTarget(card, f.focus);
+					target?.focus({ preventScroll: true });
+					revealMissionCard(card, target, behavior);
+				}
+				void flashMission(f.id);
+				return;
+			}
+			const m = $missions.find((x) => x.id === f.id);
+			// A close is already said by its toast; only a hidden card needs saying.
+			if (m && !card) announce(`${m.title} is now ${missionStatusMeta(m.status).label}. The ${missionFilter === 'complete' ? 'Closed' : 'Active'} filter hides it.`);
+			if (!free) return;
+			const next = f.neighbourId ? missionCardEl(f.neighbourId) : null;
+			if (!next) return;
+			next.focus({ preventScroll: true });
+			revealMissionCard(next, next, behavior);
+		});
+	}
+
+	/**
+	 * Status from the Missions tab. Closing (Done or Cancelled) releases the
+	 * stations and says how many, with an Undo that puts the status and the
+	 * stations back (owner decisions Q2, Q4).
+	 */
 	function handleMissionStatusChange(m: NetMission, status: NetMission['status']) {
 		const net = $activeNet;
-		if (!net) return;
-		const closing = isMissionClosed(status) && !isMissionClosed(m.status);
+		if (!net || status === m.status) return;
+		const prior = m.status;
+		const closing = isMissionClosed(status) && !isMissionClosed(prior);
+		const neighbourId = missionLandingNeighbour(filteredMissions, m.id);
 		return rosterAction({
-			key: `mission:${m.id}`,
-			what: `change the status of "${m.title}"`,
+			key: missionKey(m.id),
+			what: `mark "${m.title}" ${missionStatusMeta(status).label}`,
 			run: () => api.updateMission(net.id, m.id, { status }),
+			// The flash waits for the card to land (followMission).
 			flash: false,
-			// Closing says how many stations it released; any other move is
-			// visible in place and only announced.
+			// Closing says it in the toast; any other move is only announced.
 			okAnnounce: closing ? undefined : `${m.title}: ${missionStatusMeta(status).label}`,
 			onSuccess: (res) => {
-				// Flash the card so the user can follow it after reorder.
-				flashMission(m.id);
-				if (closing) showToast(missionCloseMessage(m.title, status, res.releasedCount ?? 0), 'success', 6000);
+				const landed = res.status ?? status;
+				followMission(m.id, (x) => x.status === landed, 'status', { leave: closing, neighbourId });
+				if (!closing) return;
+				const released = res.released ?? [];
+				showToast(missionCloseMessage(m.title, status, res.releasedCount ?? 0), 'success', 8000, {
+					label: 'Undo',
+					run: () => void undoMissionClose(m, prior, released)
+				});
 			}
 		});
 	}
 
-	// Assignment is ONE operation, addressable from either object. The mission
-	// card and the roster card both land here.
-	async function assignOperator(missionId: string, ciId: string) {
-		if (!$activeNet) return;
-		try {
-			await api.assignMissionOperator($activeNet.id, missionId, ciId);
-			assigningMissionId = null;
-			if (rowOpen?.id === ciId && rowOpen.section === 'assign') rowOpen = { id: ciId, section: 'details' };
-		} catch (e) {
-			console.error('Assign failed:', e);
-			showToast('Assign failed — check the connection', 'error', 5000);
-		}
-	}
-
-	async function unassignOperator(missionId: string, ciId: string) {
-		if (!$activeNet) return;
-		try {
-			await api.unassignMissionOperator($activeNet.id, missionId, ciId);
-		} catch (e) {
-			console.error('Unassign failed:', e);
-			showToast('Unassign failed — check the connection', 'error', 5000);
-		}
-	}
-
-	// Roster-side wrapper: the chip strip is keyed by (checkIn, mission), and the
-	// row goes busy and flashes like every other roster action.
-	// Unassigning is undoable, like check-out (review F10): the toast's Undo
-	// assigns the same mission again.
-	function handleUnassignMission(ci: NetCheckIn, missionId: string) {
+	/**
+	 * Undo a Done or Cancel: reopen, put the stations back, restore their
+	 * statuses. Planned when Undo is pressed, from the roster as it is then,
+	 * so a station someone has moved since keeps its new status.
+	 */
+	function undoMissionClose(m: NetMission, prior: NetMission['status'], released: ReleasedStation[]): Promise<unknown> | undefined {
 		const net = $activeNet;
 		if (!net) return;
-		const title = $missions.find((m) => m.id === missionId)?.title ?? 'the mission';
+		const title = m.title;
+		const plan = closeUndoPlan(m.id, prior, released, $checkIns);
+		return undoOrSayBusy(title, (): unknown => undoMissionClose(m, prior, released), {
+			key: [missionKey(plan.missionId), ...plan.assign],
+			what: `reopen "${title}"`,
+			run: () =>
+				runCloseUndo(plan, {
+					setMissionStatus: (st) => api.updateMission(net.id, plan.missionId, { status: st }),
+					assign: (ciId) => api.assignMissionOperator(net.id, plan.missionId, ciId),
+					setStationStatus: (ciId, st) => api.updateCheckIn(net.id, ciId, { status: st })
+				}),
+			flash: false,
+			onSuccess: (res) => {
+				showToast(
+					closeUndoMessage(title, res.restored, res.failed.length, plan.gone.length),
+					res.failed.length > 0 ? 'error' : 'success',
+					res.failed.length > 0 ? ROSTER_ERROR_TOAST_MS : 3000
+				);
+				followMission(plan.missionId, (x) => !isMissionClosed(x.status), 'status');
+			}
+		});
+	}
+
+	/**
+	 * Run an Undo through rosterAction, and say so when it is skipped because
+	 * a row it needs is busy: the toast with the Undo is gone by then, so a
+	 * silent skip would lose it. The busy toast offers the Undo again.
+	 */
+	async function undoOrSayBusy<T>(title: string, again: () => unknown, spec: RosterActionSpec<T>) {
+		const r = await rosterAction(spec);
+		if (r.status === 'skipped') {
+			showToast(undoBusyMessage(title), 'error', ROSTER_ERROR_TOAST_MS, { label: 'Undo', run: () => void again() });
+		}
+		return r;
+	}
+
+	// Assignment is ONE operation, addressable from either object: the
+	// mission card, the roster row and the command bar all land here, through
+	// rosterAction keyed by the mission and the station (review M19).
+	function assignStation(m: NetMission, ci: NetCheckIn, opts: { from: 'missions' | 'roster' | 'command' }) {
+		const net = $activeNet;
+		if (!net) return;
+		const label = missionStationLabel(ci, $rideMode);
+		const neighbourId = missionLandingNeighbour(filteredMissions, m.id);
 		return rosterAction({
-			key: ci.id,
-			what: `unassign ${ci.callsign} from ${title}`,
-			run: () => api.unassignMissionOperator(net.id, missionId, ci.id),
-			onSuccess: () =>
-				showToast(`${ciLabel(ci)} unassigned from ${title}.`, 'info', 8000, {
-					label: 'Undo',
-					run: () =>
-						void rosterAction({
-							key: ci.id,
-							what: `assign ${ci.callsign} to ${title} again`,
-							run: () => api.assignMissionOperator(net.id, missionId, ci.id),
-							okAnnounce: `${ciLabel(ci)} assigned to ${title} again`
-						})
-				})
+			key: assignKeys(m.id, ci.id),
+			what: `assign ${ci.callsign} to ${m.title}`,
+			run: () => api.assignMissionOperator(net.id, m.id, ci.id),
+			// The mission card flashes when it lands (followMission).
+			flash: opts.from !== 'missions',
+			ok: opts.from === 'command' ? `${label} assigned to ${m.title}` : undefined,
+			okAnnounce: `${label} assigned to ${m.title}`,
+			onSuccess: () => {
+				if (opts.from === 'missions') {
+					assigningMissionId = null;
+					// The first station starts the mission, which moves the card.
+					const wasOpen = m.status === 'open';
+					followMission(m.id, (x) => !wasOpen || x.status !== 'open', 'assign', { neighbourId });
+				}
+				if (rowOpen?.id === ci.id && rowOpen.section === 'assign') rowOpen = { id: ci.id, section: 'details' };
+			}
+		});
+	}
+
+	/**
+	 * Unassign from either tab. Undoable, like check-out (review F10, M19):
+	 * Undo assigns the same mission again and puts back the working status
+	 * the unassign took away, unless someone has changed the station since.
+	 */
+	function unassignStation(ci: NetCheckIn, m: NetMission, opts: { from: 'missions' | 'roster' }) {
+		const net = $activeNet;
+		if (!net) return;
+		const label = missionStationLabel(ci, $rideMode);
+		const prior = ci.status;
+		const lastStation = operatorsForMission(m.id).length <= 1;
+		const neighbourId = missionLandingNeighbour(filteredMissions, m.id);
+		return rosterAction({
+			key: assignKeys(m.id, ci.id),
+			what: `unassign ${ci.callsign} from ${m.title}`,
+			run: () => api.unassignMissionOperator(net.id, m.id, ci.id),
+			flash: opts.from !== 'missions',
+			onSuccess: (left) => {
+				if (opts.from === 'missions') {
+					// The last station off puts an in-progress mission back to Open.
+					const settles = lastStation && m.status === 'active';
+					followMission(m.id, (x) => !settles || x.status === 'open', 'assign', { neighbourId });
+				}
+				const undo = (): unknown =>
+					undoOrSayBusy(m.title, undo, {
+						key: assignKeys(m.id, ci.id),
+						what: `assign ${ci.callsign} to ${m.title} again`,
+						run: async () => {
+							// Read the station before the assign: its echo over the socket
+							// would make the status look changed by someone else.
+							const now = $checkIns.find((c) => c.id === ci.id)?.status ?? left.status;
+							const back = stationRestore(prior, left.status, now);
+							await api.assignMissionOperator(net.id, m.id, ci.id);
+							if (back) await api.updateCheckIn(net.id, ci.id, { status: back });
+						},
+						// On the Missions tab the card flashes when it lands.
+						flash: opts.from !== 'missions',
+						okAnnounce: `${label} assigned to ${m.title} again`,
+						onSuccess: () => {
+							// Back on, an Open mission starts again and the card moves.
+							if (opts.from === 'missions') followMission(m.id, (x) => x.status !== 'open', 'assign');
+						}
+					});
+				showToast(unassignMessage(label, m.title), 'info', 8000, { label: 'Undo', run: () => void undo() });
+			}
 		});
 	}
 
@@ -2604,8 +2796,8 @@
 			showOnMap: flyTo,
 			place: () => onPlaceOperator?.(ci.id, ci.callsign),
 			rollCallResponded: () => void handleRollCallResponse(ci),
-			unassign: (mid) => void handleUnassignMission(ci, mid),
-			assign: (mid) => void assignOperator(mid, ci.id),
+			unassign: (mid) => { const m = missionsById.get(mid); if (m) void unassignStation(ci, m, { from: 'roster' }); },
+			assign: (mid) => { const m = missionsById.get(mid); if (m) void assignStation(m, ci, { from: 'roster' }); },
 			addDevice: (cs) => handleAddTrackedStation(ci.id, cs),
 			removeDevice: (cs) => void handleRemoveTrackedStation(ci.id, cs),
 			message: (to) => openConversation(to, { focusCompose: true }),
@@ -4044,7 +4236,12 @@
 							style="--mission-edge: {trafficColor(m.priority)}"
 							class:complete={isMissionClosed(m.status)}
 							class:just-moved={recentlyChangedMissionId === m.id}
+							class:busy={rosterBusy.has(missionKey(m.id))}
+							aria-busy={rosterBusy.has(missionKey(m.id))}
+							data-mission-id={m.id}
 							role="article"
+							aria-label="{m.title}, {missionStatusMeta(m.status).label}"
+							tabindex="-1"
 							onmouseenter={() => hoveredMissionId.set(m.id)}
 							onmouseleave={() => hoveredMissionId.set(null)}
 							onfocus={() => hoveredMissionId.set(m.id)}
@@ -4097,7 +4294,7 @@
 											leadTactical={$rideMode}
 											status={op.status}
 											removable={!isMissionClosed(m.status) && $canOperate}
-											onRemove={() => unassignOperator(m.id, op.id)}
+											onRemove={() => unassignStation(op, m, { from: 'missions' })}
 										/>
 									{/each}
 									{#if hasNoOperators && !isMissionClosed(m.status)}
@@ -4153,7 +4350,7 @@
 										mode="single"
 										ariaLabel="Assign a station to {m.title}"
 										leadTactical={$rideMode}
-										onSelect={(ci) => assignOperator(m.id, ci.id)}
+										onSelect={(ci) => assignStation(m, ci, { from: 'missions' })}
 										onHover={(ci) => handleAssignPickerHover(m, ci)}
 										onHoverEnd={() => hoveredCheckInId.set(null)}
 										onClose={() => { assigningMissionId = null; }}
@@ -4245,15 +4442,19 @@
 								<span class="bar-spacer"></span>
 								{#if !isMissionClosed(m.status) && $canOperate}
 									<button class="bar-btn" class:active={linkingAnnotationMissionId === m.id} aria-expanded={linkingAnnotationMissionId === m.id} aria-label="Link location to {m.title}" onclick={() => { linkingAnnotationMissionId = linkingAnnotationMissionId === m.id ? null : m.id; }}>Link location</button>
-									<button class="bar-btn" class:active={assigningMissionId === m.id} aria-expanded={assigningMissionId === m.id} aria-label="Assign a station to {m.title}" onclick={() => { assigningMissionId = assigningMissionId === m.id ? null : m.id; }}>Assign</button>
+									<button class="bar-btn" class:active={assigningMissionId === m.id} aria-expanded={assigningMissionId === m.id} aria-label="Assign a station to {m.title}" data-mission-focus="assign" onclick={() => { assigningMissionId = assigningMissionId === m.id ? null : m.id; }}>Assign</button>
 									<button class="bar-btn" class:active={noteMissionId === m.id} aria-expanded={noteMissionId === m.id} aria-label="Add note to {m.title}" onclick={() => { if (noteMissionId === m.id) { closeNoteComposer(); } else { openNoteComposer({ missionId: m.id }); } }}>Add note</button>
 								{/if}
 								{#if !$canOperate}
 									<!-- Observers read missions; the server rejects their writes. -->
-								{:else if m.status === 'open'}
-									<button class="bar-btn" onclick={() => handleMissionStatusChange(m, 'active')}>Start</button>
-								{:else if m.status === 'active'}
-									<button class="bar-btn" onclick={() => handleMissionStatusChange(m, 'complete')}>Complete</button>
+								{:else if !isMissionClosed(m.status)}
+									<!-- Until the status menu (review §3.4): no Start, the first station
+									     starts a mission (owner decision Q1). Complete and Cancel both
+									     close with an Undo toast. -->
+									{#if m.status === 'active'}
+										<button class="bar-btn" aria-label="Complete {m.title}" onclick={() => handleMissionStatusChange(m, 'complete')}>Complete</button>
+									{/if}
+									<button class="bar-btn" aria-label="Cancel mission {m.title}" onclick={() => handleMissionStatusChange(m, 'cancelled')}>Cancel</button>
 								{/if}
 							</div>
 						</div>
@@ -5822,33 +6023,6 @@
 		border-bottom: 1px solid var(--color-hairline);
 	}
 
-	/* Old op-btn kept for mission card unassign buttons */
-	.op-btn {
-		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
-		font-size: 0.75rem;
-		padding: 4px 8px;
-		cursor: pointer;
-		transition: all var(--duration-fast);
-		min-width: 32px;
-		min-height: 32px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.op-btn:hover {
-		border-color: var(--color-accent);
-		color: var(--color-text);
-	}
-
-	.op-btn.active {
-		border-color: var(--color-accent);
-		color: var(--color-accent);
-	}
-
 	/* ---- Mission location field (task #92) ---- */
 	.mission-loc-field { position: relative; display: flex; flex-direction: column; gap: var(--space-xs); }
 
@@ -6098,12 +6272,6 @@
 		margin-left: auto;
 	}
 
-	.btn-sm {
-		font-size: 0.8rem;
-		padding: 6px 14px;
-		min-height: 36px;
-	}
-
 	.mission-form {
 		padding: var(--space-sm) var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
@@ -6179,14 +6347,36 @@
 		color: var(--color-text-muted);
 	}
 
+	/* The roster row's flash (RosterCard rr-flash): a neutral inset, no colour (review M24). */
 	.mission-card.just-moved {
-		animation: card-flash 2s ease-out;
+		animation: mission-flash 2s ease-out;
 	}
 
-	@keyframes card-flash {
-		0% { box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.8), 0 0 12px rgba(250, 204, 21, 0.4); }
-		30% { box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.5), 0 0 8px rgba(250, 204, 21, 0.2); }
-		100% { box-shadow: none; }
+	@keyframes mission-flash {
+		0% { background: var(--color-raised-hover); box-shadow: inset 0 0 0 1px var(--color-text); }
+		100% { box-shadow: inset 0 0 0 1px transparent; }
+	}
+
+	/* A write is in flight (rosterAction, missionKey): the edge pulses, as the roster row's does. */
+	.mission-card.busy {
+		animation: mission-busy 1s ease-in-out infinite;
+		cursor: progress;
+	}
+
+	@keyframes mission-busy {
+		50% { border-left-color: var(--color-tag-border); }
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.mission-card.just-moved { animation: none; box-shadow: inset 0 0 0 1px var(--color-text); }
+		.mission-card.busy { animation: none; border-left-style: dashed; }
+	}
+
+	/* Focus lands on the card itself when it has no control left (a closed
+	   mission after Done); keep it visible. */
+	.mission-card:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -2px;
 	}
 
 	.mission-body {
@@ -6297,7 +6487,7 @@
 
 	/* A w3w-sourced mission is instantly identifiable in a scrolling list —
 	   the one place the brand accent appears on the mission card. */
-	.w3w-mark { color: var(--color-accent); font-family: var(--w3w-mono); }
+	.w3w-mark { color: var(--color-text); font-family: var(--w3w-mono); }
 	.w3w-words { font-family: var(--w3w-mono); color: var(--color-text); }
 	.w3w-near { color: var(--color-text-muted); font-size: 0.75rem; }
 	/* Offline-geocode (Plus Code / MGRS) mission card treatment (#94) —
@@ -6381,10 +6571,14 @@
 		font-style: italic;
 	}
 
+	/* Wraps rather than clip a button off the panel's edge; a second line
+	   stays right-aligned under the first. */
 	.mission-action-bar {
 		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
 		align-items: center;
-		gap: var(--space-sm);
+		gap: var(--space-xs) var(--space-sm);
 		padding: 4px var(--space-sm) 8px var(--space-sm);
 	}
 
@@ -6392,6 +6586,7 @@
 	.mission-status-badge {
 		font-size: var(--roster-t-meta);
 		font-weight: 600;
+		white-space: nowrap;
 	}
 
 	/* Annotation linking in mission form */

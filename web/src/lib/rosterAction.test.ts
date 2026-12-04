@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createRosterAction, actionErrorMessage, type RosterActionHost } from './rosterAction.js';
+import { createRosterAction, actionErrorMessage, missionKey, missionIdFromKey, type RosterActionHost } from './rosterAction.js';
 
 /** A host that records every call, with a real busy set. */
 function fakeHost() {
@@ -126,5 +126,111 @@ describe('createRosterAction', () => {
 			onSuccess: (v) => log.push(`onSuccess:${v}`)
 		});
 		expect(log).toEqual(['busy:ci1:true', 'busy:ci1:false', 'onSuccess:net', 'flash:ci1']);
+	});
+});
+
+describe('mission keys', () => {
+	it('names a mission row so it never collides with a check-in id', () => {
+		expect(missionKey('m1')).toBe('mission:m1');
+		expect(missionIdFromKey('mission:m1')).toBe('m1');
+		expect(missionIdFromKey('ci1')).toBeNull();
+		expect(missionIdFromKey('mission:')).toBeNull();
+	});
+});
+
+describe('createRosterAction with mission keys (assign and unassign)', () => {
+	it('marks the mission and the station busy together, then flashes both', async () => {
+		const { host, busy, log } = fakeHost();
+		const act = createRosterAction(host);
+		let busyDuringRun: string[] = [];
+		await act({
+			key: [missionKey('m1'), 'ci1'],
+			what: 'assign N4MED to Rider down',
+			okAnnounce: 'N4MED assigned to Rider down',
+			run: async () => {
+				busyDuringRun = [...busy].sort();
+			}
+		});
+		expect(busyDuringRun).toEqual(['ci1', 'mission:m1']);
+		expect(busy.size).toBe(0);
+		expect(log).toEqual([
+			'busy:mission:m1:true',
+			'busy:ci1:true',
+			'busy:mission:m1:false',
+			'busy:ci1:false',
+			'flash:mission:m1',
+			'flash:ci1',
+			'announce:N4MED assigned to Rider down'
+		]);
+	});
+
+	it('skips an assign while the mission is busy with another station', async () => {
+		const { host } = fakeHost();
+		const act = createRosterAction(host);
+		let release!: () => void;
+		const first = act({ key: [missionKey('m1'), 'ci1'], what: 'a', run: () => new Promise<void>((r) => (release = r)) });
+		const run2 = vi.fn(async () => undefined);
+		const second = await act({ key: [missionKey('m1'), 'ci2'], what: 'b', run: run2 });
+		expect(second).toEqual({ status: 'skipped' });
+		expect(run2).not.toHaveBeenCalled();
+		release();
+		await first;
+	});
+
+	it('skips a mission write while one of its stations is busy, and leaves that station busy', async () => {
+		const { host, busy } = fakeHost();
+		const act = createRosterAction(host);
+		let release!: () => void;
+		const first = act({ key: 'ci1', what: 'status', run: () => new Promise<void>((r) => (release = r)) });
+		const second = await act({ key: [missionKey('m1'), 'ci1'], what: 'unassign', run: async () => undefined });
+		expect(second).toEqual({ status: 'skipped' });
+		// The skip must not free the station the first write still holds.
+		expect(busy.has('ci1')).toBe(true);
+		expect(busy.has('mission:m1')).toBe(false);
+		release();
+		await first;
+		expect(busy.size).toBe(0);
+	});
+
+	it('lets two missions change at the same time', async () => {
+		const { host } = fakeHost();
+		const act = createRosterAction(host);
+		let release!: () => void;
+		const first = act({ key: missionKey('m1'), what: 'a', run: () => new Promise<void>((r) => (release = r)) });
+		const second = await act({ key: missionKey('m2'), what: 'b', run: async () => 'ok' });
+		expect(second).toEqual({ status: 'ok', value: 'ok' });
+		release();
+		await first;
+	});
+
+	it('on failure frees every key, reverts once and toasts once', async () => {
+		const { host, busy, log } = fakeHost();
+		const act = createRosterAction(host);
+		const revert = vi.fn();
+		await act({
+			key: [missionKey('m1'), 'ci1'],
+			what: 'unassign N4MED from Rider down',
+			revert,
+			run: async () => {
+				throw new TypeError('Failed to fetch');
+			}
+		});
+		expect(busy.size).toBe(0);
+		expect(revert).toHaveBeenCalledOnce();
+		expect(log.filter((l) => l.startsWith('toast:'))).toEqual([
+			"toast:error:Couldn't unassign N4MED from Rider down: check the connection:6000"
+		]);
+		expect(log.some((l) => l.startsWith('flash:'))).toBe(false);
+	});
+
+	it('a status change keyed by mission flashes nothing when told not to and still toasts', async () => {
+		const { host, log } = fakeHost();
+		const act = createRosterAction(host);
+		await act({ key: missionKey('m1'), what: 'close', flash: false, ok: 'Done: Rider down · 2 stations released', run: async () => undefined });
+		expect(log).toEqual([
+			'busy:mission:m1:true',
+			'busy:mission:m1:false',
+			'toast:success:Done: Rider down · 2 stations released'
+		]);
 	});
 });
