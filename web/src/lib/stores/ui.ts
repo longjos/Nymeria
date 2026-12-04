@@ -46,10 +46,37 @@ export function openMessages(): void {
 	sheetState.set('half');
 }
 
-export function openConversation(callsign: string): void {
+/**
+ * One-shot request for the compose box addressed to this call sign to take
+ * focus (the phone-down APRS fallback, #134, hands the keyboard straight to
+ * the message). MessageCompose claims it with takeComposeFocus.
+ */
+export const composeFocus = writable<string | null>(null);
+
+/** True (and the request cleared) when the pending focus request is for `to`. */
+export function takeComposeFocus(to: string): boolean {
+	const want = get(composeFocus);
+	if (!want || want !== to) return false;
+	composeFocus.set(null);
+	return true;
+}
+
+// A request nobody claimed (the compose box never mounted) must not linger
+// and steal focus on a later, unrelated visit to the same station: it lives
+// only while that station's conversation is the open panel.
+function dropStaleComposeFocus(): void {
+	const want = get(composeFocus);
+	if (want && (get(panelMode) !== 'convo' || get(selectedStation) !== want)) composeFocus.set(null);
+}
+panelMode.subscribe(dropStaleComposeFocus);
+selectedStation.subscribe(dropStaleComposeFocus);
+
+export function openConversation(callsign: string, opts: { focusCompose?: boolean } = {}): void {
+	composeFocus.set(null);
 	selectedStation.set(callsign);
 	panelMode.set('convo');
 	detailTab.set('messages');
+	if (opts.focusCompose) composeFocus.set(callsign);
 	sheetState.set('half');
 }
 

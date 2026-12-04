@@ -2,7 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import { api, ApiError } from '#lib/api.js';
 	import { timeAgo } from '#lib/utils.js';
-	import { openICS309, openSettings, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
+	import { openICS309, openSettings, openConversation, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
 	import { get } from 'svelte/store';
 	import { canAdmin, canOperate } from '#lib/stores/session.js';
 	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion } from '#lib/types.js';
@@ -63,6 +63,7 @@
 	import PhoneChip from './tailgate/PhoneChip.svelte';
 	import CallButton from './tailgate/CallButton.svelte';
 	import { holderDiffers } from '#lib/tailgate/chip.js';
+	import { messageFallback } from '#lib/tailgate/fallback.js';
 
 	let {
 		onFlyTo,
@@ -3055,6 +3056,7 @@
 					{#each displayedCheckIns as ci (ci.id)}
 						{@const phone = $phoneBook.forCheckIn(ci.id)}
 						{@const phoneHolder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
+						{@const phoneFallback = phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
 						<div class="operator-card" data-callsign={ci.callsign} class:released={ci.status === 'released'} class:highlighted={highlightedCheckInId === ci.id} class:mission-highlighted={$highlightedCheckIns.has(ci.id)}>
 							<div class="op-status-bar" class:wx-warning={$weatherCheckInIds.has(ci.id)} style="background: {statusColors[ci.status]}"></div>
 							<div class="op-main">
@@ -3192,6 +3194,12 @@
 								</select>
 								<span class="bar-spacer"></span>
 								<CallButton chip={phone} netId={$activeNet?.id ?? ''} />
+								{#if phoneFallback}
+									<!-- Phone DOWN / No phone (#134): the radio side, next to Call. -->
+									<button class="bar-btn bar-btn--aprs" aria-label={phoneFallback.label} title={phoneFallback.label} onclick={() => openConversation(phoneFallback.to, { focusCompose: true })}>
+										<span aria-hidden="true">✉</span><span class="bar-btn-word">&nbsp;{phoneFallback.to}</span>
+									</button>
+								{/if}
 								<button class="bar-btn" class:active={assigningCheckInId === ci.id} aria-expanded={assigningCheckInId === ci.id} title="Assign Mission" onclick={() => { assigningCheckInId = assigningCheckInId === ci.id ? null : ci.id; }}>Assign</button>
 								<button class="bar-btn" title="Note" onclick={() => { if (noteCheckInId === ci.id) { closeNoteComposer(); } else { openNoteComposer({ checkInId: ci.id }); } }}>Note</button>
 								<div class="overflow-wrap">
@@ -5508,6 +5516,32 @@
 	.bar-btn.active {
 		border-color: var(--color-accent);
 		color: var(--color-accent);
+	}
+
+	.bar-btn--aprs {
+		border-color: var(--color-info-text);
+		color: var(--color-info-text);
+	}
+
+	/* The target call stays visible at every width (no hover tooltips on
+	   touch); long SSIDs ellipsise rather than wrap the action bar. */
+	.bar-btn--aprs {
+		display: inline-flex;
+		align-items: center;
+		max-width: 12ch;
+	}
+
+	.bar-btn--aprs .bar-btn-word {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	@media (pointer: coarse) {
+		.bar-btn--aprs {
+			min-height: 44px;
+			min-width: 44px;
+		}
 	}
 
 	.bar-spacer {

@@ -2,6 +2,7 @@
 	import { sendMessage } from '#lib/stores/messages.js';
 	import { messagePath } from '#lib/stores/paths.js';
 	import PathSelect from './PathSelect.svelte';
+	import { composeFocus, takeComposeFocus } from '#lib/stores/ui.js';
 
 	let { to, onSent }: { to: string; onSent?: () => void } = $props();
 	let body = $state('');
@@ -9,6 +10,12 @@
 	let error = $state('');
 	let path = $state($messagePath);
 	let pathTouched = $state(false);
+	let inputEl = $state<HTMLInputElement | null>(null);
+
+	// Opened from "Send APRS message to …" (#134): take the keyboard.
+	$effect(() => {
+		if ($composeFocus && inputEl && takeComposeFocus(to)) inputEl.focus();
+	});
 
 	$effect(() => {
 		if (!pathTouched) path = $messagePath;
@@ -47,8 +54,10 @@
 	<div class="input-row">
 		<input
 			type="text"
+			bind:this={inputEl}
 			bind:value={body}
 			placeholder="Type a message..."
+			aria-label={to ? `Message to ${to}` : 'Message'}
 			disabled={sending}
 			maxlength="67"
 			onkeydown={handleKeydown}

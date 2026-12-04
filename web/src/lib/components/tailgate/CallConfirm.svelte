@@ -7,6 +7,10 @@
 	// Three shells, one content: an anchored popover on desktop (its own Tab
 	// loop), a modal sheet on phones (RideDialog: top layer, focus trap,
 	// buttons full width, primary first) and inline in the command palette.
+	//
+	// Phone DOWN / No phone (#134): under the buttons, "Send APRS message to
+	// W4ABC-9" opens the seat's tracker conversation instead. Ring my phone
+	// stays (Tailgate routes to the backup); Tab reaches it after the primary.
 	import { onMount, tick } from 'svelte';
 	import RideDialog from '../ride/RideDialog.svelte';
 	import PhoneChip from './PhoneChip.svelte';
@@ -25,6 +29,9 @@
 	import { showToast } from '#lib/stores/toast.js';
 	import { callTargetOf, myPhoneCandidates, myPhoneProblem, seatCallLabel } from '#lib/tailgate/call.js';
 	import { trayBusy } from '#lib/tailgate/callTray.js';
+	import { messageFallback } from '#lib/tailgate/fallback.js';
+	import { canOperate } from '#lib/stores/session.js';
+	import { openConversation } from '#lib/stores/ui.js';
 
 	let {
 		request,
@@ -36,7 +43,7 @@
 		/** Render in place (command palette) instead of a popover or sheet. */
 		inline?: boolean;
 		onClose: () => void;
-		/** After "Ring my phone" (the palette closes itself). */
+		/** After "Ring my phone" or the APRS message fallback (the palette closes itself). */
 		onRang?: () => void;
 	} = $props();
 
@@ -106,6 +113,17 @@
 	});
 
 	let holderName = $derived(target?.holder ?? '');
+
+	/** "Send APRS message to W4ABC-9" when the phone is DOWN / No phone. */
+	let fallback = $derived($canOperate && target ? messageFallback(seat, chip) : null);
+
+	function sendMessage() {
+		if (!fallback) return;
+		const to = fallback.to;
+		close();
+		onRang?.();
+		openConversation(to, { focusCompose: true });
+	}
 
 	onMount(() => {
 		void loadMyPhone().finally(() => (phoneLoaded = true));
@@ -278,6 +296,18 @@
 	{/if}
 {/snippet}
 
+{#snippet fallbackRow()}
+	{#if fallback && !askEndTracking}
+		<div class="cc-fallback">
+			<span class="cc-fallback-why" id="{uid}-fb">{chip?.status.word === 'No phone' ? 'No phone to ring.' : 'Their phone is down.'}</span>
+			<button type="button" class="cc-btn cc-btn--secondary" aria-describedby="{uid}-fb" onclick={sendMessage}>
+				<span class="cc-fallback-glyph" aria-hidden="true">✉</span>
+				{fallback.label}
+			</button>
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet actions()}
 	<div class="cc-actions" class:cc-actions--sheet={shell === 'sheet'}>
 		{#if !target}
@@ -309,7 +339,7 @@
 		</div>
 		{#snippet footer()}
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="cc-footer" onkeydown={onKey}>{@render actions()}</div>
+			<div class="cc-footer" onkeydown={onKey}>{@render actions()}{@render fallbackRow()}</div>
 		{/snippet}
 	</RideDialog>
 {:else}
@@ -327,6 +357,7 @@
 		<h3 class="cc-title" id={titleId}>{target ? `Call ${label}?` : 'Call'}</h3>
 		{@render body()}
 		{@render actions()}
+		{@render fallbackRow()}
 	</div>
 {/if}
 
@@ -480,6 +511,39 @@
 		color: var(--color-on-accent);
 	}
 
+	/* Phone DOWN / No phone: the radio side, one click away (#134). */
+	.cc-fallback {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-xs) var(--space-sm);
+		margin-top: var(--space-xs);
+		padding-top: var(--space-sm);
+		border-top: 1px solid var(--color-hairline);
+	}
+
+	.cc-footer .cc-fallback {
+		margin-top: var(--space-sm);
+	}
+
+	.cc-fallback-why {
+		color: var(--color-error-text);
+		font-weight: 600;
+	}
+
+	.cc-btn--secondary {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
+		border-color: var(--color-info-text);
+		color: var(--color-info-text);
+	}
+
+	.cc-fallback-glyph {
+		font-size: 0.95em;
+	}
+
 	.cc-btn[aria-disabled='true'],
 	.cc-btn:disabled {
 		opacity: 0.5;
@@ -497,9 +561,11 @@
 			flex-direction: column-reverse;
 		}
 
-		.cc-actions--sheet .cc-btn {
+		.cc-actions--sheet .cc-btn,
+		.cc-footer .cc-fallback .cc-btn {
 			width: 100%;
 			min-height: 44px;
+			justify-content: center;
 		}
 	}
 
