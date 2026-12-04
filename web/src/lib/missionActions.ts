@@ -147,8 +147,8 @@ export function missionStationLabel(ci: { callsign: string; tacticalCall?: strin
 }
 
 /**
- * Where focus goes when a mission card leaves its place (it closed, or the
- * filter hides it): the nearest card after it that is still open work, else
+ * Where focus goes when a mission card leaves its place (it closed, or its
+ * group is collapsed): the nearest card after it that is still open work, else
  * the nearest before it, else any neighbour. Never the card itself. `order`
  * is the list as shown before the move. Focus lands on the card, never on a
  * button in it, so a repeated Enter can't close a second mission.

@@ -47,7 +47,7 @@
 	import { ageClock } from '#lib/stores/clock.js';
 	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity } from '#lib/rosterMeta.js';
 	import { missionStatusMeta, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
-	import { orderMissions, toggleMissionOpen, type MissionOpen, type MissionSection } from '#lib/missionRow.js';
+	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, type MissionGroup, type MissionOpen, type MissionSection } from '#lib/missionRow.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
@@ -277,8 +277,6 @@
 	// Annotation linking in mission creation form
 	let selectedAnnotationIds = $state<string[]>([]);
 
-	// Mission filter
-	let missionFilter = $state<'all' | 'active' | 'complete'>('all');
 	let recentlyChangedMissionId = $state<string | null>(null);
 	let recentlyChangedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -2199,12 +2197,12 @@
 	}
 
 	// ---- Keep your place on the Missions tab (review M12) --------------------
-	// A status change or a first/last station moves the card (the list sorts
-	// by status), and the button that was pressed is gone, so focus drops to
+	// A status change or a first/last station moves the card (the list groups
+	// by what the mission needs), and the button that was pressed is gone, so focus drops to
 	// <body>. When the mission reaches the state the write was after (or 4 s
 	// pass), focus the card's own control, scroll it into view and flash it,
-	// the roster's F6 treatment. If the filter now hides it, say so and focus
-	// the card that was next to it. A mission that closed is not followed
+	// the roster's F6 treatment. If it now sits in a collapsed group (Closed),
+	// say so and focus the card that was next to it. A mission that closed is not followed
 	// into Closed: focus stays with the open work, on the card that was next
 	// to it (its toast has the Undo). A neighbour gets focus on its title,
 	// never on a status or action button, so a repeated Enter can't close a
@@ -2225,7 +2223,7 @@
 		focus: MissionFocus,
 		opts: { leave?: boolean; neighbourId?: string | null } = {}
 	) {
-		const neighbourId = opts.neighbourId !== undefined ? opts.neighbourId : missionLandingNeighbour(filteredMissions, id);
+		const neighbourId = opts.neighbourId !== undefined ? opts.neighbourId : missionLandingNeighbour(visibleMissions, id);
 		const f: MissionFollow = { id, until, focus, neighbourId, leave: opts.leave ?? false };
 		missionFollow = f;
 		if (missionFollowTimer) clearTimeout(missionFollowTimer);
@@ -2245,15 +2243,34 @@
 	}
 
 	/**
-	 * Bring a landed card into view. A card taller than the list (a phone,
-	 * until the compact row lands) can't fit, so show the focused control
-	 * instead, or the card's top when the card itself holds focus.
+	 * Bring a landed card into view and say which control to focus. A card
+	 * taller than the list (a phone, until the compact row lands) can't fit:
+	 * its top is aligned under the sticky header so the title, pill and
+	 * priority show, and if the asked-for control would then be below the
+	 * fold the row's title takes focus instead, so the NCS sees which mission
+	 * moved and focus is never under the header (WCAG 2.4.11). Chrome's
+	 * 'nearest' counts a control under the sticky header as visible, so it
+	 * can't be trusted to clear it.
 	 */
-	function revealMissionCard(card: HTMLElement, target: HTMLElement | null, behavior: ScrollBehavior) {
+	function revealMissionCard(card: HTMLElement, target: HTMLElement | null, behavior: ScrollBehavior): HTMLElement | null {
 		const port = card.closest<HTMLElement>('.tab-content');
-		if (!port || card.offsetHeight <= port.clientHeight) card.scrollIntoView({ behavior, block: 'nearest' });
-		else if (target && target !== card) target.scrollIntoView({ behavior, block: 'nearest' });
-		else card.scrollIntoView({ behavior, block: 'start' });
+		if (!port || card.offsetHeight <= port.clientHeight) {
+			// 'nearest' leaves a row whose top is under the sticky group header
+			// alone (Chrome counts the border box as visible and ignores the
+			// row's scroll-margin), so a row tucked under it is aligned to the top.
+			const under = port && card.getBoundingClientRect().top < port.getBoundingClientRect().top + (parseFloat(getComputedStyle(card).scrollMarginTop) || 0);
+			card.scrollIntoView({ behavior, block: under ? 'start' : 'nearest' });
+			return target;
+		}
+		card.scrollIntoView({ behavior, block: 'start' });
+		if (!target || target === card) return target;
+		const pr = port.getBoundingClientRect();
+		const cr = card.getBoundingClientRect();
+		const tr = target.getBoundingClientRect();
+		const margin = parseFloat(getComputedStyle(card).scrollMarginTop) || 0;
+		// Where the control's bottom lands once the card is aligned to the top.
+		if (pr.top + margin + (tr.bottom - cr.top) <= pr.bottom) return target;
+		return card.querySelector<HTMLElement>('.mc-title') ?? card;
 	}
 
 	/**
@@ -2281,24 +2298,22 @@
 			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
 			if (card && !f.leave) {
 				if (free) {
-					const target = missionFocusTarget(card, f.focus);
+					const target = revealMissionCard(card, missionFocusTarget(card, f.focus), behavior);
 					target?.focus({ preventScroll: true });
-					revealMissionCard(card, target, behavior);
 				}
 				void flashMission(f.id);
 				return;
 			}
 			const m = $missions.find((x) => x.id === f.id);
 			// A close is already said by its toast; only a hidden card needs saying.
-			if (m && !card) announce(`${m.title} is now ${missionStatusMeta(m.status).label}. The ${missionFilter === 'complete' ? 'Closed' : 'Active'} filter hides it.`);
+			if (m && !card) announce(`${m.title} is now ${missionStatusMeta(m.status).label}, under Closed.`);
 			if (!free) return;
 			const next = f.neighbourId ? missionCardEl(f.neighbourId) : null;
 			if (!next) return;
 			// Its title: a real control (Up / Down go on through the list),
 			// and Enter there only expands, so it can't close a second mission.
 			const title = next.querySelector<HTMLElement>('.mc-title') ?? next;
-			title.focus({ preventScroll: true });
-			revealMissionCard(next, title, behavior);
+			revealMissionCard(next, title, behavior)?.focus({ preventScroll: true });
 		});
 	}
 
@@ -2312,7 +2327,7 @@
 		if (!net || status === m.status) return;
 		const prior = m.status;
 		const closing = isMissionClosed(status) && !isMissionClosed(prior);
-		const neighbourId = missionLandingNeighbour(filteredMissions, m.id);
+		const neighbourId = missionLandingNeighbour(visibleMissions, m.id);
 		return rosterAction({
 			key: missionKey(m.id),
 			what: `mark "${m.title}" ${missionStatusMeta(status).label}`,
@@ -2385,7 +2400,7 @@
 		const net = $activeNet;
 		if (!net) return;
 		const label = missionStationLabel(ci, $rideMode);
-		const neighbourId = missionLandingNeighbour(filteredMissions, m.id);
+		const neighbourId = missionLandingNeighbour(visibleMissions, m.id);
 		return rosterAction({
 			key: assignKeys(m.id, ci.id),
 			what: `assign ${ci.callsign} to ${m.title}`,
@@ -2397,9 +2412,11 @@
 			onSuccess: () => {
 				if (opts.from === 'missions') {
 					if (missionOpen?.id === m.id && missionOpen.section === 'assign') missionOpen = { id: m.id, section: 'details' };
-					// The first station starts the mission, which moves the card.
+					// The station on it moves the row to Working, and the first one
+					// starts the mission. Land once both have arrived over the socket
+					// (either may come first), so the row is scrolled to where it ends up.
 					const wasOpen = m.status === 'open';
-					followMission(m.id, (x) => !wasOpen || x.status !== 'open', 'assign', { neighbourId });
+					followMission(m.id, (x) => (!wasOpen || x.status !== 'open') && stationOnMission(x.id, ci.id), 'assign', { neighbourId });
 				}
 				if (rowOpen?.id === ci.id && rowOpen.section === 'assign') rowOpen = { id: ci.id, section: 'details' };
 			}
@@ -2417,7 +2434,7 @@
 		const label = missionStationLabel(ci, $rideMode);
 		const prior = ci.status;
 		const lastStation = operatorsForMission(m.id).length <= 1;
-		const neighbourId = missionLandingNeighbour(filteredMissions, m.id);
+		const neighbourId = missionLandingNeighbour(visibleMissions, m.id);
 		return rosterAction({
 			key: assignKeys(m.id, ci.id),
 			what: `unassign ${ci.callsign} from ${m.title}`,
@@ -2427,7 +2444,7 @@
 				if (opts.from === 'missions') {
 					// The last station off puts an in-progress mission back to Open.
 					const settles = lastStation && m.status === 'active';
-					followMission(m.id, (x) => !settles || x.status === 'open', 'assign', { neighbourId });
+					followMission(m.id, (x) => (!settles || x.status === 'open') && !stationOnMission(x.id, ci.id), 'assign', { neighbourId });
 				}
 				const undo = (): unknown =>
 					undoOrSayBusy(m.title, undo, {
@@ -2446,7 +2463,7 @@
 						okAnnounce: `${label} assigned to ${m.title} again`,
 						onSuccess: () => {
 							// Back on, an Open mission starts again and the card moves.
-							if (opts.from === 'missions') followMission(m.id, (x) => x.status !== 'open', 'assign');
+							if (opts.from === 'missions') followMission(m.id, (x) => x.status !== 'open' && stationOnMission(x.id, ci.id), 'assign');
 						}
 					});
 				showToast(unassignMessage(label, m.title), 'info', 8000, { label: 'Undo', run: () => void undo() });
@@ -2534,20 +2551,40 @@
 	function operatorsForMission(missionId: string): NetCheckIn[] {
 		return opsByMission.get(missionId) ?? [];
 	}
+	function stationOnMission(missionId: string, checkInId: string): boolean {
+		return operatorsForMission(missionId).some((c) => c.id === checkInId);
+	}
 
-	// What each mission needs, then the one mission order (lib/missionRow.ts):
-	// Needs a station → Working → Closed; priority, oldest, id inside a live
-	// group; newest close first in Closed. A position update or a clock tick
-	// never reorders; only an assign / unassign, a close or a priority does.
-	let sortedMissions = $derived(orderMissions($missions, missionStationCount));
+	// Grouped by what each mission needs (lib/missionRow.ts, review M1):
+	// Needs a station → Working → Closed, with sticky headers and counts;
+	// priority, oldest, id inside a live group; newest close first in Closed.
+	// A position update or a clock tick never reorders; only an assign /
+	// unassign, a close or a priority does. Closed collapses, as Checked out
+	// does on the roster, and its open state is remembered (M25: no filter).
+	let missionGroupsView = $derived(missionSections($missions, missionStationCount));
+	let missionGroupOpen = $state<Partial<Record<MissionGroup, boolean>>>({ closed: readMissionGroupOpen('closed', groupStorage()) });
+	function isMissionGroupOpen(id: MissionGroup): boolean {
+		return missionGroupOpen[id] ?? true;
+	}
+	/** `remember: false` opens it for now without changing what the NCS chose (the metric's jump). */
+	function setMissionGroupOpen(id: MissionGroup, open: boolean, remember = true) {
+		missionGroupOpen = { ...missionGroupOpen, [id]: open };
+		if (remember) writeMissionGroupOpen(id, open, groupStorage());
+	}
+	/** The rows on screen, in order: where focus goes when a row leaves. */
+	let visibleMissions = $derived(visibleMissionOrder(missionGroupsView, isMissionGroupOpen));
 
-	let filteredMissions = $derived(
-		sortedMissions.filter((m) => {
-			if (missionFilter === 'active') return !isMissionClosed(m.status);
-			if (missionFilter === 'complete') return isMissionClosed(m.status);
-			return true;
-		})
-	);
+	/**
+	 * The Missions metric: open the tab at the top, on the most urgent row.
+	 * With nothing open and something closed, show Closed (for now only).
+	 */
+	async function openMissionsFromMetric() {
+		showTab('missions');
+		if (metricOpensClosed($missions) && !isMissionGroupOpen('closed')) setMissionGroupOpen('closed', true, false);
+		await tick();
+		const port = document.querySelector<HTMLElement>('.tab-content');
+		if (port) port.scrollTop = 0;
+	}
 
 	// Annotations linked to a specific mission
 	function annotationsForMission(missionId: string): Annotation[] {
@@ -2678,8 +2715,6 @@
 		return coords;
 	});
 
-	let activeMissionCount = $derived($missions.filter((m) => !isMissionClosed(m.status)).length);
-	let completeMissionCount = $derived($missions.filter((m) => isMissionClosed(m.status)).length);
 
 	// While focus is inside the roster, clock-only re-sorts wait: a station
 	// crossing 20 min would otherwise move the card under the operator and the
@@ -3467,7 +3502,7 @@
 				<span class="metric-divider" aria-hidden="true"></span>
 				<button
 					class="metric metric-missions"
-					onclick={() => { showTab('missions'); missionFilter = $netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'complete' : 'active'; }}
+					onclick={() => void openMissionsFromMetric()}
 					aria-label="Missions: {$netMetrics.missionsActive} active, {$netMetrics.missionsDone} closed"
 					title={$netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'Open the Missions tab on closed missions' : 'Open the Missions tab'}
 				>
@@ -3515,7 +3550,7 @@
 			</button>
 			<button class="tab" role="tab" aria-selected={currentTab === 'missions'} class:active={currentTab === 'missions'} onclick={() => showTab('missions')}>
 				<span class="tab-label">Missions</span>
-				{#if activeMissionCount > 0}<span class="tab-count">{activeMissionCount}</span>{/if}
+				{#if openMissionCount > 0}<span class="tab-count">{openMissionCount}</span>{/if}
 			</button>
 			<button class="tab" role="tab" aria-selected={currentTab === 'locations'} class:active={currentTab === 'locations'} onclick={() => showTab('locations')}>
 				<span class="tab-label">Locations</span>
@@ -3875,18 +3910,11 @@
 
 			{:else if currentTab === 'missions'}
 				<!-- Mission toolbar -->
-				<div class="mission-toolbar">
-					{#if !showMissionForm && $canOperate}
+				{#if !showMissionForm && $canOperate}
+					<div class="mission-toolbar">
 						<button class="bar-btn" onclick={() => (showMissionForm = true)}><RosterIcon name="plus" size={14} />New mission</button>
-					{/if}
-					<div class="mission-filter-chips" role="group" aria-label="Show missions">
-						<button class="cat-chip" class:active={missionFilter === 'all'} aria-pressed={missionFilter === 'all'} onclick={() => (missionFilter = 'all')}>All <span class="cat-chip-count">{$missions.length}</span></button>
-						<button class="cat-chip" class:active={missionFilter === 'active'} aria-pressed={missionFilter === 'active'} onclick={() => (missionFilter = 'active')}>Active <span class="cat-chip-count">{activeMissionCount}</span></button>
-						{#if completeMissionCount > 0}
-							<button class="cat-chip" class:active={missionFilter === 'complete'} aria-pressed={missionFilter === 'complete'} onclick={() => (missionFilter = 'complete')}>Closed <span class="cat-chip-count">{completeMissionCount}</span></button>
-						{/if}
 					</div>
-				</div>
+				{/if}
 
 				{#if showMissionForm}
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -4260,37 +4288,69 @@
 				{/if}
 
 				<!-- Mission list: one MissionCard per mission (review §3.2-§3.4), one
-				     expanded at a time (missionOpen). -->
+				     expanded at a time (missionOpen), in sections by what the mission
+				     needs (M1) with sticky headers and counts, the roster's markup. -->
+				{#snippet missionRow(m: NetMission)}
+					{@const stations = operatorsForMission(m.id)}
+					{@const links = annotationsForMission(m.id)}
+					<MissionCard
+						{m}
+						now={$ageClock}
+						{stations}
+						{links}
+						linkable={missionOpen?.id === m.id && missionOpen.section === 'link' ? linkableAnnotations : NO_ANNOTATIONS}
+						candidates={missionOpen?.id === m.id && missionOpen.section === 'assign' ? $activeCheckIns : NO_CHECKINS}
+						notes={$notesByMission.get(m.id) ?? NO_NOTES}
+						workedBy={isMissionClosed(m.status) ? workedByLine(m.workedBy, $checkIns, $rideMode) : ''}
+						leadTactical={$rideMode}
+						canOperate={$canOperate}
+						canShowOnMap={missionHasMapTarget(m, stations, links)}
+						busy={rosterBusy.has(missionKey(m.id))}
+						highlighted={recentlyChangedMissionId === m.id}
+						section={missionOpen?.id === m.id ? missionOpen.section : null}
+						actions={missionCardActions(m)}
+						noteComposer={missionNoteComposer}
+					/>
+				{/snippet}
 				<div class="mission-list">
-					{#each filteredMissions as m (m.id)}
-						{@const stations = operatorsForMission(m.id)}
-						{@const links = annotationsForMission(m.id)}
-						<MissionCard
-							{m}
-							now={$ageClock}
-							{stations}
-							{links}
-							linkable={missionOpen?.id === m.id && missionOpen.section === 'link' ? linkableAnnotations : NO_ANNOTATIONS}
-							candidates={missionOpen?.id === m.id && missionOpen.section === 'assign' ? $activeCheckIns : NO_CHECKINS}
-							notes={$notesByMission.get(m.id) ?? NO_NOTES}
-							workedBy={isMissionClosed(m.status) ? workedByLine(m.workedBy, $checkIns, $rideMode) : ''}
-							leadTactical={$rideMode}
-							canOperate={$canOperate}
-							canShowOnMap={missionHasMapTarget(m, stations, links)}
-							busy={rosterBusy.has(missionKey(m.id))}
-							highlighted={recentlyChangedMissionId === m.id}
-							section={missionOpen?.id === m.id ? missionOpen.section : null}
-							actions={missionCardActions(m)}
-							noteComposer={missionNoteComposer}
-						/>
-					{/each}
-					{#if filteredMissions.length === 0}
-						{#if $missions.length === 0}
-							<p class="empty">{$canOperate ? "No missions yet. Use New mission above." : "No missions yet."}</p>
-						{:else}
-							<p class="empty">No {missionFilter === 'complete' ? 'closed' : missionFilter} missions.</p>
-						{/if}
+					{#if $missions.length === 0}
+						<p class="empty">{$canOperate ? "No missions yet. Use New mission above." : "No missions yet."}</p>
+					{:else if openMissionCount === 0}
+						<p class="empty">No open missions.</p>
 					{/if}
+					{#each missionGroupsView as g (g.id)}
+						{@const open = isMissionGroupOpen(g.id)}
+						{@const tone = g.id === 'needs' ? missionSectionTone(g.rows, missionStationCount, $ageClock) : 'neutral'}
+						{@const noun = g.count === 1 ? 'mission' : 'missions'}
+						<section class="mission-group mg-{g.id}" aria-labelledby="mg-h-{g.id}">
+							<h3 class="rg-head" id="mg-h-{g.id}">
+								{#if g.collapsible}
+									<button
+										class="rg-toggle"
+										aria-expanded={open}
+										aria-controls="mg-rows-{g.id}"
+										aria-label="{g.label}, {g.count} {noun}. {open ? 'Hide' : 'Show'}"
+										onclick={() => setMissionGroupOpen(g.id, !open)}
+									>
+										<svg class="rg-chevron" class:open width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+										<span class="rg-label">{g.label}</span>
+										<span class="rg-count">{g.count}</span>
+									</button>
+								{:else}
+									<span class="rg-label">{g.label}</span>
+									<span class="rg-count rg-count--{tone}">{g.count}<span class="sr-only"> {noun}</span></span>
+								{/if}
+							</h3>
+							<!-- Always rendered so the toggle's aria-controls resolves; rows mount only when open. -->
+							<div class="mg-rows" id="mg-rows-{g.id}" hidden={!open}>
+								{#if open}
+									{#each g.rows as m (m.id)}
+										{@render missionRow(m)}
+									{/each}
+								{/if}
+							</div>
+						</section>
+					{/each}
 				</div>
 
 			{:else if currentTab === 'locations'}
@@ -5604,7 +5664,8 @@
 
 	@media (pointer: coarse) {
 		/* 44 px toggle plus the header's 1 px hairline (border-box). */
-		.rg-out { --roster-group-height: calc(var(--control-h-coarse) + 1px); }
+		.rg-out,
+		.mg-closed { --roster-group-height: calc(var(--control-h-coarse) + 1px); }
 	}
 
 	.pin-age.stale-yellow { color: var(--color-age-quiet); }
@@ -6091,12 +6152,6 @@
 		border-bottom: 1px solid var(--color-hairline);
 	}
 
-	.mission-filter-chips {
-		display: flex;
-		gap: var(--space-sm);
-		margin-left: auto;
-	}
-
 	.mission-form {
 		padding: var(--space-sm) var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
@@ -6142,6 +6197,13 @@
 		display: flex;
 		flex-direction: column;
 		container: missions / inline-size;
+		/* Nothing sticks above the group headers on this tab: they stick at
+		   the top, and a row scrolled into view clears its header (MissionCard). */
+		--roster-cmd-height: 0px;
+	}
+	.mg-rows {
+		display: flex;
+		flex-direction: column;
 	}
 
 	/* what3words words and Plus Code / MGRS codes in the create form's

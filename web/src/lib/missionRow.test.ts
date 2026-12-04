@@ -23,8 +23,17 @@ import {
 	missionRowLabel,
 	toggleMissionOpen,
 	type MissionOpen,
-	MISSION_WHY_TEXT_VAR
+	MISSION_WHY_TEXT_VAR,
+	missionSections,
+	visibleMissionOrder,
+	missionSectionTone,
+	metricOpensClosed,
+	readMissionGroupOpen,
+	writeMissionGroupOpen,
+	MISSION_GROUP_OPEN_STORAGE_KEY
 } from './missionRow';
+import { checkInsByMission } from './missionMeta';
+import { GROUP_OPEN_STORAGE_KEY } from './rosterGroups';
 
 const NOW = Date.parse('2026-12-04T15:00:00Z');
 const MIN = 60_000;
@@ -450,5 +459,146 @@ describe('toggleMissionOpen (M18: one expanded mission, one editor)', () => {
 		expect(s).toEqual({ id: 'm2', section: 'details' });
 		s = toggleMissionOpen(s, 'm2', 'details');
 		expect(s).toBeNull();
+	});
+});
+
+describe('missionSections (M1: grouped by what the mission needs)', () => {
+	const counts = (m: Record<string, number>) => (id: string) => m[id] ?? 0;
+
+	it('Needs a station, Working, Closed, in that order, only the non-empty ones, with counts', () => {
+		const list = [
+			mission('done', { status: 'complete', completedAt: ago(5 * MIN) }),
+			mission('busy', { status: 'active' }),
+			mission('wait', { priority: 'welfare' }),
+			mission('crash', { priority: 'emergency' })
+		];
+		const s = missionSections(list, counts({ busy: 2 }));
+		expect(s.map((g) => [g.id, g.label, g.count, g.rows.map((r) => r.id)])).toEqual([
+			['needs', 'Needs a station', 2, ['crash', 'wait']],
+			['working', 'Working', 1, ['busy']],
+			['closed', 'Closed', 1, ['done']]
+		]);
+		expect(missionSections(list.slice(1, 2), counts({ busy: 1 })).map((g) => g.id)).toEqual(['working']);
+		expect(missionSections([], counts({}))).toEqual([]);
+	});
+
+	it('only Closed collapses, and it starts collapsed (as Checked out on the roster)', () => {
+		expect(MISSION_GROUPS.map((id) => [id, MISSION_GROUP_META[id].collapsible, MISSION_GROUP_META[id].defaultOpen])).toEqual([
+			['needs', false, true],
+			['working', false, true],
+			['closed', true, false]
+		]);
+	});
+
+	it('the unassigned emergency is the first row, ahead of older and staffed work', () => {
+		const list = [
+			mission('old-routine', { createdAt: ago(300 * MIN) }),
+			mission('staffed-emergency', { priority: 'emergency', status: 'active', createdAt: ago(60 * MIN) }),
+			mission('priority', { priority: 'priority', createdAt: ago(120 * MIN) }),
+			mission('crash', { priority: 'emergency', createdAt: ago(3 * MIN) })
+		];
+		const s = missionSections(list, counts({ 'staffed-emergency': 1 }));
+		expect(s[0].rows[0].id).toBe('crash');
+	});
+
+	it('a position update does not reorder rows: same ids, same order, same groups', () => {
+		const list = [
+			mission('a', { priority: 'priority', createdAt: ago(10 * MIN) }),
+			mission('b', { priority: 'priority', createdAt: ago(10 * MIN) }),
+			mission('c', { createdAt: ago(40 * MIN), lat: 35.1, lon: -82.1 }),
+			mission('d', { priority: 'welfare', status: 'active', createdAt: ago(20 * MIN) }),
+			mission('e', { status: 'active', createdAt: ago(5 * MIN) })
+		];
+		const stations = [
+			ci('N4MED', { missionIds: ['d'], lat: 35.2, lon: -82.4 }),
+			ci('W4ABC', { missionIds: ['e'], lat: 35.3, lon: -82.5 }),
+			ci('K4SAG', { missionIds: ['d', 'e'], lat: 35.4, lon: -82.6 })
+		];
+		const shape = (ms: NetMission[], cis: NetCheckIn[]) => {
+			const by = checkInsByMission(cis);
+			return missionSections(ms, (id) => by.get(id)?.length ?? 0).map((g) => [g.id, g.rows.map((r) => r.id)]);
+		};
+		const before = shape(list, stations);
+		// Every station moves and is heard again; a mission's own point moves too.
+		const moved = stations.map((s, i) => ({ ...s, lat: s.lat! + 0.01 * (i + 1), lon: s.lon! - 0.02, lastHeard: ago(0) }));
+		const movedMissions = list.map((m) => (m.id === 'c' ? { ...m, lat: 35.9, lon: -82.9 } : m));
+		expect(shape(movedMissions, moved)).toEqual(before);
+		// Arrival order on the socket does not matter either.
+		expect(shape([...movedMissions].reverse(), [...moved].reverse())).toEqual(before);
+	});
+
+	it('a mission changes group only when a station comes or goes, or it closes', () => {
+		const m = mission('x', { createdAt: ago(10 * MIN) });
+		expect(missionSections([m], counts({}))[0].id).toBe('needs');
+		expect(missionSections([{ ...m, status: 'active' }], counts({ x: 1 }))[0].id).toBe('working');
+		expect(missionSections([{ ...m, status: 'cancelled', completedAt: ago(0) }], counts({}))[0].id).toBe('closed');
+	});
+});
+
+describe('visibleMissionOrder (the rows on screen, for focus neighbours)', () => {
+	it('flattens the open groups and skips a collapsed one', () => {
+		const list = [
+			mission('n1'),
+			mission('w1', { status: 'active' }),
+			mission('c1', { status: 'complete', completedAt: ago(0) })
+		];
+		const s = missionSections(list, (id) => (id === 'w1' ? 1 : 0));
+		expect(visibleMissionOrder(s, () => true).map((m) => m.id)).toEqual(['n1', 'w1', 'c1']);
+		expect(visibleMissionOrder(s, (id) => id !== 'closed').map((m) => m.id)).toEqual(['n1', 'w1']);
+	});
+});
+
+describe('missionSectionTone (the Needs a station count, as the roster colours Needs attention)', () => {
+	const g = (rows: NetMission[]) => missionSectionTone(rows, () => 0, NOW);
+	it('red with an unassigned emergency, amber when one is late, else neutral', () => {
+		expect(g([])).toBe('neutral');
+		expect(g([mission('a', { createdAt: ago(1 * MIN) })])).toBe('neutral');
+		expect(g([mission('a', { createdAt: ago(20 * MIN) })])).toBe('caution');
+		expect(g([mission('a', { priority: 'priority', createdAt: ago(1 * MIN) })])).toBe('neutral');
+		expect(g([mission('a', { createdAt: ago(20 * MIN) }), mission('b', { priority: 'emergency' })])).toBe('alert');
+	});
+});
+
+describe('metricOpensClosed (the Missions metric opens the tab on what there is)', () => {
+	it('Closed is expanded only when nothing is open and something is closed', () => {
+		const done = mission('d', { status: 'complete', completedAt: ago(0) });
+		expect(metricOpensClosed([done])).toBe(true);
+		expect(metricOpensClosed([done, mission('o')])).toBe(false);
+		expect(metricOpensClosed([done, mission('w', { status: 'active' })])).toBe(false);
+		expect(metricOpensClosed([])).toBe(false);
+	});
+});
+
+describe('readMissionGroupOpen / writeMissionGroupOpen (Closed remembers its state)', () => {
+	function mem(init: Record<string, string> = {}) {
+		const m = new Map(Object.entries(init));
+		return {
+			getItem: (k: string) => m.get(k) ?? null,
+			setItem: (k: string, v: string) => void m.set(k, v),
+			dump: () => Object.fromEntries(m)
+		};
+	}
+
+	it('defaults: live groups open, Closed collapsed', () => {
+		expect(readMissionGroupOpen('closed', null)).toBe(false);
+		expect(readMissionGroupOpen('closed', mem())).toBe(false);
+		expect(readMissionGroupOpen('needs', mem())).toBe(true);
+	});
+
+	it('remembers Closed under its own key, apart from the roster', () => {
+		const s = mem({ [GROUP_OPEN_STORAGE_KEY]: '{"out":true}' });
+		writeMissionGroupOpen('closed', true, s);
+		expect(readMissionGroupOpen('closed', s)).toBe(true);
+		expect(JSON.parse(s.dump()[GROUP_OPEN_STORAGE_KEY])).toEqual({ out: true });
+		expect(JSON.parse(s.dump()[MISSION_GROUP_OPEN_STORAGE_KEY])).toEqual({ closed: true });
+		writeMissionGroupOpen('closed', false, s);
+		expect(readMissionGroupOpen('closed', s)).toBe(false);
+	});
+
+	it('ignores junk in storage and storage that throws', () => {
+		expect(readMissionGroupOpen('closed', mem({ [MISSION_GROUP_OPEN_STORAGE_KEY]: '{nope' }))).toBe(false);
+		const throwing = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+		expect(readMissionGroupOpen('closed', throwing)).toBe(false);
+		expect(() => writeMissionGroupOpen('closed', true, throwing)).not.toThrow();
 	});
 });

@@ -10,6 +10,7 @@ import type { NetCheckIn, NetMission } from './types';
 import { isMissionClosed, missionStatusMeta } from './missionMeta';
 import { stationIdentity, trafficLabel } from './rosterMeta';
 import { toggleRowOpen } from './rosterRow';
+import { readOpenState, writeOpenState, type KV } from './rosterGroups';
 import { minutesSince } from './staleness';
 
 const MIN = 60_000;
@@ -24,10 +25,20 @@ export const MISSION_GROUPS: readonly MissionGroup[] = ['needs', 'working', 'clo
 /** The shared wording for "nobody is on this job": Missions tab, SitBoard, group header. */
 export const NEEDS_A_STATION = 'Needs a station';
 
-export const MISSION_GROUP_META: Record<MissionGroup, { label: string }> = {
-	needs: { label: NEEDS_A_STATION },
-	working: { label: 'Working' },
-	closed: { label: 'Closed' }
+export interface MissionGroupMeta {
+	/** Heading, sentence case (shown in caps by CSS). */
+	label: string;
+	/** The header is a toggle that hides the group's rows. */
+	collapsible: boolean;
+	/** Open when nothing is remembered. */
+	defaultOpen: boolean;
+}
+
+/** Closed collapses and starts collapsed, as Checked out does on the roster. */
+export const MISSION_GROUP_META: Record<MissionGroup, MissionGroupMeta> = {
+	needs: { label: NEEDS_A_STATION, collapsible: false, defaultOpen: true },
+	working: { label: 'Working', collapsible: false, defaultOpen: true },
+	closed: { label: 'Closed', collapsible: true, defaultOpen: false }
 };
 
 /**
@@ -107,6 +118,74 @@ export function groupMissions<T extends NetMission>(missions: readonly T[], stat
 export function orderMissions<T extends NetMission>(missions: readonly T[], stationCount: (id: string) => number): T[] {
 	const g = groupMissions(missions, stationCount);
 	return [...g.needs, ...g.working, ...g.closed];
+}
+
+// ---- Sections on the Missions tab (M1, M25) --------------------------------
+
+export interface MissionGroupView<T> extends MissionGroupMeta {
+	id: MissionGroup;
+	rows: T[];
+	count: number;
+}
+
+/**
+ * The tab's sections: the non-empty groups in fixed order (Needs a station,
+ * Working, Closed), each in its own order, with counts. Rows move between
+ * sections only when a station comes or goes or the mission closes; a
+ * position update, a last-heard tick or socket arrival order never moves one.
+ */
+export function missionSections<T extends NetMission>(missions: readonly T[], stationCount: (id: string) => number): MissionGroupView<T>[] {
+	const g = groupMissions(missions, stationCount);
+	return MISSION_GROUPS.filter((id) => g[id].length > 0).map((id) => ({
+		id,
+		...MISSION_GROUP_META[id],
+		rows: g[id],
+		count: g[id].length
+	}));
+}
+
+/** The rows on screen in order (collapsed sections skipped), for focus neighbours. */
+export function visibleMissionOrder<T>(sections: readonly MissionGroupView<T>[], isOpen: (id: MissionGroup) => boolean): T[] {
+	return sections.flatMap((s) => (isOpen(s.id) ? s.rows : []));
+}
+
+/**
+ * The Needs a station count's colour, as the roster colours Needs attention:
+ * red when an unassigned emergency is in it, amber when any row is late,
+ * neutral otherwise. It counts lateness only, on purpose: a Priority row's
+ * edge is amber from the start (missionEdge), but the header warns only once
+ * something has waited past its threshold, as Needs attention only counts
+ * rows worth alerting on.
+ */
+export function missionSectionTone(
+	rows: readonly (MissionWaitFields & Pick<NetMission, 'id'>)[],
+	stationCount: (id: string) => number,
+	now: number
+): 'alert' | 'caution' | 'neutral' {
+	let tone: 'alert' | 'caution' | 'neutral' = 'neutral';
+	for (const m of rows) {
+		const level = waitLevel(m, stationCount(m.id), now);
+		if (level === 'alert') return 'alert';
+		if (level === 'late') tone = 'caution';
+	}
+	return tone;
+}
+
+/** The Missions metric opens Closed when there is nothing open to show and something closed. */
+export function metricOpensClosed(missions: readonly Pick<NetMission, 'status'>[]): boolean {
+	return missions.length > 0 && missions.every((m) => isMissionClosed(m.status));
+}
+
+export const MISSION_GROUP_OPEN_STORAGE_KEY = 'nymeria.missions.groupsOpen';
+
+/** Whether a mission group is open: what the NCS last chose, else its default (Closed: collapsed). */
+export function readMissionGroupOpen(id: MissionGroup, storage: KV | null): boolean {
+	return readOpenState(MISSION_GROUP_OPEN_STORAGE_KEY, id, MISSION_GROUP_META[id].defaultOpen, storage);
+}
+
+/** Remember a mission group's open state, apart from the roster's. */
+export function writeMissionGroupOpen(id: MissionGroup, open: boolean, storage: KV | null): void {
+	writeOpenState(MISSION_GROUP_OPEN_STORAGE_KEY, id, open, storage);
 }
 
 // ---- Waiting and late (owner decision Q5: N minutes *unassigned*) ---------

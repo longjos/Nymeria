@@ -123,12 +123,12 @@ export function groupTone(rows: readonly NetCheckIn[], now: number): 'alert' | '
 
 export const GROUP_OPEN_STORAGE_KEY = 'nymeria.roster.groupsOpen';
 
-type KV = Pick<Storage, 'getItem' | 'setItem'>;
+export type KV = Pick<Storage, 'getItem' | 'setItem'>;
 
-function readAll(storage: KV | null): Record<string, boolean> {
+function readAll(key: string, storage: KV | null): Record<string, boolean> {
 	if (!storage) return {};
 	try {
-		const parsed: unknown = JSON.parse(storage.getItem(GROUP_OPEN_STORAGE_KEY) ?? '{}');
+		const parsed: unknown = JSON.parse(storage.getItem(key) ?? '{}');
 		if (!parsed || typeof parsed !== 'object') return {};
 		const out: Record<string, boolean> = {};
 		for (const [k, v] of Object.entries(parsed)) if (typeof v === 'boolean') out[k] = v;
@@ -138,17 +138,31 @@ function readAll(storage: KV | null): Record<string, boolean> {
 	}
 }
 
-/** Whether a section is open: what the NCS last chose, else its default. */
-export function readGroupOpen(id: RosterGroupId, storage: KV | null): boolean {
-	return readAll(storage)[id] ?? META.get(id)?.defaultOpen ?? true;
+/**
+ * A section's remembered open state under `key` (one JSON object of
+ * id → boolean per list), else `fallback`. Shared by the roster and the
+ * Missions tab so both remember their collapsed sections the same way.
+ */
+export function readOpenState(key: string, id: string, fallback: boolean, storage: KV | null): boolean {
+	return readAll(key, storage)[id] ?? fallback;
 }
 
-/** Remember a section's open state; storage failures (private mode, quota) are ignored. */
-export function writeGroupOpen(id: RosterGroupId, open: boolean, storage: KV | null): void {
+/** Remember a section's open state under `key`; storage failures (private mode, quota) are ignored. */
+export function writeOpenState(key: string, id: string, open: boolean, storage: KV | null): void {
 	if (!storage) return;
 	try {
-		storage.setItem(GROUP_OPEN_STORAGE_KEY, JSON.stringify({ ...readAll(storage), [id]: open }));
+		storage.setItem(key, JSON.stringify({ ...readAll(key, storage), [id]: open }));
 	} catch {
 		// Not remembered; the section still toggles for this session.
 	}
+}
+
+/** Whether a section is open: what the NCS last chose, else its default. */
+export function readGroupOpen(id: RosterGroupId, storage: KV | null): boolean {
+	return readOpenState(GROUP_OPEN_STORAGE_KEY, id, META.get(id)?.defaultOpen ?? true, storage);
+}
+
+/** Remember a section's open state. */
+export function writeGroupOpen(id: RosterGroupId, open: boolean, storage: KV | null): void {
+	writeOpenState(GROUP_OPEN_STORAGE_KEY, id, open, storage);
 }
