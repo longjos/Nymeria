@@ -3,6 +3,7 @@ import type { NetCheckIn, NetMission } from './types';
 import {
 	rowEdge,
 	rowWhy,
+	splitRollCall,
 	missionLine,
 	rowMenuItems,
 	toggleRowOpen,
@@ -145,6 +146,59 @@ describe('rowWhy', () => {
 
 	it('a checked-out station never has a why line', () => {
 		expect(rowWhy(ci('OUT', { status: 'released', missedRollCalls: 3, lastHeard: ago(99 * MIN) }), NOW, false)).toBeNull();
+	});
+});
+
+describe('splitRollCall', () => {
+	// During a roll call every row is awaited. The wait moves to a line-1 tag
+	// and Responded to line 2, so an awaited row with no other reason stays
+	// two lines (review §3.2 item 4) instead of growing a third. A missed
+	// roll call keeps its words on the why line, and Responded is on line 2
+	// too, so the button is in one place and the row stays at or under 80 px.
+	it('a row that is only awaited has no why line, just the tag', () => {
+		const why = rowWhy(ci('A'), NOW, false, true);
+		expect(splitRollCall(why, 0)).toEqual({ tag: { text: 'Roll call', label: 'Roll call: awaiting' }, responded: 'awaiting', why: null });
+	});
+
+	it('an earlier miss shows on the tag', () => {
+		const why = rowWhy(ci('A', { missedRollCalls: 2 }), NOW, false, true);
+		expect(splitRollCall(why, 2)).toEqual({
+			tag: { text: 'Roll call · missed 2', label: 'Roll call: awaiting, missed 2 before' },
+			responded: 'awaiting',
+			why: null
+		});
+	});
+
+	it('other reasons keep the why line, without the wait or a button', () => {
+		const why = rowWhy(ci('LOST', { status: 'missing', lastHeard: ago(47 * MIN), missedRollCalls: 2 }), NOW, false, true);
+		const out = splitRollCall(why, 2);
+		expect(out.tag).toEqual({ text: 'Roll call · missed 2', label: 'Roll call: awaiting, missed 2 before' });
+		expect(out.responded).toBe('awaiting');
+		expect(out.why).toEqual({
+			tone: 'alert',
+			text: 'Not heard for 47m · no position',
+			action: null,
+			segments: [
+				{ text: 'Not heard for 47m', tone: 'alert' },
+				{ text: 'no position', tone: 'alert' }
+			]
+		});
+	});
+
+	it('the remaining first reason is capitalised again', () => {
+		const why = rowWhy(ci('S', { lastHeard: ago(23 * MIN) }), NOW, false, true);
+		expect(splitRollCall(why, 0).why).toMatchObject({ tone: 'caution', text: 'Not heard for 23m', action: null });
+	});
+
+	it('a missed roll call keeps its words; Responded moves to line 2', () => {
+		const missed = rowWhy(ci('R', { missedRollCalls: 1 }), NOW, false)!;
+		expect(splitRollCall(missed, 1)).toEqual({ tag: null, responded: 'missed', why: { ...missed, action: null } });
+	});
+
+	it('leaves a row with no roll-call reason alone', () => {
+		const stale = rowWhy(ci('S', { lastHeard: ago(23 * MIN), lat: 1, lon: 1 }), NOW, false);
+		expect(splitRollCall(stale, 0)).toEqual({ tag: null, responded: null, why: stale });
+		expect(splitRollCall(null, 0)).toEqual({ tag: null, responded: null, why: null });
 	});
 });
 

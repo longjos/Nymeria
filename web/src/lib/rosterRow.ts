@@ -102,6 +102,35 @@ export function rowWhy(ci: NetCheckIn, now: number, inWarning: boolean, awaiting
 	return why;
 }
 
+/** Line 1's amber roll-call tag: short text, and the full wait for its label. */
+export interface RollCallTag {
+	text: string;
+	label: string;
+}
+
+/**
+ * Where the roll call shows on a row, so it never costs a line of its own.
+ * While the open roll call awaits the row, the wait is an amber tag on line
+ * 1 (review §3.2 item 4); a missed roll call keeps its words on the why
+ * line. Either way Responded sits on line 2 beside Call / Note / ⋯
+ * (`responded` says why it is offered) and the why line has no button.
+ * Any other reason keeps the why line. A row with no roll-call reason is
+ * unchanged.
+ */
+export function splitRollCall(
+	why: RowWhy | null,
+	missed: number
+): { tag: RollCallTag | null; responded: 'awaiting' | 'missed' | null; why: RowWhy | null } {
+	if (!why || !why.rollCall) return { tag: null, responded: null, why };
+	if (why.rollCall === 'missed') return { tag: null, responded: 'missed', why: { ...why, action: null } };
+	const wait = why.segments[why.segments.length - 1];
+	const label = wait.text[0].toUpperCase() + wait.text.slice(1);
+	const tag = { text: missed > 0 ? `Roll call · missed ${missed}` : 'Roll call', label };
+	const rest = why.segments.slice(0, -1).map((seg, i) => (i === 0 ? { ...seg, text: seg.text[0].toUpperCase() + seg.text.slice(1) } : { ...seg }));
+	if (rest.length === 0) return { tag, responded: 'awaiting', why: null };
+	return { tag, responded: 'awaiting', why: { tone: why.tone, text: rest.map((seg) => seg.text).join(' · '), action: null, segments: rest } };
+}
+
 /** The collapsed row's mission text: the first assigned mission that exists, and how many more. */
 export function missionLine(ids: readonly string[], byId: ReadonlyMap<string, NetMission>): { title: string; more: number } | null {
 	const found = ids.map((id) => byId.get(id)).filter((m): m is NetMission => !!m);

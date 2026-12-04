@@ -36,7 +36,7 @@
 	import {
 		NO_FILTER, isFiltered, toggleStatusFilter, toggleCategoryFilter, statusFilterFromSitBoard,
 		applyRosterFilter, filterCount, filterDescription, categoryChips, showCategoryRow,
-		needsUnfilterToShow, pinnedNotesLabel, pinStripOrder, STATUS_FILTER_LABEL, type RosterFilter, type StatusFilter
+		needsUnfilterToShow, pinStripOrder, STATUS_FILTER_LABEL, type RosterFilter, type StatusFilter
 	} from '#lib/rosterChrome.js';
 	import RosterCommandHelp from './RosterCommandHelp.svelte';
 	import { menuNav, topLayer } from '#lib/popover.js';
@@ -2191,17 +2191,27 @@
 		}
 	}
 
-	async function handleMissionStatusChange(m: NetMission, status: string) {
-		if (!$activeNet) return;
-		try {
-			await api.updateMission($activeNet.id, m.id, { status: status as any });
+	// Mission writes go through rosterAction too (busy, error toast), keyed
+	// by mission so they never block a station row. The card's own flash
+	// (recentlyChangedMissionId) replaces the row flash.
+	function flashMission(id: string) {
+		if (recentlyChangedTimer) clearTimeout(recentlyChangedTimer);
+		recentlyChangedMissionId = id;
+		recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
+	}
+
+	function handleMissionStatusChange(m: NetMission, status: string) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: `mission:${m.id}`,
+			what: `change the status of "${m.title}"`,
+			run: () => api.updateMission(net.id, m.id, { status: status as NetMission['status'] }),
+			flash: false,
+			okAnnounce: `${m.title}: ${status}`,
 			// Flash the card so the user can follow it after reorder.
-			if (recentlyChangedTimer) clearTimeout(recentlyChangedTimer);
-			recentlyChangedMissionId = m.id;
-			recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
-		} catch (e) {
-			console.error('Mission update failed:', e);
-		}
+			onSuccess: () => flashMission(m.id)
+		});
 	}
 
 	// Assignment is ONE operation, addressable from either object. The mission
@@ -2710,13 +2720,18 @@
 		}
 	}
 
-	async function handleLinkAnnotationToMission(missionId: string, annId: string) {
-		try {
-			await api.linkAnnotation(annId, missionId);
-			linkingAnnotationMissionId = null;
-		} catch (e) {
-			console.error('Link annotation to mission failed:', e);
-		}
+	function handleLinkAnnotationToMission(missionId: string, annId: string) {
+		return rosterAction({
+			key: `mission:${missionId}`,
+			what: 'link the annotation to the mission',
+			run: () => api.linkAnnotation(annId, missionId),
+			flash: false,
+			okAnnounce: 'Annotation linked',
+			onSuccess: () => {
+				linkingAnnotationMissionId = null;
+				flashMission(missionId);
+			}
+		});
 	}
 
 	async function handleTogglePin(noteId: string) {
@@ -2732,12 +2747,15 @@
 		}
 	}
 
-	async function handleUnlinkAnnotationFromMission(annId: string, missionId: string) {
-		try {
-			await api.unlinkAnnotation(annId, missionId);
-		} catch (e) {
-			console.error('Unlink annotation from mission failed:', e);
-		}
+	function handleUnlinkAnnotationFromMission(annId: string, missionId: string) {
+		return rosterAction({
+			key: `mission:${missionId}`,
+			what: 'unlink the annotation from the mission',
+			run: () => api.unlinkAnnotation(annId, missionId),
+			flash: false,
+			okAnnounce: 'Annotation unlinked',
+			onSuccess: () => flashMission(missionId)
+		});
 	}
 
 	function toggleAnnotationSelector(annId: string) {
@@ -3338,10 +3356,25 @@
 				<!-- B, C, D share one band and one hairline under it. -->
 				{#if showCategoryRow($categoryCounts, rosterFilter) || $pinnedCheckIns.length > 0 || $pinnedNotes.length > 0}
 				<div class="roster-chrome">
+				<div class="roster-chrome-inner">
 				<!-- B: one filter row. Category chips scroll sideways; the count and
 				     Clear stay put and clear the metrics-bar status filter too (F22). -->
 				{#if showCategoryRow($categoryCounts, rosterFilter)}
 					<div class="filter-row">
+						<!-- Phone width: the chips become one native select, so the
+						     filter shares a line with the pinned strip (see .roster-chrome). -->
+						<select
+							class="cat-select"
+							aria-label="Filter the roster by category"
+							value={rosterFilter.category ?? ''}
+							onchange={(e) => { rosterFilter = { ...rosterFilter, category: (e.currentTarget.value || null) as StationCategory | null }; }}
+						>
+							<!-- The chips' own words, so the closed select stays chip-narrow. -->
+							<option value="">All</option>
+							{#each catChips as chip (chip.category)}
+								<option value={chip.category}>{chip.short} {chip.count}</option>
+							{/each}
+						</select>
 						<div class="filter-scroll" role="group" aria-label="Filter the roster by category">
 							<button class="cat-chip" class:active={rosterFilter.category === null} aria-pressed={rosterFilter.category === null}
 								onclick={() => { rosterFilter = toggleCategoryFilter(rosterFilter, null); }}>
@@ -3365,10 +3398,28 @@
 					</div>
 				{/if}
 
-				<!-- C: pinned stations, a line of their own so the strip gets the full
-				     width (review §3.1 C). -->
-				{#if $pinnedCheckIns.length > 0}
-					<div class="pin-strip" role="group" aria-label="Pinned stations">
+				<!-- C + D: one pinned line. Pinned notes lead it as a chip that keeps
+				     the first note's preview and expands the notes in place below;
+				     pinned stations follow (review §3.1 C, D). One line instead of
+				     two keeps the first row within 150 px of the top. -->
+				{#if $pinnedCheckIns.length > 0 || $pinnedNotes.length > 0}
+					<div class="pin-strip" role="group" aria-label="Pinned notes and stations">
+						{#if $pinnedNotes.length > 0}
+							<button
+								class="pinned-notes-toggle"
+								class:pnt-alone={$pinnedCheckIns.length === 0}
+								aria-expanded={pinnedNotesOpen}
+								aria-controls="roster-pinned-notes"
+								title={pinnedNotesOpen ? undefined : $pinnedNotes[0].content}
+								onclick={() => (pinnedNotesOpen = !pinnedNotesOpen)}
+							>
+								<svg class="pnt-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+								<span class="pnt-label">{$pinnedNotes.length}{' '}<span class="pnt-word">pinned&nbsp;</span>note{$pinnedNotes.length === 1 ? '' : 's'}</span>
+								{#if !pinnedNotesOpen}
+									<span class="pnt-preview">— {$pinnedNotes[0].content}</span>
+								{/if}
+							</button>
+						{/if}
 						<!-- Urgent, then stale, first (pinStripOrder); the NCS's order holds within each. -->
 						{#each pinStripOrder($pinnedCheckIns, $ageClock) as pci (pci.callsign)}
 							{@const isStale = isStaleCheckIn(pci, $ageClock)}
@@ -3412,21 +3463,8 @@
 					</div>
 				{/if}
 
-				<!-- D: pinned notes, one line with a preview of the first, expands in
-				     place (review §3.1 D). -->
+				<!-- D, expanded: the pinned notes in full, under the pinned line. -->
 				{#if $pinnedNotes.length > 0}
-					<button
-						class="pinned-notes-toggle"
-						aria-expanded={pinnedNotesOpen}
-						aria-controls="roster-pinned-notes"
-						onclick={() => (pinnedNotesOpen = !pinnedNotesOpen)}
-					>
-						<svg class="pnt-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-						<span class="pnt-label">{pinnedNotesLabel($pinnedNotes.length)}</span>
-						{#if !pinnedNotesOpen}
-							<span class="pnt-preview">— {$pinnedNotes[0].content}</span>
-						{/if}
-					</button>
 					{#if pinnedNotesOpen}
 						<div class="pinned-banner" id="roster-pinned-notes">
 							{#each $pinnedNotes as pn (pn.id)}
@@ -3445,6 +3483,7 @@
 						</div>
 					{/if}
 				{/if}
+				</div>
 				</div>
 				{/if}
 
@@ -3693,7 +3732,7 @@
 									<button type="button" class="loc-chip-map" title="Pick on map" aria-label="Pick on map" onclick={startMapPick}>
 										<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1C5.24 1 3 3.24 3 6c0 3.75 5 9 5 9s5-5.25 5-9c0-2.76-2.24-5-5-5zm0 7a2 2 0 110-4 2 2 0 010 4z" fill="currentColor"/></svg>
 									</button>
-									<button type="button" class="loc-chip-clear" title="Clear location" aria-label="Clear location" onclick={clearLocation}>✕</button>
+									<button type="button" class="loc-chip-clear" title="Clear location" aria-label="Clear location" onclick={clearLocation}><RosterIcon name="close" size={14} /></button>
 								</div>
 								{#if missionLocLat != null && missionLocLon != null}
 									<div class="loc-reverse" aria-label="This location in other formats">
@@ -4357,7 +4396,7 @@
 
 			<div class="cn-header">
 				<span class="cn-title" id="close-net-title">End net</span>
-				<button class="cn-x" onclick={() => finishCloseDialog(false)} disabled={closePending} aria-label="Close">&times;</button>
+				<button class="cn-x" onclick={() => finishCloseDialog(false)} disabled={closePending} aria-label="Close"><RosterIcon name="close" size={16} /></button>
 			</div>
 
 			<div class="cn-body">
@@ -4423,7 +4462,7 @@
 			<div class="cn-grab" aria-hidden="true"></div>
 			<div class="cn-header">
 				<span class="cn-title" id="rc-dialog-title">Start a new roll call?</span>
-				<button class="cn-x" onclick={cancelRollCallDialog} disabled={rollCallPending} aria-label="Close">&times;</button>
+				<button class="cn-x" onclick={cancelRollCallDialog} disabled={rollCallPending} aria-label="Close"><RosterIcon name="close" size={16} /></button>
 			</div>
 			<div class="cn-body">
 				<p class="rc-dialog-body" id="rc-dialog-body">
@@ -4520,10 +4559,10 @@
 		background: var(--color-bg);
 		border: 1px solid var(--color-tag-border);
 		border-radius: var(--radius-full);
-		font-size: 0.65rem;
+		font-size: var(--roster-t-tag);
 		font-weight: 700;
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
+		letter-spacing: var(--roster-tag-tracking);
 		color: var(--color-text-muted);
 	}
 	.net-state-chip.state-open .chip-state { color: #22c55e; }
@@ -4767,15 +4806,28 @@
 		font-size: 0.9rem;
 	}
 
+	/* Icon-only close (the panel's SVG close glyph), square, 32 px; 44 px
+	   under pointer: coarse. */
 	.cn-x {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		width: var(--control-h);
+		height: var(--control-h);
+		padding: 0;
 		background: none;
 		border: none;
 		color: var(--color-text-muted);
-		font-size: 1.2rem;
-		line-height: 1;
 		cursor: pointer;
-		padding: 4px 8px;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
+	}
+
+	@media (pointer: coarse) {
+		.cn-x {
+			width: var(--control-h-coarse);
+			height: var(--control-h-coarse);
+		}
 	}
 
 	.cn-x:hover:not(:disabled) {
@@ -5025,10 +5077,10 @@
 	}
 
 	.summary-kicker {
-		font-size: 0.65rem;
+		font-size: var(--roster-t-tag);
 		font-weight: 700;
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		letter-spacing: var(--roster-tag-tracking);
 		color: var(--color-text-muted);
 	}
 
@@ -5053,9 +5105,9 @@
 	}
 
 	.summary-label {
-		font-size: 0.65rem;
+		font-size: var(--roster-t-tag);
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		letter-spacing: var(--roster-tag-tracking);
 		color: var(--color-text-muted);
 	}
 
@@ -5070,8 +5122,8 @@
 	.tabs {
 		display: flex;
 		align-items: stretch;
-		gap: 2px;
-		padding: 0 var(--space-xs);
+		gap: 0;
+		padding: 0;
 		border-bottom: 1px solid var(--color-primary);
 		flex-shrink: 0;
 		overflow-x: auto;
@@ -5087,14 +5139,16 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		gap: 6px;
+		gap: var(--space-xs);
 		min-height: 44px;
-		padding: 0 var(--space-sm);
+		/* Tight padding and the meta size, so the seven ride tabs (SAG and
+		   Course added) fit a 480 px panel without scrolling. */
+		padding: 0 var(--space-xs);
 		background: none;
 		border: none;
 		border-bottom: 2px solid transparent;
 		color: var(--color-text-muted);
-		font-size: 0.8rem;
+		font-size: var(--roster-t-meta);
 		font-weight: 500;
 		letter-spacing: 0.01em;
 		white-space: nowrap;
@@ -5109,9 +5163,13 @@
 		outline-offset: -2px;
 		border-radius: var(--radius-sm);
 	}
+	/* Selected is the neutral treatment (review §3.5): raised fill and a
+	   --color-text rule. Accent is only for the primary button and focus. */
 	.tab.active {
 		color: var(--color-text);
-		border-bottom-color: var(--color-accent);
+		background: var(--color-raised-strong);
+		border-bottom-color: var(--color-text);
+		border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 	}
 
 	.tab-count {
@@ -5120,11 +5178,11 @@
 		justify-content: center;
 		min-width: 18px;
 		height: 18px;
-		padding: 0 5px;
+		padding: 0 var(--space-xs);
 		border-radius: var(--radius-full);
 		background: var(--color-primary);
 		color: var(--color-text-muted);
-		font-size: 0.68rem;
+		font-size: var(--roster-t-tag);
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		line-height: 1;
@@ -5139,7 +5197,8 @@
 	.tab-count-alert,
 	.tab.active .tab-count-alert {
 		background: var(--color-error);
-		color: #fff;
+		/* Black on the red fill: 5.50:1 (white was 3.82:1). */
+		color: var(--color-on-status);
 		animation: tab-alert-pulse 2s ease-in-out infinite;
 	}
 	@keyframes tab-alert-pulse {
@@ -5151,17 +5210,23 @@
 	}
 	/* Phone widths: tighten so all five tabs fit without scrolling. */
 	@media (max-width: 480px) {
-		.tabs { gap: 0; padding: 0; }
-		.tab { padding: 0 4px; gap: 3px; font-size: 0.75rem; }
+		.tab { gap: var(--space-2xs); }
 	}
 
 	.tab-content {
 		flex: 1;
 		overflow-y: auto;
 		overflow-x: hidden;
-		/* The sticky roster command bar: 44 px control, padding, hairline. */
-		--roster-control-height: 44px;
+		/* The sticky roster command bar: control, padding, hairline. The
+		   control follows the button rule: 32 px, 44 px under pointer: coarse. */
+		--roster-control-height: var(--control-h);
 		--roster-cmd-height: calc(var(--roster-control-height) + 2 * var(--space-xs) + 1px);
+	}
+
+	@media (pointer: coarse) {
+		.tab-content {
+			--roster-control-height: var(--control-h-coarse);
+		}
 	}
 
 	/* Metrics bar */
@@ -5271,7 +5336,7 @@
 
 	.quick-add-input {
 		flex: 1;
-		height: 44px;
+		height: var(--roster-control-height);
 		box-sizing: border-box;
 		background: var(--color-surface);
 		border: 1px solid var(--color-control-border);
@@ -5341,8 +5406,8 @@
 	}
 
 	.quick-add-btn {
-		width: 44px;
-		height: 44px;
+		width: var(--roster-control-height);
+		height: var(--roster-control-height);
 		background: var(--color-accent);
 		border: none;
 		border-radius: var(--radius-sm);
@@ -5360,8 +5425,8 @@
 	}
 
 	.quick-add-help {
-		width: 44px;
-		height: 44px;
+		width: var(--roster-control-height);
+		height: var(--roster-control-height);
 		flex-shrink: 0;
 		background: transparent;
 		border: 1px solid var(--color-control-border);
@@ -5602,7 +5667,7 @@
 	.note-sev-row {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: var(--space-sm);
 		flex-wrap: wrap;
 	}
 
@@ -5861,7 +5926,7 @@
 	}
 	.loc-reverse-token { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 	.loc-reverse-kind {
-		font-size: 0.62rem; letter-spacing: 0.06em; text-transform: uppercase;
+		font-size: var(--roster-t-tag); letter-spacing: var(--roster-tag-tracking); text-transform: uppercase;
 		color: var(--color-text-muted); flex: none;
 	}
 	.loc-reverse-value {
@@ -5906,7 +5971,7 @@
 	.loc-opt-short {
 		font-family: 'SF Mono','Fira Code',monospace; font-size: 0.7rem;
 		color: var(--color-text-muted); padding: 1px 5px;
-		background: rgba(255,255,255,0.06); border-radius: 3px;
+		background: rgba(255,255,255,0.06); border-radius: var(--radius-sm);
 	}
 	.loc-empty { padding: var(--space-md); font-size: 0.78rem; color: var(--color-text-muted); text-align: center; }
 	.loc-coords { border-top: 1px solid var(--color-primary); padding: var(--space-sm) 10px; }
@@ -5959,7 +6024,7 @@
 	}
 
 	/* ---- Priority chips (same geometry as .annotation-chip) ---- */
-	.mission-priority-group { display: flex; gap: 6px; }
+	.mission-priority-group { display: flex; gap: var(--space-sm); }
 	/* Priority picker: the roster's chip shape (radius-sm, 3:1 border) and its
 	   traffic colours from rosterMeta (welfare is blue, routine neutral). */
 	.priority-chip {
@@ -6057,7 +6122,7 @@
 	.mission-assign-field {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: var(--space-sm);
 		min-width: 0;
 	}
 
@@ -6304,7 +6369,7 @@
 	.mission-action-bar {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: var(--space-sm);
 		padding: 4px var(--space-sm) 8px var(--space-sm);
 	}
 
@@ -6318,7 +6383,7 @@
 	.annotation-link-section {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: var(--space-sm);
 	}
 
 	.field-label-sm {
@@ -6334,7 +6399,7 @@
 	.annotation-chips-wrap {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 6px;
+		gap: var(--space-sm);
 		max-height: 120px;
 		overflow-y: auto;
 	}
@@ -6370,7 +6435,7 @@
 	.mission-annotations {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 6px;
+		gap: var(--space-sm);
 		margin-top: var(--space-sm);
 	}
 
@@ -6702,7 +6767,7 @@
 	.note-preview {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: var(--space-sm);
 		width: 100%;
 		padding: 6px 8px;
 		margin-top: 4px;
@@ -6763,7 +6828,7 @@
 	.note-history-header {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: var(--space-sm);
 		margin-bottom: 3px;
 	}
 
@@ -6773,7 +6838,7 @@
 	}
 
 	.note-history-time {
-		font-size: 0.65rem;
+		font-size: var(--roster-t-meta);
 		color: var(--color-text-muted);
 		margin-left: auto;
 	}
@@ -6790,24 +6855,105 @@
 	   and below, so lines sit 4 px apart and A-D total 150 px. --- */
 	.roster-chrome {
 		border-bottom: 1px solid var(--color-hairline);
+		container: roster-chrome / inline-size;
 	}
 
-	/* D: one full-width line; the first note's preview shows while closed. */
+	/* Phone width (bottom sheet): the category filter is a select and shares
+	   one line with the pinned strip; the expanded notes wrap below. So the
+	   chrome is one 44 px line under the command bar, not three. */
+	.cat-select {
+		display: none;
+	}
+
+	@container roster-chrome (max-width: 440px) {
+		.roster-chrome-inner {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+		}
+
+		.roster-chrome-inner > .filter-row {
+			flex: 0 1 auto;
+			max-width: 60%;
+			padding-right: 0;
+		}
+
+		.roster-chrome-inner > .pin-strip {
+			flex: 1 1 0;
+		}
+
+		.roster-chrome-inner > .filter-row + .pin-strip {
+			padding-left: var(--space-sm);
+		}
+
+		.roster-chrome-inner > .pinned-banner {
+			flex-basis: 100%;
+		}
+
+		.roster-chrome-inner .filter-scroll {
+			display: none;
+		}
+
+		.roster-chrome-inner .cat-select {
+			display: block;
+			min-width: 0;
+			max-width: 8rem;
+			height: var(--control-h);
+			padding: 0 var(--space-sm);
+			background: var(--color-surface);
+			border: 1px solid var(--color-control-border);
+			border-radius: var(--radius-sm);
+			color: var(--color-text);
+			font: inherit;
+			font-size: var(--roster-t-meta);
+			font-weight: 600;
+			text-overflow: ellipsis;
+		}
+
+		.cat-select:focus-visible {
+			outline: 2px solid var(--color-accent);
+			outline-offset: 1px;
+		}
+
+		/* Phone: the notes chip says "2 notes" (the preview is its title and
+		   the expanded list), so the pinned stations stay in view. */
+		.roster-chrome-inner .pinned-notes-toggle:not(.pnt-alone) .pnt-preview,
+		.roster-chrome-inner .pinned-notes-toggle:not(.pnt-alone) .pnt-word {
+			display: none;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.roster-chrome-inner .cat-select {
+			height: var(--control-h-coarse);
+		}
+	}
+
+	/* D: the first chip of the pinned line, the same 32 px chip as a pinned
+	   station; the first note's preview shows while closed. Alone (no pinned
+	   stations) it takes the full line. */
 	.pinned-notes-toggle {
 		display: flex;
 		align-items: center;
+		flex-shrink: 0;
 		gap: var(--space-xs);
-		width: 100%;
-		height: 24px;
-		padding: 0 var(--space-md);
-		background: transparent;
-		border: none;
+		max-width: 16rem;
+		height: var(--control-h);
+		padding: 0 var(--space-sm);
+		background: var(--color-raised);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text);
-		font-size: 0.75rem;
+		font-size: var(--roster-t-meta);
 		font-weight: 600;
 		text-align: left;
 		cursor: pointer;
 		min-width: 0;
+	}
+
+	.pinned-notes-toggle.pnt-alone {
+		flex-shrink: 1;
+		max-width: 100%;
 	}
 
 	.pinned-notes-toggle:hover {
@@ -6816,7 +6962,7 @@
 
 	.pinned-notes-toggle:focus-visible {
 		outline: 2px solid var(--color-accent);
-		outline-offset: -2px;
+		outline-offset: 1px;
 	}
 
 	.pnt-chevron {

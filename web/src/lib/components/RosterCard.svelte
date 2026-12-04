@@ -39,7 +39,8 @@
 	//
 	// Keyboard: the identity button expands (Up/Down move between rows); the
 	// state line is a toolbar with one tab stop (Left/Right between the status
-	// pill, Call, Note and ⋯); the why line's button is the third stop.
+	// pill, Responded while a roll call awaits or was missed, Call, Note and
+	// ⋯); the why line's Show on map is the third stop.
 	import { tick, type Snippet } from 'svelte';
 	import PhoneChip from './tailgate/PhoneChip.svelte';
 	import CallButton from './tailgate/CallButton.svelte';
@@ -58,7 +59,7 @@
 		trafficMeta, trafficLabel, trafficColor, stationIdentity, noteSeverityTextVar
 	} from '#lib/rosterMeta.js';
 	import {
-		rowEdge, rowWhy, missionLine, rowMenuItems, phoneRoleRedundant, placeMenu, categoryTag,
+		rowEdge, rowWhy, splitRollCall, missionLine, rowMenuItems, phoneRoleRedundant, placeMenu, categoryTag,
 		sourceLine, rovingIndex
 	} from '#lib/rosterRow.js';
 
@@ -124,7 +125,13 @@
 	const released = $derived(ci.status === 'released');
 	const id = $derived(stationIdentity(ci, leadTactical));
 	const edge = $derived(rowEdge(ci, now, inWarning, awaiting));
-	const why = $derived(rowWhy(ci, now, inWarning, awaiting));
+	// The roll call never costs a line: an awaited row gets a line-1 tag, a
+	// missed one keeps its words on the why line, and Responded sits on line
+	// 2 either way (about 60 px awaited, 80 px with a why line).
+	const split = $derived(splitRollCall(rowWhy(ci, now, inWarning, awaiting), ci.missedRollCalls));
+	const why = $derived(split.why);
+	const rcTag = $derived(split.tag);
+	const responded = $derived(split.responded);
 	const missionText = $derived(missionLine(ci.missionIds ?? [], new Map(missions.map((m) => [m.id, m]))));
 	const level = $derived(staleLevel(ci.lastHeard, now));
 	const age = $derived(ageShort(ci.lastHeard, now));
@@ -433,6 +440,9 @@
 			{#if ci.source === 'aprs' && hasPos}
 				<span class="rr-glyph" title="APRS position" aria-label="APRS position" role="img"><RosterIcon name="mapPin" size={12} /></span>
 			{/if}
+			{#if rcTag}
+				<span class="rr-rc" role="img" aria-label={rcTag.label} title={rcTag.label}><RosterIcon name="warning" size={12} /><span aria-hidden="true">{rcTag.text}</span></span>
+			{/if}
 			<span class="rr-age" style="color: {cssVar(STALE_META[level].textVar)}" title="Last heard {timeAgo(ci.lastHeard)}">{age}</span>
 		</div>
 
@@ -489,6 +499,14 @@
 			</div>
 			{#if canOperate}
 				<div class="rr-actions" class:rr-actions--wide={actionsWide}>
+					{#if responded}
+						<button
+							class="btn rr-responded"
+							aria-label={responded === 'awaiting' ? `${ci.callsign} answered the roll call` : `Mark ${ci.callsign} as responded to roll call, clearing missed roll calls`}
+							aria-disabled={busy}
+							onclick={actions.rollCallResponded}
+						>Responded</button>
+					{/if}
 					<CallButton chip={phone} {netId} variant="row" />
 					{#if phoneFallback}
 						<!-- Phone DOWN / No phone (#134): the radio side, next to Call. -->
@@ -525,19 +543,13 @@
 			{/if}
 		{/snippet}
 
-		<!-- Line 3, only when the row needs the NCS: why, and the one button that resolves it. -->
+		<!-- Line 3, only when the row needs the NCS: why, and Show on map when that resolves it.
+		     Responded lives on line 2. -->
 		{#if why}
 			<div class="rr-line rr-why rr-why--{why.tone}">
 				<RosterIcon name="warning" size={14} />
 				<span class="rr-why-text">{#each why.segments as seg, i (i)}{#if i > 0}{" · "}{/if}<span class="rr-why-seg rr-why-seg--{seg.tone}">{seg.text}</span>{/each}</span>
-				{#if why.action === 'responded' && canOperate}
-					<button
-						class="btn rr-responded"
-						aria-label={why.rollCall === 'awaiting' ? `${ci.callsign} answered the roll call` : `Mark ${ci.callsign} as responded to roll call, clearing missed roll calls`}
-						aria-disabled={busy}
-						onclick={actions.rollCallResponded}
-					>Responded</button>
-				{:else if why.action === 'map'}
+				{#if why.action === 'map'}
 					<button class="btn" aria-label="Show {ci.callsign} on the map" onclick={actions.showOnMap}>Show on map</button>
 				{/if}
 			</div>
@@ -1108,9 +1120,12 @@
 	}
 
 	/* ---- Line 3: why ---------------------------------------------------- */
+	/* Tight line box: a text-only why line adds 19 px, so an attention row
+	   stays at or under 80 px on a fine pointer. */
 	.rr-why {
 		font-size: var(--roster-t-meta);
 		font-weight: 600;
+		line-height: 1.25;
 	}
 
 	.rr-why--alert {
@@ -1136,18 +1151,23 @@
 		color: var(--color-warning);
 	}
 
+	/* The why line's one button follows the button rule: 32 px, 44 px under
+	   pointer: coarse (below). */
 	.rr-why .btn {
 		color: var(--color-text);
+		height: var(--control-h);
 	}
 
-	/* The roll-call answer is the one tap the NCS makes per station during a
-	   roll call: a full 44 px target at every size (review F8). */
-	.rr-why .rr-responded {
-		height: auto;
-		min-height: var(--control-h-coarse);
-		min-width: var(--control-h-coarse);
-		padding-inline: var(--space-md);
-		font-size: var(--roster-t-body);
+	/* Line 1's roll-call tag: amber, never red (review §3.2 item 4). */
+	.rr-rc {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2xs);
+		color: var(--color-warning);
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 
 	/* ---- Checked out: one line ------------------------------------------ */
@@ -1425,6 +1445,10 @@
 			width: var(--control-h-coarse);
 		}
 
+		.rr-why .btn {
+			height: var(--control-h-coarse);
+		}
+
 		.rr-menu-item,
 		.rr-menu:not(.rr-menu--status) .rr-menu-item {
 			min-height: var(--control-h-coarse);
@@ -1451,9 +1475,20 @@
 	   its own full-width action line (review §3.6). Keeps 4+ rows on screen.
 	   --------------------------------------------------------------------- */
 	@container roster (max-width: 440px) {
+		/* Pill + Emergency + a tag + Note + ⋯ must fit 326 px, so the tag
+		   never drops onto a line of its own: item gaps are --space-xs here. */
 		.rr-line2 {
 			flex-wrap: wrap;
 			row-gap: var(--space-xs);
+			column-gap: var(--space-xs);
+		}
+
+		.rr-state {
+			column-gap: var(--space-xs);
+		}
+
+		.rr-traffic {
+			padding: 0 var(--space-xs);
 		}
 
 		.rr-mission {
