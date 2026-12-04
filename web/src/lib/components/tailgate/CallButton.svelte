@@ -66,16 +66,17 @@
 		min-height: 32px;
 		padding: 4px 10px;
 		background: none;
-		border: 1px solid var(--color-primary);
+		/* 3:1 control border (design review F16); --color-primary was 1.36:1. */
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
 		color: var(--color-text);
 		font: inherit;
-		font-size: 0.72rem;
+		font-size: var(--roster-t-meta);
 		font-weight: 600;
 		white-space: nowrap;
 		cursor: pointer;
 		transition:
-			border-color var(--duration-fast),
+			background var(--duration-fast),
 			color var(--duration-fast);
 	}
 
@@ -84,8 +85,9 @@
 		padding: 2px 8px;
 	}
 
+	/* The accent is for the primary button and focus only (review §3.5). */
 	.cb:hover:not([aria-disabled='true']) {
-		border-color: var(--color-accent);
+		background: var(--color-raised-strong);
 	}
 
 	.cb:focus-visible {

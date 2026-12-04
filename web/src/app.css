@@ -169,6 +169,28 @@
 	   .map-hud-btn recipe at 40%). */
 	--color-control-border: color-mix(in srgb, var(--color-text) 40%, transparent);
 	--color-raised-hover: rgba(255, 255, 255, 0.1); /* hover on a --color-raised-strong control */
+	/* Outline of a non-interactive tag (category, routine traffic, note
+	   category): quieter than a control border so a tag never reads as a
+	   button. Text on it carries the meaning (--color-text-muted 7.34:1). */
+	--color-tag-border: color-mix(in srgb, var(--color-text) 22%, transparent);
+
+	/* Roster type scale (design review §3.5): four sizes, nothing smaller.
+	   call = callsign (monospace 700); body = tactical call, mission, buttons;
+	   meta = age, chips, note text; tag = caps tags and group headers (the
+	   --ride-t-label / --ride-label-tracking values, so both profiles match). */
+	--roster-t-call: 1rem;
+	--roster-t-body: 0.875rem;
+	--roster-t-meta: 0.75rem;
+	--roster-t-tag: var(--ride-t-label);
+	--roster-tag-tracking: var(--ride-label-tracking);
+	/* One control height: 32 px, 44 px under pointer: coarse (CallButton's rule). */
+	--control-h: 32px;
+	--control-h-coarse: 44px;
+	/* Controls on a collapsed roster row: 28 px, so a two-line row stays
+	   about 60 px (review F2: <= 64 px). 44 px under pointer: coarse. */
+	--control-h-row: 28px;
+	/* The roster row's status edge: full row height. */
+	--roster-edge-w: 6px;
 
 	/* NWS alert tiers (internal/wxalert) alias the semantic trio; deliberately
 	   NOT new hues. "wx-warning" is RED (--color-error). "--color-warning"
