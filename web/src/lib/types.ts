@@ -1477,6 +1477,12 @@ export interface NetMission {
 	completedAt?: string;
 	/** Callsigns on the mission when it closed; kept across reopen. Server-owned, never null. */
 	workedBy?: string[];
+	/**
+	 * When it last had no station on it (create, last station off, reopen);
+	 * absent while staffed or closed, and on missions from before schema v35.
+	 * The waiting clock counts from here, else from createdAt. Server-owned.
+	 */
+	unassignedSince?: string;
 }
 
 /** A station a closing mission took off its crew: who, and the status before and after. */

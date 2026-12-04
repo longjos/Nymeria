@@ -1,0 +1,246 @@
+// A mission row's decisions (missions review §3, M1 / M2 / M30), pure so the
+// Missions tab, SitBoard and the roster's MissionPicker agree: which group a
+// mission is in, the one order missions are listed in, what colour its edge
+// is, the "Needs a station" why line, when a waiting mission is late, and
+// the short list of who is on it. `now` is always passed in (stores/clock.ts
+// ageClock) so a waiting mission turns late on the tick; tests pass a fixed
+// clock. Nothing here reorders on a clock tick or a position update: order
+// depends only on priority, created time and id.
+import type { NetCheckIn, NetMission } from './types';
+import { isMissionClosed } from './missionMeta';
+import { stationIdentity } from './rosterMeta';
+import { minutesSince } from './staleness';
+
+const MIN = 60_000;
+
+// ---- Groups ---------------------------------------------------------------
+
+/** What the mission needs from NCS, in the order the tab lists them. */
+export type MissionGroup = 'needs' | 'working' | 'closed';
+
+export const MISSION_GROUPS: readonly MissionGroup[] = ['needs', 'working', 'closed'];
+
+/** The shared wording for "nobody is on this job": Missions tab, SitBoard, group header. */
+export const NEEDS_A_STATION = 'Needs a station';
+
+export const MISSION_GROUP_META: Record<MissionGroup, { label: string }> = {
+	needs: { label: NEEDS_A_STATION },
+	working: { label: 'Working' },
+	closed: { label: 'Closed' }
+};
+
+/**
+ * Closed when Done or Cancelled; otherwise Working once any station is on
+ * it, else Needs a station. Status open/active is not consulted: the server
+ * moves open <-> in progress with the first / last station, and a manual
+ * override to In progress with nobody on it still needs a station.
+ */
+export function missionGroup(m: Pick<NetMission, 'status'>, stationCount: number): MissionGroup {
+	if (isMissionClosed(m.status)) return 'closed';
+	return stationCount > 0 ? 'working' : 'needs';
+}
+
+// ---- Order ----------------------------------------------------------------
+
+const PRIORITY_RANK: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
+
+/** Emergency 0 … Routine 3; anything unknown ranks with Routine. */
+export function missionPriorityRank(priority: string | null | undefined): number {
+	return (priority && Object.hasOwn(PRIORITY_RANK, priority)) ? PRIORITY_RANK[priority] : PRIORITY_RANK.routine;
+}
+
+/** Epoch ms, or +Infinity when missing / unparseable (sorts after dated ones). */
+function timeOf(iso: string | null | undefined): number {
+	const t = iso ? Date.parse(iso) : NaN;
+	return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY;
+}
+
+function byId(a: { id: string }, b: { id: string }): number {
+	return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * The one order for live missions (M30): priority, then oldest first (the
+ * job that has waited longest), then id so equal missions never swap. A new
+ * array; the input is not touched.
+ */
+export function sortMissions<T extends Pick<NetMission, 'id' | 'priority' | 'createdAt'>>(missions: readonly T[]): T[] {
+	return [...missions].sort((a, b) => {
+		const p = missionPriorityRank(a.priority) - missionPriorityRank(b.priority);
+		if (p !== 0) return p;
+		const ta = timeOf(a.createdAt);
+		const tb = timeOf(b.createdAt);
+		if (ta !== tb) return ta < tb ? -1 : 1;
+		return byId(a, b);
+	});
+}
+
+/** Closed missions: the most recently closed first, then id. No close time goes last. */
+export function sortClosedMissions<T extends Pick<NetMission, 'id' | 'completedAt'>>(missions: readonly T[]): T[] {
+	return [...missions].sort((a, b) => {
+		const ta = timeOf(a.completedAt);
+		const tb = timeOf(b.completedAt);
+		if (ta !== tb) {
+			if (ta === Number.POSITIVE_INFINITY) return 1;
+			if (tb === Number.POSITIVE_INFINITY) return -1;
+			return tb - ta;
+		}
+		return byId(a, b);
+	});
+}
+
+export type MissionGroups<T> = Record<MissionGroup, T[]>;
+
+/** Missions split by group, each group in its own order (live: sortMissions; closed: newest first). */
+export function groupMissions<T extends NetMission>(missions: readonly T[], stationCount: (id: string) => number): MissionGroups<T> {
+	const out: MissionGroups<T> = { needs: [], working: [], closed: [] };
+	for (const m of missions) out[missionGroup(m, stationCount(m.id))].push(m);
+	return {
+		needs: sortMissions(out.needs),
+		working: sortMissions(out.working),
+		closed: sortClosedMissions(out.closed)
+	};
+}
+
+/** The groups flattened: Needs a station, then Working, then Closed. */
+export function orderMissions<T extends NetMission>(missions: readonly T[], stationCount: (id: string) => number): T[] {
+	const g = groupMissions(missions, stationCount);
+	return [...g.needs, ...g.working, ...g.closed];
+}
+
+// ---- Waiting and late (owner decision Q5: N minutes *unassigned*) ---------
+
+/**
+ * How long a mission may wait with nobody on it before it is late. No due
+ * time in the model: an unassigned Emergency is late at once; Priority and
+ * Welfare after 5 minutes; Routine (and anything unknown) after 15. Each
+ * threshold is inclusive, as in staleness.ts.
+ */
+export const LATE_AFTER_MS: Readonly<Record<'emergency' | 'priority' | 'welfare' | 'routine', number>> = {
+	emergency: 0,
+	priority: 5 * MIN,
+	welfare: 5 * MIN,
+	routine: 15 * MIN
+};
+
+function lateAfter(priority: string): number {
+	return Object.hasOwn(LATE_AFTER_MS, priority) ? LATE_AFTER_MS[priority as keyof typeof LATE_AFTER_MS] : LATE_AFTER_MS.routine;
+}
+
+/** The fields a mission's wait and edge are decided from. */
+export type MissionWaitFields = Pick<NetMission, 'status' | 'priority' | 'createdAt' | 'unassignedSince'>;
+
+/**
+ * When the mission started waiting for a station: the server's
+ * unassignedSince (create, last station off, reopen), else createdAt for a
+ * mission from before it existed. '' when neither parses.
+ */
+export function waitingSince(m: Pick<NetMission, 'createdAt' | 'unassignedSince'>): string {
+	if (m.unassignedSince && Number.isFinite(Date.parse(m.unassignedSince))) return m.unassignedSince;
+	return Number.isFinite(Date.parse(m.createdAt)) ? m.createdAt : '';
+}
+
+/**
+ * 'none': not waiting (a station is on it, or it is closed). 'alert': an
+ * unassigned Emergency (red). 'late': past its threshold (amber). 'waiting':
+ * needs a station but is not late yet. Counted from waitingSince, so a
+ * mission that just lost its last station or was reopened gets its full
+ * grace period; with no usable time it is never late (except Emergency,
+ * which always is).
+ */
+export type WaitLevel = 'none' | 'waiting' | 'late' | 'alert';
+
+export function waitLevel(m: MissionWaitFields, stationCount: number, now: number): WaitLevel {
+	if (missionGroup(m, stationCount) !== 'needs') return 'none';
+	if (m.priority === 'emergency') return 'alert';
+	const since = waitingSince(m);
+	if (!since) return 'waiting';
+	return now - Date.parse(since) >= lateAfter(m.priority) ? 'late' : 'waiting';
+}
+
+// ---- Edge (owner decision Q7: attention, not priority) ---------------------
+
+export interface MissionEdge {
+	/** alert red · caution amber · working blue · waiting neutral · closed muted. */
+	tone: 'alert' | 'caution' | 'working' | 'waiting' | 'closed';
+	/** app.css token for the 6 px edge. */
+	colorVar: string;
+	/** An open emergency: the row gets the emergency tint (the only red fill). */
+	tint: boolean;
+}
+
+/**
+ * Red for an emergency that is not closed (being worked or not). Amber for a
+ * mission that needs a station and is either late or Priority (owner rule
+ * Q7, "amber for needs-a-station-and-late or Priority"). Blue once a station
+ * is on it, Priority included: amber on a staffed row would say nothing.
+ * Neutral while a non-Priority mission waits inside its threshold. Muted
+ * once closed: a finished emergency is not red (M7).
+ */
+export function missionEdge(m: MissionWaitFields, stationCount: number, now: number): MissionEdge {
+	const group = missionGroup(m, stationCount);
+	if (group === 'closed') return { tone: 'closed', colorVar: '--mission-edge-closed', tint: false };
+	if (m.priority === 'emergency') return { tone: 'alert', colorVar: '--color-error', tint: true };
+	if (group === 'working') return { tone: 'working', colorVar: '--mission-edge-working', tint: false };
+	if (m.priority === 'priority' || waitLevel(m, stationCount, now) === 'late') {
+		return { tone: 'caution', colorVar: '--color-warning', tint: false };
+	}
+	return { tone: 'waiting', colorVar: '--mission-edge-waiting', tint: false };
+}
+
+// ---- Why line (M2) ---------------------------------------------------------
+
+export interface MissionWhy {
+	/** alert red (Emergency), caution amber (late), neutral muted (waiting, not late). */
+	tone: 'alert' | 'caution' | 'neutral';
+	/** "Needs a station · waiting 3m". */
+	text: string;
+	/** The one button that resolves it. */
+	action: 'assign';
+}
+
+function duration(mins: number): string {
+	const h = Math.floor(mins / 60);
+	const m = mins % 60;
+	return h === 0 ? `${m}m` : m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+/** The line a mission with nobody on it gets; null otherwise (and always when closed). */
+export function missionWhy(m: MissionWaitFields, stationCount: number, now: number): MissionWhy | null {
+	const level = waitLevel(m, stationCount, now);
+	if (level === 'none') return null;
+	const tone = level === 'alert' ? 'alert' : level === 'late' ? 'caution' : 'neutral';
+	const since = waitingSince(m);
+	const text = since ? `${NEEDS_A_STATION} · waiting ${duration(minutesSince(since, now))}` : NEEDS_A_STATION;
+	return { tone, text, action: 'assign' };
+}
+
+/** app.css text token for a why tone (>= 4.5:1 on the panel and the emergency tint). */
+export const MISSION_WHY_TEXT_VAR: Record<MissionWhy['tone'], string> = {
+	alert: '--color-error-text',
+	caution: '--color-warning',
+	neutral: '--color-text-muted'
+};
+
+// ---- Who is on it ----------------------------------------------------------
+
+export interface StationSummary {
+	/** Leading names, by stationIdentity (tactical first in ride nets). */
+	names: string[];
+	/** How many more past the limit. */
+	more: number;
+	/** "Medic 1 · Rest Stop 3 · +2"; '' when nobody. */
+	text: string;
+}
+
+/** Names only, for a collapsed row: up to `max`, then "+N". */
+export function stationSummary(
+	stations: readonly Pick<NetCheckIn, 'callsign' | 'tacticalCall'>[],
+	leadTactical: boolean,
+	max = 3
+): StationSummary {
+	const names = stations.slice(0, max).map((s) => stationIdentity(s, leadTactical).primary);
+	const more = Math.max(0, stations.length - names.length);
+	const text = [...names, ...(more > 0 ? [`+${more}`] : [])].join(' · ');
+	return { names, more, text };
+}

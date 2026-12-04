@@ -2,6 +2,7 @@ import { writable, derived, get } from 'svelte/store';
 import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, StationCategory, Annotation, CheckpointWithPassages, CheckpointPassage } from '#lib/types.js';
 import { api } from '#lib/api.js';
 import { isMissionClosed } from '#lib/missionMeta.js';
+import { sortMissions } from '#lib/missionRow.js';
 import { wsClient } from './stations';
 import { annotations, annotationList } from './annotations';
 import { ageClock } from './clock';
@@ -246,12 +247,10 @@ export { ATTENTION_REASON_ORDER } from '#lib/rosterOrder.js';
 
 export const attentionItems = derived([checkIns, ageClock], ([$cis, $now]) => attentionItemsAt($cis, $now));
 
+// Live missions in the one mission order (lib/missionRow.ts sortMissions:
+// priority, oldest first, id), shared with the Missions tab and MissionPicker.
 export const activeMissions = derived(missions, ($ms) =>
-	$ms.filter(m => !isMissionClosed(m.status))
-		.sort((a, b) => {
-			const prio: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
-			return (prio[a.priority] ?? 3) - (prio[b.priority] ?? 3);
-		})
+	sortMissions($ms.filter(m => !isMissionClosed(m.status)))
 );
 
 export const recentSignificantEvents = derived(timeline, ($tl) => {

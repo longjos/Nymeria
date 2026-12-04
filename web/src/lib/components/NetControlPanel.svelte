@@ -44,8 +44,9 @@
 	import { staleClass, ageLabel, ageShort, isStaleCheckIn, staleLevel } from '#lib/staleness.js';
 	import { toggleRowOpen, type RowOpen, type RowSection } from '#lib/rosterRow.js';
 	import { ageClock } from '#lib/stores/clock.js';
-	import { statusColor, statusLabel, statusTextColor, trafficLabel, trafficColor, stationIdentity, noteSeverityTextVar, cssVar } from '#lib/rosterMeta.js';
+	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity, noteSeverityTextVar, cssVar } from '#lib/rosterMeta.js';
 	import { missionStatusMeta, missionElapsed as missionElapsedAt, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
+	import { orderMissions, missionEdge, missionWhy, MISSION_WHY_TEXT_VAR } from '#lib/missionRow.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
@@ -2533,24 +2534,18 @@
 	// Operators assigned to each mission
 	// Stations on each mission, built in one pass per roster change (review F29).
 	let opsByMission = $derived(checkInsByMission($checkIns));
+	function missionStationCount(missionId: string): number {
+		return opsByMission.get(missionId)?.length ?? 0;
+	}
 	function operatorsForMission(missionId: string): NetCheckIn[] {
 		return opsByMission.get(missionId) ?? [];
 	}
 
-	// Sort missions: emergency > priority > welfare > routine, then active > open > complete
-	const priorityOrder: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
-	const missionStatusOrder: Record<string, number> = { active: 0, open: 1, complete: 2, cancelled: 2 };
-
-	let sortedMissions = $derived(
-		[...$missions].sort((a, b) => {
-			const sa = missionStatusOrder[a.status] ?? 1;
-			const sb = missionStatusOrder[b.status] ?? 1;
-			if (sa !== sb) return sa - sb;
-			const pa = priorityOrder[a.priority] ?? 3;
-			const pb = priorityOrder[b.priority] ?? 3;
-			return pa - pb;
-		})
-	);
+	// What each mission needs, then the one mission order (lib/missionRow.ts):
+	// Needs a station → Working → Closed; priority, oldest, id inside a live
+	// group; newest close first in Closed. A position update or a clock tick
+	// never reorders; only an assign / unassign, a close or a priority does.
+	let sortedMissions = $derived(orderMissions($missions, missionStationCount));
 
 	let filteredMissions = $derived(
 		sortedMissions.filter((m) => {
@@ -3766,6 +3761,7 @@
 						phoneFallback={phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
 						missions={(ci.missionIds ?? []).map((mid) => missionsById.get(mid)).filter((mm) => !!mm)}
 						assignable={assignableMissions}
+						missionStationCount={missionStationCount}
 						notes={$notesByCheckIn.get(ci.id) ?? NO_NOTES}
 						pinned={isPinned(ci.callsign)}
 						inWarning={$weatherCheckInIds.has(ci.id)}
@@ -4226,14 +4222,17 @@
 				<div class="mission-list">
 					{#each filteredMissions as m (m.id)}
 						{@const assignedOps = operatorsForMission(m.id)}
-						{@const hasNoOperators = assignedOps.length === 0}
 						<!-- Bound once: annotationsForMission() scans every annotation in the
 						     app, and it was called twice per card (guard + each loop). Same
 						     call, same result and ordering — purely fewer scans. -->
 						{@const missionAnns = annotationsForMission(m.id)}
+						<!-- Edge = attention, not priority (owner decision Q7; lib/missionRow.ts). -->
+						{@const edge = missionEdge(m, assignedOps.length, $ageClock)}
+						{@const why = missionWhy(m, assignedOps.length, $ageClock)}
 						<div
 							class="mission-card priority-{m.priority}"
-							style="--mission-edge: {trafficColor(m.priority)}"
+							class:tint={edge.tint}
+							style="--mission-edge: {cssVar(edge.colorVar)}"
 							class:complete={isMissionClosed(m.status)}
 							class:just-moved={recentlyChangedMissionId === m.id}
 							class:busy={rosterBusy.has(missionKey(m.id))}
@@ -4297,8 +4296,11 @@
 											onRemove={() => unassignStation(op, m, { from: 'missions' })}
 										/>
 									{/each}
-									{#if hasNoOperators && !isMissionClosed(m.status)}
-										<span class="mission-unassigned">No stations assigned</span>
+									{#if why}
+										<!-- The shared "Needs a station · waiting 3m" (M2): red for an Emergency, amber once late. -->
+										<span class="mission-unassigned" style="color: {cssVar(MISSION_WHY_TEXT_VAR[why.tone])}">
+											<RosterIcon name="warning" size={12} />{why.text}
+										</span>
 									{:else if isMissionClosed(m.status) && m.workedBy?.length}
 										<!-- Closing released the stations; the server kept who worked it (owner decision Q3). -->
 										<span class="mission-worked-by">{workedByLine(m.workedBy, $checkIns, $rideMode)}</span>
@@ -6332,16 +6334,13 @@
 		background: var(--color-raised);
 	}
 
-	/* As on a roster row, emergency is the only priority that tints the card. */
-	.mission-card.priority-emergency {
+	/* As on a roster row, an open emergency is the only thing that tints the
+	   card (missionEdge.tint); a closed emergency is not red (M7). */
+	.mission-card.tint {
 		background: var(--traffic-emergency-soft);
 	}
 
-	/* Done: muted words, not opacity (review §3.5). */
-	.mission-card.complete {
-		border-left-color: var(--color-tag-border);
-	}
-
+	/* Done: muted words, not opacity (review §3.5); the edge is missionEdge's closed tone. */
 	.mission-card.complete .mission-title,
 	.mission-card.complete .mission-desc {
 		color: var(--color-text-muted);
@@ -6510,9 +6509,11 @@
 	   mission card render the same component so they cannot drift. */
 
 	.mission-unassigned {
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		font-style: italic;
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
 	}
 
 	/* Who handled a closed mission: plain text, muted like the closed card. */

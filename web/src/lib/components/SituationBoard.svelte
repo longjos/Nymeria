@@ -16,7 +16,8 @@
 	import { showToast } from '#lib/stores/toast.js';
 	import { canOperate } from '#lib/stores/session.js';
 	import { attentionItemTone, attentionTone } from '#lib/rosterOrder.js';
-	import { stationIdentity, trafficColor, trafficLabel } from '#lib/rosterMeta.js';
+	import { stationIdentity, trafficColor, trafficLabel, cssVar } from '#lib/rosterMeta.js';
+	import { missionWhy, MISSION_WHY_TEXT_VAR, NEEDS_A_STATION } from '#lib/missionRow.js';
 	import { missionElapsed, checkInsByMission } from '#lib/missionMeta.js';
 	import { timelineIcon, timelineSummary } from '#lib/timelineMeta.js';
 	import RouteProgressBar from './RouteProgressBar.svelte';
@@ -191,7 +192,10 @@
 						<div class="mission-info">
 							<div class="mission-title-row">
 								<span class="mission-title">{mission.title}</span>
-								<span class="mission-meta">{ops.length} assigned &middot; {missionElapsed(mission, $ageClock)}</span>
+								{#if ops.length > 0}
+									<!-- Unassigned rows say how long they have waited on the why line below; the age is not repeated here. -->
+									<span class="mission-meta">{ops.length} assigned &middot; {missionElapsed(mission, $ageClock)}</span>
+								{/if}
 							</div>
 							{#if ops.length > 0}
 								<span class="mission-ops">
@@ -201,7 +205,9 @@
 									{/each}
 								</span>
 							{:else}
-								<span class="mission-warning">No stations assigned</span>
+								{@const why = missionWhy(mission, 0, $ageClock)}
+								<!-- The Missions tab's wording and tone (lib/missionRow.ts): red for an Emergency, amber once late. -->
+								<span class="mission-warning" style="color: {cssVar(MISSION_WHY_TEXT_VAR[why?.tone ?? 'neutral'])}"><RosterIcon name="warning" size={12} />{why?.text ?? NEEDS_A_STATION}</span>
 							{/if}
 						</div>
 					</button>
@@ -546,8 +552,10 @@
 	}
 
 	.mission-warning {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
 		font-size: var(--roster-t-meta);
-		color: var(--color-warning);
 		font-weight: 600;
 	}
 

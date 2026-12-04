@@ -46,6 +46,7 @@
 	import CallButton from './tailgate/CallButton.svelte';
 	import WxTierGlyph from './WxTierGlyph.svelte';
 	import MissionPicker from './MissionPicker.svelte';
+	import StatusPill from './StatusPill.svelte';
 	import RosterIcon from './RosterIcon.svelte';
 	import type { PhoneChipView } from '#lib/tailgate/chip.js';
 	import type { MessageFallback } from '#lib/tailgate/fallback.js';
@@ -74,6 +75,7 @@
 		phoneFallback = null,
 		missions = [],
 		assignable = [],
+		missionStationCount,
 		notes = [],
 		pinned = false,
 		inWarning = false,
@@ -103,6 +105,8 @@
 		missions?: NetMission[];
 		/** Missions the picker offers (not complete). */
 		assignable?: NetMission[];
+		/** Stations on a mission, for the picker's "Needs a station". */
+		missionStationCount?: (missionId: string) => number;
 		/** Latest first. */
 		notes?: NetNote[];
 		pinned?: boolean;
@@ -151,17 +155,16 @@
 	const name = $derived(ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign);
 
 	let rowEl = $state<HTMLDivElement>();
-	let pillEl = $state<HTMLButtonElement>();
 	let moreEl = $state<HTMLButtonElement>();
 	let trafficSel = $state<HTMLSelectElement>();
 	let categorySel = $state<HTMLSelectElement>();
 
-	// ---- Popover menus (status, ⋯): one open at a time per row ----------
-	let menu = $state<'status' | 'more' | null>(null);
+	// ---- ⋯ popover menu (the status menu is StatusPill's own) ------------
+	let menu = $state<'more' | null>(null);
 	let menuEl = $state<HTMLDivElement | null>(null);
 	let menuPos = $state<{ top: number; left: number } | null>(null);
 
-	async function openMenu(which: 'status' | 'more', e: MouseEvent) {
+	async function openMenu(which: 'more', e: MouseEvent) {
 		e.stopPropagation();
 		if (menu === which) {
 			closeMenu(false);
@@ -170,22 +173,20 @@
 		menu = which;
 		menuPos = null;
 		await tick();
-		const trigger = which === 'status' ? pillEl : moreEl;
-		if (!trigger || !menuEl) return;
+		if (!moreEl || !menuEl) return;
 		const m = menuEl.getBoundingClientRect();
-		const p = placeMenu(trigger.getBoundingClientRect(), { width: m.width, height: m.height }, { width: window.innerWidth, height: window.innerHeight }, which === 'status' ? 'left' : 'right');
+		const p = placeMenu(moreEl.getBoundingClientRect(), { width: m.width, height: m.height }, { width: window.innerWidth, height: window.innerHeight }, 'right');
 		menuPos = { top: p.top, left: p.left };
 	}
 
 	function closeMenu(refocus: boolean) {
-		const was = menu;
 		menu = null;
-		if (refocus) (was === 'status' ? pillEl : moreEl)?.focus();
+		if (refocus) moreEl?.focus();
 	}
 
 	$effect(() => {
 		if (!menu) return;
-		const trigger = menu === 'status' ? pillEl : moreEl;
+		const trigger = moreEl;
 		const onDown = (e: PointerEvent) => {
 			const t = e.target as Node;
 			if (menuEl?.contains(t) || trigger?.contains(t)) return;
@@ -214,17 +215,12 @@
 		};
 	});
 
-	// ---- Status: pill + menu ----
+	// ---- Status: pill + menu (StatusPill) ----
 	// After a successful change the panel keeps the NCS's place: the row may
 	// move to another section (and remount), so NetControlPanel focuses the
 	// new row's pill, scrolls it into view and flashes it once the status
-	// lands. A failed change leaves focus here on the pill.
-	async function chooseStatus(st: OperatorStatus) {
-		closeMenu(true);
-		if (st === ci.status) return;
-		const ok = await actions.setStatus(st);
-		if (!ok) pillEl?.focus();
-	}
+	// lands. A failed change leaves focus on the pill (StatusPill).
+	const chooseStatus = (st: OperatorStatus) => actions.setStatus(st);
 
 	// ---- ⋯ menu ----
 	async function chooseMore(item: RowMenuId) {
@@ -298,10 +294,12 @@
 		rowEl?.querySelector<HTMLElement>('.rr-id')?.focus();
 	}
 
-	/** The state line is a toolbar: one tab stop, Left/Right / Home / End inside. */
+	/** The state line is a toolbar: one tab stop, Left/Right / Home / End inside.
+	 *  The status menu renders beside its pill (StatusPill), so menu items are
+	 *  not toolbar items: menuNav owns their tabindex and arrow keys. */
 	function roving(node: HTMLElement) {
 		let current = 0;
-		const items = () => Array.from(node.querySelectorAll<HTMLElement>('button'));
+		const items = () => Array.from(node.querySelectorAll<HTMLElement>('button:not([role^="menuitem"])'));
 		function apply() {
 			const list = items();
 			if (current >= list.length) current = 0;
@@ -459,28 +457,18 @@
 		{/if}
 		{#snippet line2()}
 			<div class="rr-state">
-				{#if canOperate}
-					<button
-						bind:this={pillEl}
-						class="rr-pill"
-						class:open={menu === 'status'}
-						style="--dot: {statusColor(ci.status)}; --word: {statusTextColor(ci.status)}"
-						aria-haspopup="menu"
-						aria-expanded={menu === 'status'}
-						aria-disabled={busy}
-						aria-label="Status: {statusLabel(ci.status)}. Change status for {ci.callsign}"
-						onclick={(e) => { if (!busy) void openMenu('status', e); }}
-					>
-						<span class="rr-dot" aria-hidden="true"></span>
-						<span class="rr-pill-word">{statusLabel(ci.status)}</span>
-						<RosterIcon name="chevron" size={12} />
-					</button>
-				{:else}
-					<span class="rr-pill rr-pill--static" style="--dot: {statusColor(ci.status)}; --word: {statusTextColor(ci.status)}">
-						<span class="rr-dot" aria-hidden="true"></span>
-						<span class="rr-pill-word">{statusLabel(ci.status)}</span>
-					</span>
-				{/if}
+				<StatusPill
+					value={ci.status}
+					options={ROSTER_STATUSES}
+					label={statusLabel}
+					dotColor={statusColor}
+					wordColor={statusTextColor}
+					interactive={canOperate}
+					{busy}
+					ariaLabel="Status: {statusLabel(ci.status)}. Change status for {ci.callsign}"
+					menuLabel="Status for {ci.callsign}"
+					onChoose={chooseStatus}
+				/>
 				{#if traffic}
 					<span class="rr-traffic rr-traffic--{ci.traffic}">{traffic.label}</span>
 				{/if}
@@ -607,6 +595,7 @@
 					<div class="rr-x-editor">
 						<MissionPicker
 							missions={assignable}
+							stationCount={missionStationCount}
 							excludeIds={ci.missionIds ?? []}
 							ariaLabel="Assign mission to {ci.callsign}"
 							onSelect={(mm) => actions.assign(mm.id)}
@@ -717,31 +706,7 @@
 			</div>
 		{/if}
 
-		{#if menu === 'status'}
-			<div
-				class="rr-menu rr-menu--status"
-				role="menu"
-				aria-label="Status for {ci.callsign}"
-				bind:this={menuEl}
-				style={menuPos ? `top:${menuPos.top}px; left:${menuPos.left}px` : 'top:0; left:0; opacity:0'}
-				use:topLayer
-				use:menuNav={{ onLeave: () => closeMenu(false), trigger: () => pillEl, initial: () => Math.max(0, ROSTER_STATUSES.indexOf(ci.status)) }}
-			>
-				{#each ROSTER_STATUSES as st (st)}
-					<button
-						role="menuitemradio"
-						aria-checked={ci.status === st}
-						class="rr-menu-item"
-						style="--dot: {statusColor(st)}"
-						onclick={() => void chooseStatus(st)}
-					>
-						<span class="rr-dot" aria-hidden="true"></span>
-						<span class="rr-menu-word">{statusLabel(st)}</span>
-						{#if ci.status === st}<span class="rr-menu-check"><RosterIcon name="check" size={14} /></span>{/if}
-					</button>
-				{/each}
-			</div>
-		{:else if menu === 'more'}
+		{#if menu === 'more'}
 			<div
 				class="rr-menu"
 				role="menu"
@@ -925,42 +890,7 @@
 		flex-shrink: 0;
 	}
 
-	.rr-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-xs);
-		height: var(--control-h-row);
-		padding: 0 var(--space-sm);
-		border: 1px solid var(--color-control-border);
-		border-radius: var(--radius-full);
-		background: transparent;
-		color: var(--color-text);
-		font: inherit;
-		font-size: var(--roster-t-meta);
-		font-weight: 600;
-		white-space: nowrap;
-		cursor: pointer;
-		flex-shrink: 0;
-	}
-
-	.rr-pill-word {
-		color: var(--word);
-	}
-
-	.rr-pill:hover:not([aria-disabled='true']) {
-		background: var(--color-raised-strong);
-	}
-
-	.rr-pill.open {
-		background: var(--color-raised-strong);
-		border-color: var(--color-text);
-	}
-
-	.rr-pill--static {
-		cursor: default;
-		border-color: transparent;
-		padding-left: 0;
-	}
+	/* The status pill and its menu live in StatusPill.svelte. */
 
 	.rr-traffic {
 		display: inline-flex;
@@ -1091,8 +1021,7 @@
 	}
 
 	.btn[aria-disabled='true'],
-	.btn:disabled,
-	.rr-pill[aria-disabled='true'] {
+	.btn:disabled {
 		opacity: 0.55;
 		cursor: default;
 	}
@@ -1111,7 +1040,6 @@
 	}
 
 	.btn:focus-visible,
-	.rr-pill:focus-visible,
 	.rr-select:focus-visible,
 	.rr-input:focus-visible,
 	.rr-menu-item:focus-visible {
@@ -1374,15 +1302,11 @@
 		color: var(--color-text);
 	}
 
-	.rr-menu--status {
-		min-width: 180px;
-	}
-
 	.rr-menu-item {
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
-		min-height: var(--control-h-coarse);
+		min-height: var(--control-h);
 		padding: 0 var(--space-sm);
 		background: none;
 		border: none;
@@ -1394,17 +1318,9 @@
 		cursor: pointer;
 	}
 
-	.rr-menu:not(.rr-menu--status) .rr-menu-item {
-		min-height: var(--control-h);
-	}
-
 	.rr-menu-item:hover:not(:disabled),
 	.rr-menu-item:focus-visible {
 		background: var(--color-raised-strong);
-	}
-
-	.rr-menu-item[aria-checked='true'] {
-		font-weight: 600;
 	}
 
 	.rr-menu-item:disabled {
@@ -1416,15 +1332,6 @@
 		color: var(--color-error-text);
 	}
 
-	.rr-menu-word {
-		flex: 1;
-	}
-
-	.rr-menu-check {
-		display: inline-flex;
-		color: var(--color-text);
-	}
-
 	.rr-menu-sep {
 		height: 1px;
 		margin: var(--space-xs) 0;
@@ -1434,7 +1341,6 @@
 	/* ---- Touch: 44 px targets (CallButton's rule) ------------------------ */
 	@media (pointer: coarse) {
 		.btn,
-		.rr-pill,
 		.rr-select,
 		.rr-input {
 			height: var(--control-h-coarse);
@@ -1449,8 +1355,7 @@
 			height: var(--control-h-coarse);
 		}
 
-		.rr-menu-item,
-		.rr-menu:not(.rr-menu--status) .rr-menu-item {
+		.rr-menu-item {
 			min-height: var(--control-h-coarse);
 		}
 

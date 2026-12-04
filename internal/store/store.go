@@ -132,6 +132,12 @@ type NetMission struct {
 	// (Done or Cancelled). Closing releases the stations, so this is the
 	// record of who handled it. Server-owned; never nil.
 	WorkedBy []string `json:"workedBy"`
+	// UnassignedSince is when the mission last had no station on it: set on
+	// create, cleared by the first station, stamped again when the last one
+	// leaves or the mission reopens, nil while closed. The "waiting" clock
+	// and the late thresholds count from it. Server-owned; nil on rows from
+	// before schema v35 (the client then counts from createdAt).
+	UnassignedSince *time.Time `json:"unassignedSince,omitempty"`
 }
 
 // NetNote represents a note attached to a net or check-in.

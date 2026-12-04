@@ -17,7 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 34
+const currentSchemaVersion = 35
 
 // SQLiteStore implements Store using modernc.org/sqlite.
 type SQLiteStore struct {
@@ -278,6 +278,12 @@ func (s *SQLiteStore) migrate() error {
 	if version < 34 {
 		if err := s.migrateV34(); err != nil {
 			return fmt.Errorf("migrate v34: %w", err)
+		}
+	}
+
+	if version < 35 {
+		if err := s.migrateV35(); err != nil {
+			return fmt.Errorf("migrate v35: %w", err)
 		}
 	}
 
@@ -1726,6 +1732,10 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 	if m.CompletedAt != nil {
 		completedAt = m.CompletedAt.UTC()
 	}
+	var unassignedSince interface{}
+	if m.UnassignedSince != nil {
+		unassignedSince = m.UnassignedSince.UTC()
+	}
 
 	var lat, lon sql.NullFloat64
 	if m.Lat != nil {
@@ -1746,10 +1756,10 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 
 	_, err = s.db.Exec(`
 		INSERT OR REPLACE INTO net_missions
-			(id, net_id, title, description, priority, status, assigned_to, location, lat, lon, created_at, completed_at, worked_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, net_id, title, description, priority, status, assigned_to, location, lat, lon, created_at, completed_at, worked_by, unassigned_since)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.NetID, m.Title, m.Description, m.Priority,
-		m.Status, "", m.Location, lat, lon, m.CreatedAt.UTC(), completedAt, string(wb),
+		m.Status, "", m.Location, lat, lon, m.CreatedAt.UTC(), completedAt, string(wb), unassignedSince,
 	)
 	if err != nil {
 		return fmt.Errorf("save net mission: %w", err)
@@ -1760,7 +1770,7 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 	rows, err := s.db.Query(`
 		SELECT id, net_id, title, description, priority, status,
-		       location, lat, lon, created_at, completed_at, worked_by
+		       location, lat, lon, created_at, completed_at, worked_by, unassigned_since
 		FROM net_missions WHERE net_id = ? ORDER BY created_at ASC`, netID)
 	if err != nil {
 		return nil, fmt.Errorf("query net missions: %w", err)
@@ -1771,13 +1781,13 @@ func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 	for rows.Next() {
 		var m NetMission
 		var createdAt string
-		var completedAt sql.NullString
+		var completedAt, unassignedSince sql.NullString
 		var lat, lon sql.NullFloat64
 		var workedBy string
 
 		if err := rows.Scan(
 			&m.ID, &m.NetID, &m.Title, &m.Description, &m.Priority,
-			&m.Status, &m.Location, &lat, &lon, &createdAt, &completedAt, &workedBy,
+			&m.Status, &m.Location, &lat, &lon, &createdAt, &completedAt, &workedBy, &unassignedSince,
 		); err != nil {
 			return nil, fmt.Errorf("scan net mission: %w", err)
 		}
@@ -1807,6 +1817,13 @@ func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 				return nil, fmt.Errorf("parse completed_at: %w", err)
 			}
 			m.CompletedAt = &t
+		}
+		if unassignedSince.Valid {
+			t, err := parseTime(unassignedSince.String)
+			if err != nil {
+				return nil, fmt.Errorf("parse unassigned_since: %w", err)
+			}
+			m.UnassignedSince = &t
 		}
 
 		missions = append(missions, m)
@@ -5325,6 +5342,28 @@ func (s *SQLiteStore) migrateV34() error {
 		return fmt.Errorf("clear schema version: %w", err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 34); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV35 records when a mission last had no station on it, so "waiting"
+// and late count from losing its last station or reopening, not from
+// creation. Existing rows get NULL; the client counts those from createdAt.
+func (s *SQLiteStore) migrateV35() error {
+	var present int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='net_missions'`).Scan(&present); err != nil {
+		return fmt.Errorf("migrate v35 check net_missions table: %w", err)
+	}
+	if present > 0 {
+		if _, err := s.db.Exec(`ALTER TABLE net_missions ADD COLUMN unassigned_since DATETIME`); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("migrate v35: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 35); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
 	}
 	return nil

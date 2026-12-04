@@ -3954,3 +3954,85 @@ func TestUpdateMissionNotFoundIsTyped(t *testing.T) {
 		}
 	}
 }
+
+// TestMissionUnassignedSince: the wait clock behind "Needs a station ·
+// waiting 3m" (owner decision Q5: late after N minutes *unassigned*) starts
+// when the mission last had nobody on it, not when it was created. Set on
+// create, cleared by the first station, stamped again when the last one
+// leaves (unassign, unassign-all, check out), cleared on close and stamped
+// again on reopen. A client's copy is ignored.
+func TestMissionUnassignedSince(t *testing.T) {
+	mgr := newTestManager(t)
+	netID, a, b := newTwoOperatorNet(t, mgr)
+	m, err := mgr.CreateMission(store.NetMission{NetID: netID, Title: "Deploy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.UnassignedSince == nil || !m.UnassignedSince.Equal(m.CreatedAt) {
+		t.Fatalf("new unassigned mission: unassignedSince = %v, want createdAt %v", m.UnassignedSince, m.CreatedAt)
+	}
+
+	update := func(status string) error {
+		cur := missionByID(t, mgr, netID, m.ID)
+		cur.Status = status
+		forged := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+		cur.UnassignedSince = &forged
+		_, err := mgr.UpdateMission(cur)
+		return err
+	}
+	steps := []struct {
+		name    string
+		do      func() error
+		wantSet bool // nil vs stamped
+		fresh   bool // stamped during this step (not carried over)
+	}{
+		{"first station clears it", func() error { _, err := mgr.AssignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"second station keeps it clear", func() error { _, err := mgr.AssignMission(netID, b.ID, m.ID); return err }, false, false},
+		{"one of two off keeps it clear", func() error { _, err := mgr.UnassignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"last station off stamps it", func() error { _, err := mgr.UnassignMission(netID, b.ID, m.ID); return err }, true, true},
+		{"manual In progress with nobody keeps the stamp, ignores the client's", func() error { return update(MissionActive) }, true, false},
+		{"assign clears it", func() error { _, err := mgr.AssignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"unassign-all stamps it", func() error { _, err := mgr.UnassignAllMissions(netID, a.ID); return err }, true, true},
+		{"assign clears it again", func() error { _, err := mgr.AssignMission(netID, b.ID, m.ID); return err }, false, false},
+		{"close clears it", func() error { return update(MissionComplete) }, false, false},
+		{"reopen stamps it", func() error { return update(MissionOpen) }, true, true},
+		{"assign clears it once more", func() error { _, err := mgr.AssignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"checking out the last station stamps it", func() error { return mgr.CheckOut(netID, a.ID) }, true, true},
+	}
+	var prev *time.Time
+	for _, s := range steps {
+		before := time.Now().UTC().Add(-time.Second)
+		if err := s.do(); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		got := missionByID(t, mgr, netID, m.ID).UnassignedSince
+		switch {
+		case !s.wantSet && got != nil:
+			t.Errorf("%s: unassignedSince = %v, want nil", s.name, got)
+		case s.wantSet && got == nil:
+			t.Errorf("%s: unassignedSince = nil, want a time", s.name)
+		case s.wantSet && s.fresh && got.Before(before):
+			t.Errorf("%s: unassignedSince = %v, want stamped now (after %v)", s.name, got, before)
+		case s.wantSet && !s.fresh && (prev == nil || !got.Equal(*prev)):
+			t.Errorf("%s: unassignedSince = %v, want the earlier stamp %v", s.name, got, prev)
+		}
+		prev = got
+	}
+}
+
+// TestCreateMissionWithAssigneesHasNoUnassignedSince: a mission created with
+// a station on it never waited.
+func TestCreateMissionWithAssigneesHasNoUnassignedSince(t *testing.T) {
+	mgr := newTestManager(t)
+	netID, a, _ := newTwoOperatorNet(t, mgr)
+	m, _, _, err := mgr.CreateMissionWithAssignees(store.NetMission{NetID: netID, Title: "Deploy"}, []string{a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.UnassignedSince != nil {
+		t.Errorf("returned unassignedSince = %v, want nil", m.UnassignedSince)
+	}
+	if got := missionByID(t, mgr, netID, m.ID).UnassignedSince; got != nil {
+		t.Errorf("stored unassignedSince = %v, want nil", got)
+	}
+}

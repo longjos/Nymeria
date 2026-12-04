@@ -158,6 +158,15 @@
 	--traffic-emergency-text: var(--color-error-text);
 	--traffic-emergency-soft: var(--color-ride-emergency-soft);
 
+	/* Mission row edge (lib/missionRow.ts missionEdge): attention, not
+	   priority. Red and amber reuse --color-error / --color-warning; these are
+	   the quiet states. Working is the roster's working blue; a mission still
+	   inside its wait threshold is a plain muted grey (--color-text-muted,
+	   7.34:1 on --color-bg); a closed one fades to the tag outline. */
+	--mission-edge-working: var(--status-assigned);
+	--mission-edge-waiting: var(--color-text-muted);
+	--mission-edge-closed: var(--color-tag-border);
+
 	--color-on-status: #000;
 	/* Fallback fill for a tag whose category is unknown (white text on it:
 	   4.83:1). Neutral grey, not a status colour. */

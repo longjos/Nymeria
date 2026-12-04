@@ -1,0 +1,313 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { NetCheckIn, NetMission } from './types';
+import {
+	MISSION_GROUPS,
+	MISSION_GROUP_META,
+	NEEDS_A_STATION,
+	LATE_AFTER_MS,
+	missionGroup,
+	missionPriorityRank,
+	sortMissions,
+	sortClosedMissions,
+	groupMissions,
+	orderMissions,
+	waitLevel,
+	missionEdge,
+	missionWhy,
+	stationSummary,
+	MISSION_WHY_TEXT_VAR
+} from './missionRow';
+
+const NOW = Date.parse('2026-12-04T15:00:00Z');
+const MIN = 60_000;
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
+
+const appCss = readFileSync(fileURLToPath(new URL('../app.css', import.meta.url)), 'utf8');
+const definedTokens = new Set([...appCss.matchAll(/^\s*(--[a-z0-9-]+)\s*:/gm)].map((m) => m[1]));
+
+function mission(id: string, over: Partial<NetMission> = {}): NetMission {
+	return {
+		id, netId: 'n1', title: `Mission ${id}`, description: '', priority: 'routine', status: 'open',
+		location: '', createdAt: ago(0), ...over
+	};
+}
+
+let seq = 0;
+function ci(callsign: string, over: Partial<NetCheckIn> = {}): NetCheckIn {
+	return {
+		id: `c${++seq}`, netId: 'n1', callsign, tacticalCall: '', operatorName: '',
+		status: 'assigned', traffic: 'none', source: 'voice', category: 'general', location: '',
+		missionIds: [], trackedStations: [], checkedInAt: ago(60 * MIN), lastHeard: ago(0),
+		missedRollCalls: 0, ...over
+	};
+}
+
+describe('missionGroup', () => {
+	it.each([
+		['open, nobody on it', 'open', 0, 'needs'],
+		['in progress but the last station came off (manual override)', 'active', 0, 'needs'],
+		['open with a station (before the server starts it)', 'open', 1, 'working'],
+		['in progress with stations', 'active', 3, 'working'],
+		['done', 'complete', 0, 'closed'],
+		['done, stations not yet released', 'complete', 2, 'closed'],
+		['cancelled', 'cancelled', 0, 'closed']
+	] as const)('%s → %s', (_n, status, count, want) => {
+		expect(missionGroup({ status }, count)).toBe(want);
+	});
+
+	it('an unknown stored status is treated as live, not closed', () => {
+		expect(missionGroup({ status: 'weird' as NetMission['status'] }, 0)).toBe('needs');
+	});
+
+	it('group words are sentence case and "Needs a station" is the shared wording', () => {
+		expect(MISSION_GROUPS).toEqual(['needs', 'working', 'closed']);
+		expect(MISSION_GROUP_META.needs.label).toBe(NEEDS_A_STATION);
+		expect(NEEDS_A_STATION).toBe('Needs a station');
+		expect(MISSION_GROUP_META.working.label).toBe('Working');
+		expect(MISSION_GROUP_META.closed.label).toBe('Closed');
+	});
+});
+
+describe('missionPriorityRank', () => {
+	it.each([
+		['emergency', 0],
+		['priority', 1],
+		['welfare', 2],
+		['routine', 3],
+		['', 3],
+		['bogus', 3]
+	])('%s → %i', (p, want) => {
+		expect(missionPriorityRank(p)).toBe(want);
+	});
+});
+
+describe('sortMissions', () => {
+	it('priority first, then oldest first, then id', () => {
+		const ms = [
+			mission('r-new', { priority: 'routine', createdAt: ago(1 * MIN) }),
+			mission('w', { priority: 'welfare', createdAt: ago(5 * MIN) }),
+			mission('e-new', { priority: 'emergency', createdAt: ago(2 * MIN) }),
+			mission('r-old', { priority: 'routine', createdAt: ago(90 * MIN) }),
+			mission('p', { priority: 'priority', createdAt: ago(3 * MIN) }),
+			mission('e-old', { priority: 'emergency', createdAt: ago(30 * MIN) }),
+			mission('b-tie', { priority: 'routine', createdAt: ago(1 * MIN) }),
+			mission('a-tie', { priority: 'routine', createdAt: ago(1 * MIN) })
+		];
+		expect(sortMissions(ms).map((m) => m.id)).toEqual(['e-old', 'e-new', 'p', 'w', 'r-old', 'a-tie', 'b-tie', 'r-new']);
+	});
+
+	it('is a total order: the input order never shows through', () => {
+		const ms = [
+			mission('c', { createdAt: ago(1 * MIN) }),
+			mission('a', { createdAt: ago(1 * MIN) }),
+			mission('b', { createdAt: ago(1 * MIN) })
+		];
+		const want = ['a', 'b', 'c'];
+		expect(sortMissions(ms).map((m) => m.id)).toEqual(want);
+		expect(sortMissions([...ms].reverse()).map((m) => m.id)).toEqual(want);
+	});
+
+	it('does not mutate its input', () => {
+		const ms = [mission('b'), mission('a')];
+		sortMissions(ms);
+		expect(ms.map((m) => m.id)).toEqual(['b', 'a']);
+	});
+
+	it('an unparseable created time sorts after dated missions of its priority', () => {
+		const ms = [mission('bad', { createdAt: 'nope' }), mission('ok', { createdAt: ago(1 * MIN) })];
+		expect(sortMissions(ms).map((m) => m.id)).toEqual(['ok', 'bad']);
+	});
+
+	it('a status or position change does not move a mission: only priority, age and id count', () => {
+		const ms = [mission('a', { createdAt: ago(9 * MIN) }), mission('b', { createdAt: ago(3 * MIN) })];
+		const moved = [{ ...ms[1], status: 'active' as const, lat: 35.1, lon: -82.5 }, ms[0]];
+		expect(sortMissions(moved).map((m) => m.id)).toEqual(['a', 'b']);
+	});
+});
+
+describe('sortClosedMissions', () => {
+	it('newest close first, then id; a closed mission without a time goes last', () => {
+		const ms = [
+			mission('old', { status: 'complete', completedAt: ago(60 * MIN) }),
+			mission('none', { status: 'cancelled' }),
+			mission('b', { status: 'complete', completedAt: ago(5 * MIN) }),
+			mission('a', { status: 'cancelled', completedAt: ago(5 * MIN) })
+		];
+		expect(sortClosedMissions(ms).map((m) => m.id)).toEqual(['a', 'b', 'old', 'none']);
+	});
+});
+
+describe('groupMissions / orderMissions', () => {
+	const counts = new Map([['w-routine', 1], ['w-emerg', 2], ['done', 1]]);
+	const ms = [
+		mission('w-routine', { status: 'active', createdAt: ago(40 * MIN) }),
+		mission('done', { status: 'complete', priority: 'emergency', completedAt: ago(2 * MIN) }),
+		mission('n-routine', { createdAt: ago(20 * MIN) }),
+		mission('w-emerg', { status: 'active', priority: 'emergency', createdAt: ago(10 * MIN) }),
+		mission('n-emerg', { priority: 'emergency', createdAt: ago(1 * MIN) }),
+		mission('cx', { status: 'cancelled', completedAt: ago(1 * MIN) })
+	];
+	const count = (id: string) => counts.get(id) ?? 0;
+
+	it('groups by what the mission needs, each group in its own order', () => {
+		const g = groupMissions(ms, count);
+		expect(g.needs.map((m) => m.id)).toEqual(['n-emerg', 'n-routine']);
+		expect(g.working.map((m) => m.id)).toEqual(['w-emerg', 'w-routine']);
+		expect(g.closed.map((m) => m.id)).toEqual(['cx', 'done']);
+	});
+
+	it('the unassigned emergency comes first in the flat order', () => {
+		expect(orderMissions(ms, count).map((m) => m.id)).toEqual(['n-emerg', 'n-routine', 'w-emerg', 'w-routine', 'cx', 'done']);
+	});
+});
+
+describe('the late-rule table (owner decision Q5)', () => {
+	it('Emergency at once; Priority and Welfare after 5 min; Routine after 15', () => {
+		expect(LATE_AFTER_MS).toEqual({ emergency: 0, priority: 5 * MIN, welfare: 5 * MIN, routine: 15 * MIN });
+	});
+
+	it.each([
+		['emergency, just created', 'emergency', 0, 0, 'alert'],
+		['emergency, with a station', 'emergency', 0, 1, 'none'],
+		['priority, 4m59s', 'priority', 5 * MIN - 1000, 0, 'waiting'],
+		['priority, exactly 5m (inclusive)', 'priority', 5 * MIN, 0, 'late'],
+		['welfare, 4m', 'welfare', 4 * MIN, 0, 'waiting'],
+		['welfare, 6m', 'welfare', 6 * MIN, 0, 'late'],
+		['routine, 14m', 'routine', 14 * MIN, 0, 'waiting'],
+		['routine, exactly 15m', 'routine', 15 * MIN, 0, 'late'],
+		['routine, 3h', 'routine', 180 * MIN, 0, 'late'],
+		['unknown priority follows Routine', 'bogus', 14 * MIN, 0, 'waiting'],
+		['routine, 3h, with a station', 'routine', 180 * MIN, 2, 'none']
+	])('%s → %s', (_n, priority, age, count, want) => {
+		expect(waitLevel(mission('m', { priority, createdAt: ago(age) }), count, NOW)).toBe(want);
+	});
+
+	it('a closed mission is never waiting or late', () => {
+		expect(waitLevel(mission('m', { priority: 'emergency', status: 'complete', createdAt: ago(60 * MIN) }), 0, NOW)).toBe('none');
+		expect(waitLevel(mission('m', { status: 'cancelled', createdAt: ago(60 * MIN) }), 0, NOW)).toBe('none');
+	});
+
+	it('an unparseable created time is waiting, never late (a data problem, not an overdue job)', () => {
+		expect(waitLevel(mission('m', { priority: 'routine', createdAt: '' }), 0, NOW)).toBe('waiting');
+		expect(waitLevel(mission('m', { priority: 'emergency', createdAt: '' }), 0, NOW)).toBe('alert');
+	});
+
+	it.each([
+		['worked for 2h, unassigned 1m ago: not late', 'routine', 120 * MIN, 1 * MIN, 'waiting'],
+		['reopened 30s ago: not late', 'priority', 300 * MIN, 30_000, 'waiting'],
+		['unassigned 6m ago: priority is late', 'priority', 300 * MIN, 6 * MIN, 'late'],
+		['unassigned 16m ago: routine is late', 'routine', 20 * MIN, 16 * MIN, 'late'],
+		['reopened emergency: red at once', 'emergency', 300 * MIN, 0, 'alert']
+	])('waits from unassignedSince: %s', (_n, priority, created, since, want) => {
+		expect(waitLevel(mission('m', { priority, createdAt: ago(created), unassignedSince: ago(since) }), 0, NOW)).toBe(want);
+	});
+
+	it('an unparseable unassignedSince falls back to createdAt', () => {
+		expect(waitLevel(mission('m', { createdAt: ago(20 * MIN), unassignedSince: 'nope' }), 0, NOW)).toBe('late');
+	});
+
+	it('the clock is injected: the same mission turns late as now moves on', () => {
+		const m = mission('m', { priority: 'priority', createdAt: ago(0) });
+		expect(waitLevel(m, 0, NOW + 4 * MIN)).toBe('waiting');
+		expect(waitLevel(m, 0, NOW + 5 * MIN)).toBe('late');
+	});
+});
+
+describe('missionEdge (attention, not priority: owner decision Q7)', () => {
+	it.each([
+		['open emergency, nobody on it', { priority: 'emergency' }, 0, 0, { tone: 'alert', colorVar: '--color-error', tint: true }],
+		['emergency being worked: still red until closed', { priority: 'emergency', status: 'active' }, 2, 0, { tone: 'alert', colorVar: '--color-error', tint: true }],
+		['routine needs a station, late', {}, 0, 20 * MIN, { tone: 'caution', colorVar: '--color-warning', tint: false }],
+		['routine needs a station, not yet late', {}, 0, 3 * MIN, { tone: 'waiting', colorVar: '--mission-edge-waiting', tint: false }],
+		['welfare needs a station, 6m', { priority: 'welfare' }, 0, 6 * MIN, { tone: 'caution', colorVar: '--color-warning', tint: false }],
+		['priority, even fresh and unassigned', { priority: 'priority' }, 0, 0, { tone: 'caution', colorVar: '--color-warning', tint: false }],
+		['priority being worked: blue like any staffed row', { priority: 'priority', status: 'active' }, 1, 0, { tone: 'working', colorVar: '--mission-edge-working', tint: false }],
+		['welfare being worked', { priority: 'welfare', status: 'active' }, 1, 30 * MIN, { tone: 'working', colorVar: '--mission-edge-working', tint: false }],
+		['routine being worked', { status: 'active' }, 1, 90 * MIN, { tone: 'working', colorVar: '--mission-edge-working', tint: false }],
+		['done emergency: muted, no tint', { priority: 'emergency', status: 'complete' }, 0, 0, { tone: 'closed', colorVar: '--mission-edge-closed', tint: false }],
+		['cancelled priority', { priority: 'priority', status: 'cancelled' }, 0, 0, { tone: 'closed', colorVar: '--mission-edge-closed', tint: false }]
+	] as const)('%s', (_n, over, count, age, want) => {
+		expect(missionEdge(mission('m', { ...over, createdAt: ago(age) }), count, NOW)).toEqual(want);
+	});
+
+	it('the edge follows the wait clock, not creation: worked 2h, unassigned 1m ago is not late', () => {
+		const m = mission('m', { createdAt: ago(120 * MIN), unassignedSince: ago(1 * MIN) });
+		expect(missionEdge(m, 0, NOW).tone).toBe('waiting');
+	});
+
+	it('every edge colour is a defined token', () => {
+		const tones = [
+			missionEdge(mission('a', { priority: 'emergency' }), 0, NOW),
+			missionEdge(mission('b', { priority: 'priority' }), 0, NOW),
+			missionEdge(mission('c'), 0, NOW),
+			missionEdge(mission('d', { status: 'active' }), 1, NOW),
+			missionEdge(mission('e', { status: 'complete' }), 0, NOW)
+		];
+		for (const e of tones) expect(definedTokens.has(e.colorVar), e.colorVar).toBe(true);
+	});
+});
+
+describe('missionWhy', () => {
+	it.each([
+		['emergency, 3m', 'emergency', 3 * MIN, { tone: 'alert', text: 'Needs a station · waiting 3m', action: 'assign' }],
+		['routine, 2m: neutral until late', 'routine', 2 * MIN, { tone: 'neutral', text: 'Needs a station · waiting 2m', action: 'assign' }],
+		['routine, 3h 8m: late', 'routine', 188 * MIN, { tone: 'caution', text: 'Needs a station · waiting 3h 8m', action: 'assign' }],
+		['priority, 2h exactly', 'priority', 120 * MIN, { tone: 'caution', text: 'Needs a station · waiting 2h', action: 'assign' }],
+		['priority, under a minute', 'priority', 20_000, { tone: 'neutral', text: 'Needs a station · waiting 0m', action: 'assign' }]
+	])('%s', (_n, priority, age, want) => {
+		expect(missionWhy(mission('m', { priority, createdAt: ago(age) }), 0, NOW)).toEqual(want);
+	});
+
+	it('no why line when a station is on it or the mission is closed', () => {
+		expect(missionWhy(mission('m', { status: 'active' }), 1, NOW)).toBeNull();
+		expect(missionWhy(mission('m', { status: 'complete' }), 0, NOW)).toBeNull();
+		expect(missionWhy(mission('m', { status: 'cancelled', priority: 'emergency' }), 0, NOW)).toBeNull();
+	});
+
+	it('every why tone has a defined text token; red only for Emergency', () => {
+		for (const v of Object.values(MISSION_WHY_TEXT_VAR)) expect(definedTokens.has(v), v).toBe(true);
+		expect(MISSION_WHY_TEXT_VAR.alert).toBe('--color-error-text');
+		expect(MISSION_WHY_TEXT_VAR.caution).toBe('--color-warning');
+	});
+
+	it('counts the wait from unassignedSince when the server sent one', () => {
+		expect(missionWhy(mission('m', { createdAt: ago(188 * MIN), unassignedSince: ago(2 * MIN) }), 0, NOW)).toEqual({
+			tone: 'neutral', text: 'Needs a station · waiting 2m', action: 'assign'
+		});
+	});
+
+	it('an unparseable created time says only "Needs a station"', () => {
+		expect(missionWhy(mission('m', { createdAt: 'x' }), 0, NOW)?.text).toBe('Needs a station');
+	});
+});
+
+describe('stationSummary', () => {
+	const medic = ci('N4MED', { tacticalCall: 'Medic 1' });
+	const rest = ci('W4RST', { tacticalCall: 'Rest Stop 3' });
+	const plain = ci('KK4MOB-9');
+	const sag = ci('W4ABC-7', { tacticalCall: 'SAG 2' });
+
+	it('nobody: empty', () => {
+		expect(stationSummary([], false)).toEqual({ names: [], more: 0, text: '' });
+	});
+
+	it('general net: callsigns lead', () => {
+		expect(stationSummary([medic, plain], false)).toEqual({ names: ['N4MED', 'KK4MOB-9'], more: 0, text: 'N4MED · KK4MOB-9' });
+	});
+
+	it('ride net: the tactical call leads', () => {
+		expect(stationSummary([medic, plain], true).text).toBe('Medic 1 · KK4MOB-9');
+	});
+
+	it('past the limit the rest is "+N"', () => {
+		expect(stationSummary([medic, rest, plain, sag], true, 2)).toEqual({
+			names: ['Medic 1', 'Rest Stop 3'], more: 2, text: 'Medic 1 · Rest Stop 3 · +2'
+		});
+	});
+
+	it('default limit is three names', () => {
+		expect(stationSummary([medic, rest, plain, sag], true).text).toBe('Medic 1 · Rest Stop 3 · KK4MOB-9 · +1');
+	});
+});

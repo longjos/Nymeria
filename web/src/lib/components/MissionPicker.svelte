@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { NetMission } from '#lib/types.js';
-	import { trafficColor } from '#lib/rosterMeta.js';
+	import { trafficColor, trafficMeta, cssVar } from '#lib/rosterMeta.js';
+	import { sortMissions, missionWhy, MISSION_WHY_TEXT_VAR, NEEDS_A_STATION } from '#lib/missionRow.js';
+	import { ageClock } from '#lib/stores/clock.js';
 
 	/**
 	 * Mirror of OperatorPicker for the other direction: pick a MISSION from an
@@ -13,6 +15,7 @@
 		excludeIds = [],
 		emptyLabel = 'No available missions',
 		ariaLabel = 'Assign mission',
+		stationCount,
 		onSelect,
 		onClose
 	}: {
@@ -20,12 +23,15 @@
 		excludeIds?: string[];
 		emptyLabel?: string;
 		ariaLabel?: string;
+		/** Stations on each mission, so a row can say it needs one (missions review M30). */
+		stationCount?: (missionId: string) => number;
 		onSelect: (m: NetMission) => void;
 		onClose?: () => void;
 	} = $props();
 
 
-	const rows = $derived(missions.filter((m) => !excludeIds.includes(m.id)));
+	// The one mission order (lib/missionRow.ts): priority, oldest first, id.
+	const rows = $derived(sortMissions(missions.filter((m) => !excludeIds.includes(m.id))));
 
 	let activeIndex = $state(0);
 	let rowEls = $state<Array<HTMLButtonElement | undefined>>([]);
@@ -82,6 +88,8 @@
 	tabindex="-1"
 >
 	{#each rows as m, i (m.id)}
+		{@const pri = m.priority && m.priority !== 'routine' ? trafficMeta(m.priority) : null}
+		{@const n = stationCount?.(m.id)}
 		<button
 			type="button"
 			class="assign-option"
@@ -92,8 +100,18 @@
 			onfocus={() => (activeIndex = i)}
 			onclick={() => onSelect(m)}
 		>
-			<span class="mission-op-dot" style="background: {trafficColor(m.priority)}"></span>
-			{m.title}
+			<span class="mission-op-dot" style="background: {trafficColor(m.priority)}" aria-hidden="true"></span>
+			<span class="assign-title">{m.title}</span>
+			{#if pri}<span class="assign-pri" style="color: {cssVar(pri.textVar)}">{pri.label}</span>{/if}
+			{#if n !== undefined}
+				<!-- "Needs a station" in the Missions tab's tone: red for an Emergency, amber once late. -->
+				{@const why = n === 0 ? missionWhy(m, 0, $ageClock) : null}
+				<span
+					class="assign-meta"
+					class:assign-meta-why={!!why}
+					style={why ? `color: ${cssVar(MISSION_WHY_TEXT_VAR[why.tone])}` : undefined}
+				>{n === 0 ? NEEDS_A_STATION : `${n} station${n === 1 ? '' : 's'}`}</span>
+			{/if}
 		</button>
 	{/each}
 	{#if rows.length === 0}
@@ -147,6 +165,33 @@
 		font-size: 0.75rem;
 		color: var(--color-text-muted);
 		font-style: italic;
+	}
+
+	.assign-title {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.assign-pri,
+	.assign-meta {
+		flex-shrink: 0;
+		font-size: var(--roster-t-meta);
+		white-space: nowrap;
+	}
+
+	.assign-pri {
+		font-weight: 600;
+	}
+
+	.assign-meta {
+		color: var(--color-text-muted);
+	}
+
+	.assign-meta-why {
+		font-weight: 600;
 	}
 
 	.mission-op-dot {

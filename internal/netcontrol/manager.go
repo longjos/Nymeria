@@ -744,6 +744,9 @@ func (m *Manager) CreateMissionWithAssignees(
 		mission.Priority = TrafficRoutine
 	}
 	mission.CreatedAt = time.Now().UTC()
+	// Nobody is on it yet: it has been waiting since it was made.
+	since := mission.CreatedAt
+	mission.UnassignedSince = &since
 
 	if err := m.store.SaveNetMission(mission); err != nil {
 		return nil, nil, nil, fmt.Errorf("persist mission: %w", err)
@@ -819,14 +822,19 @@ func (m *Manager) CreateMissionWithAssignees(
 		m.emit(Event{Type: EventCheckInUpdated, Data: p.ci})
 		callsigns = append(callsigns, p.ci.Callsign)
 	}
-	// The first station on a mission starts it (owner decision Q1). Done
-	// before mission_created so the one event carries the real status.
-	if len(callsigns) > 0 && mission.Status == MissionOpen {
-		mission.Status = MissionActive
+	// The first station on a mission starts it (owner decision Q1) and
+	// ends its wait. Done before mission_created so the one event carries
+	// the real status.
+	if len(callsigns) > 0 {
+		if mission.Status == MissionOpen {
+			mission.Status = MissionActive
+		}
+		mission.UnassignedSince = nil
 		m.mu.Lock()
 		for i := range m.missions[mission.NetID] {
 			if m.missions[mission.NetID][i].ID == mission.ID {
-				m.missions[mission.NetID][i].Status = MissionActive
+				m.missions[mission.NetID][i].Status = mission.Status
+				m.missions[mission.NetID][i].UnassignedSince = nil
 			}
 		}
 		m.mu.Unlock()
@@ -900,6 +908,7 @@ func (m *Manager) UpdateMissionWithResult(mission store.NetMission) (*MissionUpd
 	from := existing.Status
 	mission.CreatedAt = existing.CreatedAt
 	mission.WorkedBy = append([]string{}, existing.WorkedBy...)
+	mission.UnassignedSince = existing.UnassignedSince
 	closing := MissionClosed(mission.Status) && !MissionClosed(from)
 	switch {
 	case closing:
@@ -919,12 +928,19 @@ func (m *Manager) UpdateMissionWithResult(mission store.NetMission) (*MissionUpd
 	// Reopening sets the status from the crew, not the request: close
 	// released everyone, so a reopen asked as "in progress" with nobody on
 	// it comes back Open, as the last station off would have left it.
+	// Its wait starts again now, not from creation.
 	if MissionClosed(from) && !MissionClosed(mission.Status) {
 		if m.missionCrewLocked(mission.NetID, mission.ID) > 0 {
 			mission.Status = MissionActive
+			mission.UnassignedSince = nil
 		} else {
 			mission.Status = MissionOpen
+			now := time.Now().UTC()
+			mission.UnassignedSince = &now
 		}
+	}
+	if MissionClosed(mission.Status) {
+		mission.UnassignedSince = nil // a closed mission is not waiting
 	}
 
 	var released []ReleasedStation
@@ -1153,10 +1169,11 @@ func (m *Manager) missionCrewLocked(netID, missionID string) int {
 // missionLifecycleLocked applies the automatic open ↔ in-progress move to
 // each named mission after its stations changed, in the given direction: on
 // lifecycleStart an open mission with a checked-in station on it starts; on
-// lifecycleSettle an in-progress one with none goes back to open. Closed
-// missions never move. Returns the missions that changed, with the status
-// each had. Caller MUST hold m.mu; commit with commitMissionLifecycle after
-// unlocking.
+// lifecycleSettle an in-progress one with none goes back to open. Whatever
+// the status, the wait clock follows the crew: the first station clears
+// UnassignedSince and the last one off stamps it now. Closed missions never
+// move. Returns the missions that changed, with the status each had. Caller
+// MUST hold m.mu; commit with commitMissionLifecycle after unlocking.
 func (m *Manager) missionLifecycleLocked(netID string, missionIDs []string, dir lifecycleDir) []missionMove {
 	var moves []missionMove
 	for _, mid := range missionIDs {
@@ -1167,12 +1184,28 @@ func (m *Manager) missionLifecycleLocked(netID string, missionIDs []string, dir 
 				continue
 			}
 			from := ms[i].Status
+			if MissionClosed(from) {
+				continue
+			}
+			changed := false
 			switch {
 			case dir == lifecycleStart && from == MissionOpen && n > 0:
 				ms[i].Status = MissionActive
+				changed = true
 			case dir == lifecycleSettle && from == MissionActive && n == 0:
 				ms[i].Status = MissionOpen
-			default:
+				changed = true
+			}
+			switch {
+			case n > 0 && ms[i].UnassignedSince != nil:
+				ms[i].UnassignedSince = nil
+				changed = true
+			case n == 0 && ms[i].UnassignedSince == nil:
+				now := time.Now().UTC()
+				ms[i].UnassignedSince = &now
+				changed = true
+			}
+			if !changed {
 				continue
 			}
 			moves = append(moves, missionMove{mission: ms[i], from: from})
@@ -1185,7 +1218,14 @@ func (m *Manager) missionLifecycleLocked(netID string, missionIDs []string, dir 
 // automatic moves, so a start or reopen is not a second line for NCS to
 // scan: " — now in progress" / " — back to open" when the line already names
 // the one mission (named), otherwise ` — "X" back to open, "Y" …`.
-func lifecycleNote(moves []missionMove, named string) string {
+func lifecycleNote(all []missionMove, named string) string {
+	// Only status moves are worth a word; a wait-clock change alone is not.
+	moves := make([]missionMove, 0, len(all))
+	for _, mv := range all {
+		if mv.mission.Status != mv.from {
+			moves = append(moves, mv)
+		}
+	}
 	if len(moves) == 0 {
 		return ""
 	}
