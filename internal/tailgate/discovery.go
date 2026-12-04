@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/narvel/nymeria/internal/store"
 )
 
 // DefaultAPIPort is Tailgate's usual plain API port (apps.md §2).
@@ -135,4 +137,40 @@ func Discover(ctx context.Context, hc *http.Client, host string, port int) (*Dis
 		return nil, fmt.Errorf("%w: apps %v", ErrOldTailgate, d.Apps)
 	}
 	return &d, nil
+}
+
+// maxWebPath bounds a board path Nymeria will link to.
+const maxWebPath = 256
+
+// validWebPath is a board path Nymeria will put in a link: absolute, at
+// most maxWebPath printable ASCII characters, no spaces or backslashes.
+func validWebPath(p string) bool {
+	if p == "" || p[0] != '/' || len(p) > maxWebPath {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] <= 0x20 || p[i] >= 0x7f || p[i] == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// BoardURL is Tailgate's own web UI, the Board, for "Open Tailgate board":
+// http://<host>:<web_port><web_path> with the host Nymeria already uses
+// (apps.md §2 at ca66b76). An older Tailgate's discovery has neither
+// field, so the API port and "/" stand in, as does any value Nymeria
+// can't use. "" when not linked.
+func BoardURL(l *store.TailgateLink) string {
+	if l == nil || l.Host == "" || !validPort(l.APIPort) {
+		return ""
+	}
+	port, path := l.WebPort, l.WebPath
+	if !validPort(port) {
+		port = l.APIPort
+	}
+	if !validWebPath(path) {
+		path = "/"
+	}
+	return APIBaseURL(l.Host, port) + path
 }

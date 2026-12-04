@@ -158,6 +158,42 @@ func TestSettingsPreviewErrors(t *testing.T) {
 	}
 }
 
+// TestSettingsStoresBoardLocation: the "Open Tailgate board" URL comes from
+// discovery's web_port and web_path (apps.md §2 at ca66b76), read at
+// look-up and kept with the link; an older Tailgate without them gets
+// api_port and "/".
+func TestSettingsStoresBoardLocation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opts tailgatetest.Options
+		want func(f *tailgatetest.Fake) string
+	}{
+		{"own web port and path", tailgatetest.Options{WebPort: 8480, WebPath: "/board/"},
+			func(f *tailgatetest.Fake) string { return "http://" + f.Host() + ":8480/board/" }},
+		{"today's default", tailgatetest.Options{},
+			func(f *tailgatetest.Fake) string { return "http://" + f.Address() + "/" }},
+		{"older tailgate", tailgatetest.Options{NoWebLocation: true},
+			func(f *tailgatetest.Fake) string { return "http://" + f.Address() + "/" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tailgatetest.New(t, tc.opts)
+			svc, _ := unlinkedService(t, nil)
+			ctx := context.Background()
+			pv, err := svc.Preview(ctx, tailgate.PreviewRequest{Address: f.Address(), Code: tailgatetest.DefaultCode})
+			if err != nil {
+				t.Fatalf("preview: %v", err)
+			}
+			if _, err := svc.ConfirmPreview(ctx, pv.PreviewID, "Maria"); err != nil {
+				t.Fatalf("confirm: %v", err)
+			}
+			if got, want := svc.BoardURL(), tc.want(f); got != want {
+				t.Errorf("BoardURL = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestSettingsWrongCode(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{})

@@ -280,6 +280,7 @@ func TestServiceBoardURL(t *testing.T) {
 		{"unlinked", false, "", 0, ""},
 		{"name", true, "tg-ride.local.mesh", 8470, "http://tg-ride.local.mesh:8470/"},
 		{"ipv6", true, "fd00::5", 9000, "http://[fd00::5]:9000/"},
+		{"web port and path", true, "tg-ride.local.mesh", 8470, "http://tg-ride.local.mesh:8480/board/"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,6 +288,9 @@ func TestServiceBoardURL(t *testing.T) {
 			if tc.linked {
 				l := seedLink(t, st)
 				l.Host, l.APIPort = tc.host, tc.port
+				if tc.name == "web port and path" {
+					l.WebPort, l.WebPath = 8480, "/board/"
+				}
 				if err := st.CreateTailgateLink(l); err != nil {
 					t.Fatal(err)
 				}

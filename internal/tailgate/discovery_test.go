@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/narvel/nymeria/internal/store"
 )
 
 func TestParseAddress(t *testing.T) {
@@ -69,6 +71,42 @@ func TestAPIBaseURL(t *testing.T) {
 	}
 }
 
+// TestBoardURL: "Open Tailgate board" is http://<host>:<web_port><web_path>
+// with the host Nymeria already uses (apps.md §2 at ca66b76). An older
+// Tailgate sends neither field: api_port and "/". A value Nymeria can't
+// use falls back the same way.
+func TestBoardURL(t *testing.T) {
+	link := func(host string, api, web int, path string) *store.TailgateLink {
+		return &store.TailgateLink{Host: host, APIPort: api, AppTLSPort: 8471, WebPort: web, WebPath: path}
+	}
+	tests := []struct {
+		name string
+		l    *store.TailgateLink
+		want string
+	}{
+		{"today's tailgate", link("tg-ride.local.mesh", 8470, 8470, "/"), "http://tg-ride.local.mesh:8470/"},
+		{"older tailgate (absent)", link("tg-ride.local.mesh", 8470, 0, ""), "http://tg-ride.local.mesh:8470/"},
+		{"own port and path", link("10.0.0.5", 8470, 8480, "/board/"), "http://10.0.0.5:8480/board/"},
+		{"ipv6 host", link("fd00::5", 8470, 8480, "/b"), "http://[fd00::5]:8480/b"},
+		{"port only", link("tg", 8470, 8480, ""), "http://tg:8480/"},
+		{"path only", link("tg", 8470, 0, "/board"), "http://tg:8470/board"},
+		{"port out of range", link("tg", 8470, 70000, "/"), "http://tg:8470/"},
+		{"path not absolute", link("tg", 8470, 8470, "board"), "http://tg:8470/"},
+		{"path with a space", link("tg", 8470, 8470, "/a b"), "http://tg:8470/"},
+		{"path with a control", link("tg", 8470, 8470, "/a\nb"), "http://tg:8470/"},
+		{"path not ascii", link("tg", 8470, 8470, "/bórd"), "http://tg:8470/"},
+		{"path too long", link("tg", 8470, 8470, "/"+strings.Repeat("a", 300)), "http://tg:8470/"},
+		{"not linked", nil, ""},
+		{"no host", link("", 8470, 8470, "/"), ""},
+		{"no api port", link("tg", 0, 0, ""), ""},
+	}
+	for _, tt := range tests {
+		if got := BoardURL(tt.l); got != tt.want {
+			t.Errorf("%s: BoardURL = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func discoveryServer(t *testing.T, status int, body string) (string, int) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +131,7 @@ func discoveryServer(t *testing.T, status int, body string) (string, int) {
 func TestDiscover(t *testing.T) {
 	const good = `{"name":"tg-ride","prefix":"445","sip_port":5062,"iax_port":4579,"api_port":8470,"version":"0.9.0",
  "fingerprint":"1FAE-2AD7","pairing":[1],"pairing_open":false,"trunk":"Pair from Connections → Other Tailgate nodes.",
- "apps":[1],"app_tls_port":8471,"apps_open":true,"future_key":{"x":1}}`
+ "apps":[1],"app_tls_port":8471,"apps_open":true,"web_port":8480,"web_path":"/board/","future_key":{"x":1}}`
 	ctx := context.Background()
 
 	host, port := discoveryServer(t, 200, good)
@@ -103,6 +141,9 @@ func TestDiscover(t *testing.T) {
 	}
 	if d.Name != "tg-ride" || d.AppTLSPort != 8471 || !d.AppsOpen || d.Version != "0.9.0" {
 		t.Errorf("discovery = %+v", d)
+	}
+	if d.WebPort != 8480 || d.WebPath != "/board/" {
+		t.Errorf("web_port/web_path = %d %q, want 8480 /board/", d.WebPort, d.WebPath)
 	}
 
 	for name, body := range map[string]string{

@@ -286,7 +286,14 @@ func TestReadHelloRejects(t *testing.T) {
 		{name: "api port 0", facts: swap(`"api_port":8470`, `"api_port":0`)},
 		{name: "tls port too big", facts: swap(`"app_tls_port":8471`, `"app_tls_port":70000`)},
 		{name: "scopes without read", facts: swap(`"scopes":["read","dial"]`, `"scopes":["dial"]`)},
-		{name: "admin scope", facts: swap(`"scopes":["read","dial"]`, `"scopes":["read","admin"]`)},
+		// Unknown scope words are ignored (apps.md §3.2 at ca66b76); a
+		// string that isn't a scope word is still refused.
+		{name: "scope not a word (upper case)", facts: swap(`"scopes":["read","dial"]`, `"scopes":["read","Dial"]`)},
+		{name: "scope not a word (space)", facts: swap(`"scopes":["read","dial"]`, `"scopes":["read","place calls"]`)},
+		{name: "scope not a word (digit first)", facts: swap(`"scopes":["read","dial"]`, `"scopes":["read","2fa"]`)},
+		{name: "scope not a word (empty)", facts: swap(`"scopes":["read","dial"]`, `"scopes":["read",""]`)},
+		{name: "scope not a word (33 chars)", facts: swap(`"scopes":["read","dial"]`, `"scopes":["read","`+strings.Repeat("a", 33)+`"]`)},
+		{name: "scope not a word (dash)", facts: swap(`"scopes":["read","dial"]`, `"scopes":["read","dial-out"]`)},
 		{name: "short pin", facts: swap(`"tls_pin":"fDPzES0wUyN54YZY2LKpNJw5zdi/jP084ENGfQMxVr8"`, `"tls_pin":"fDPz"`)},
 		{name: "version too long", facts: swap(`"version":"0.9.0"`, `"version":"`+strings.Repeat("9", 33)+`"`)},
 	}
@@ -315,6 +322,36 @@ func TestReadHelloRejects(t *testing.T) {
 	pd, _ := pr.begin()
 	if err := pd.readHello(host.helloResp(t, pd.helloReq, facts, nil), v.Inputs.Code); err != nil {
 		t.Fatalf("re-signed vector hello rejected: %v", err)
+	}
+}
+
+// TestReadHelloIgnoresUnknownScopes: a scope word Nymeria doesn't know is
+// ignored, not refused (apps.md §3.2 at ca66b76: forward compatibility).
+// Only the scopes Nymeria knows are kept.
+func TestReadHelloIgnoresUnknownScopes(t *testing.T) {
+	v := loadPairVectors(t)
+	host := newHostSide(t, v)
+	for _, tc := range []struct {
+		scopes string
+		want   string
+	}{
+		{`["read","dial","radio_relay"]`, "read,dial"},
+		{`["read","future_scope_with_many_chars_xxx"]`, "read"},
+		{`["read","admin"]`, "read"}, // Tailgate never grants it; a word Nymeria doesn't know
+		{`["z","read","positions","join"]`, "read,positions,join"},
+	} {
+		facts := strings.Replace(v.Inputs.HostFacts, `"scopes":["read","dial"]`, `"scopes":`+tc.scopes, 1)
+		pd, err := vectorPairer(t, v).begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pd.readHello(host.helloResp(t, pd.helloReq, facts, nil), v.Inputs.Code); err != nil {
+			t.Errorf("%s: readHello = %v, want accepted", tc.scopes, err)
+			continue
+		}
+		if got := strings.Join(pd.Facts.Scopes, ","); got != tc.want {
+			t.Errorf("%s: scopes = %s, want %s", tc.scopes, got, tc.want)
+		}
 	}
 }
 

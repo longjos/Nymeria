@@ -20,8 +20,10 @@ import (
 // The signed client (apps.md §5–§9). Every request reserves a fresh seq in
 // the store before it is sent, carries the Tailgate-App header and must
 // come back with a Tailgate-App-Resp MAC over the exact answer; only an
-// unsigned 401 or 410 is believed without one (and a 410 only ever sets a
-// warning). The link key never leaves this file except into HMACs.
+// unsigned 401, 410, 413 or 429 is believed without one (an unsigned 410
+// only ever sets a warning; a signed 410 that verifies means the link is
+// gone, ErrLinkRemoved). The link key never leaves this file except into
+// HMACs.
 
 // answerReadLimit caps any signed answer (apps.md §1).
 const answerReadLimit = 1 << 20
@@ -129,17 +131,30 @@ func (c *Client) baseURL(forceTLS bool) (string, bool) {
 	return BaseURL(l), UsesPlain(l)
 }
 
-// moveToTLS follows a signed 426: Tailgate does not allow plain HTTP for
-// this link, so Nymeria records that and uses the TLS port from now on.
-func (c *Client) moveToTLS(tlsPort int) {
+// moveToTLS follows a signed 426: the link is not plain on both sides, so
+// Nymeria uses the TLS port from now on. The 426 says which switch is off
+// (apps.md §4 at ca66b76) and both are stored as Tailgate has them; an
+// older Tailgate's 426 without them means Tailgate's own switch is off.
+func (c *Client) moveToTLS(e *APIError) {
 	c.mu.Lock()
-	c.hostPlain = false
-	if tlsPort > 0 && tlsPort <= 65535 {
-		c.tlsPort = tlsPort
+	host, app := false, c.appPlain
+	if e.HostAllowsPlain != nil {
+		host = *e.HostAllowsPlain
 	}
-	scopes, app, fn := append([]string{}, c.scopes...), c.appPlain, c.onFlags
+	if e.AppAllowsPlain != nil {
+		app = *e.AppAllowsPlain
+	}
+	if host && app {
+		// The 426 contradicts itself (both on): believe the refusal.
+		host = false
+	}
+	c.hostPlain, c.appPlain = host, app
+	if e.AppTLSPort > 0 && e.AppTLSPort <= 65535 {
+		c.tlsPort = e.AppTLSPort
+	}
+	scopes, fn := append([]string{}, c.scopes...), c.onFlags
 	c.mu.Unlock()
-	c.saveFlags(scopes, false, app, fn)
+	c.saveFlags(scopes, host, app, fn)
 }
 
 func (c *Client) saveFlags(scopes []string, host, app bool, fn func([]string, bool, bool)) {
@@ -201,10 +216,11 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, for
 // once; a signed 426 on the plain port → move to TLS and retry once). With
 // stream set, a verified 200 is returned with its body unread.
 //
-// Tailgate's ladder (apps.md §5.3, bebb90f): header 401 → unknown key 410
+// Tailgate's ladder (apps.md §5.3, ca66b76): header 401 → unknown key 410
 // → MAC 401 / body 413 / bad-signature 429 (all unsigned) → seq 409 stale
-// (signed) → seq stored → transport 426 (signed; the seq is used up) →
-// link rate 429 → scope 403. Every resend goes through send, which
+// (signed; a 410 instead, signed, when the link was removed meanwhile) →
+// seq stored → transport 426 (signed; the seq is used up) → link rate 429
+// → scope 403. Every resend goes through send, which
 // reserves a fresh seq, so the TLS resend after a 426 never replays the
 // seq the 426 consumed.
 func (c *Client) exchange(ctx context.Context, method, path string, body []byte, stream, forceTLS bool) (*http.Response, []byte, []byte, error) {
@@ -276,14 +292,16 @@ func (c *Client) exchange(ctx context.Context, method, path string, body []byte,
 		case http.StatusUpgradeRequired:
 			if s.plain && !retriedTLS {
 				retriedTLS = true
-				c.moveToTLS(e.AppTLSPort)
+				c.moveToTLS(e)
 				forceTLS = true
 				continue
 			}
 			e.kind = ErrEncryptedOnly
 			e.Message = encryptedOnlyCopy
 		case http.StatusGone:
-			e.kind = ErrUnlinked // the link was removed mid-request (§5.3 row 4)
+			// Signed and verified: Tailgate removed the link while checking
+			// the request (§5.3 row 4). Authentic, so the link is gone.
+			e.kind = ErrLinkRemoved
 		case http.StatusRequestEntityTooLarge:
 			e.kind = ErrRequestTooLarge
 		case http.StatusUnauthorized:

@@ -67,9 +67,26 @@ var (
 	reSID      = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
-// knownScopes are the scopes a link may hold (apps.md §10). Anything else,
-// and anything admin, fails the facts check.
+// knownScopes are the scopes Nymeria knows (apps.md §10). Tailgate never
+// grants anything admin.
 var knownScopes = []string{"read", "dial", "positions", "join"}
+
+// reScopeWord is a well-formed scope (apps.md §3.2 at ca66b76).
+var reScopeWord = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
+
+// KnownScopes keeps the scopes Nymeria knows, in order. A scope word it
+// doesn't know is ignored, never refused (apps.md §3.2 at ca66b76:
+// forward compatibility), in facts_B, the snapshot's link.scopes and link
+// frames. Never nil.
+func KnownScopes(scopes []string) []string {
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if slices.Contains(knownScopes, s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 // AppFacts is facts_A, marshalled in the contract's field order.
 type AppFacts struct {
@@ -134,19 +151,17 @@ func parseHostFacts(raw []byte) (HostFacts, error) {
 		return f, errors.New("facts: scopes lack read")
 	}
 	for _, s := range f.Scopes {
-		if !slices.Contains(knownScopes, s) {
+		if !reScopeWord.MatchString(s) {
 			return f, fmt.Errorf("facts: scope %q", s)
 		}
 	}
+	f.Scopes = KnownScopes(f.Scopes)
 	var err error
 	if f.PeerIDPub, err = decodeFixed(f.IDPub, ed25519.PublicKeySize); err != nil {
 		return f, fmt.Errorf("facts: id_pub: %w", err)
 	}
 	if f.PinBytes, err = decodeFixed(f.TLSPin, sha256.Size); err != nil {
 		return f, fmt.Errorf("facts: tls_pin: %w", err)
-	}
-	if f.Scopes == nil {
-		f.Scopes = []string{}
 	}
 	return f, nil
 }
@@ -727,6 +742,7 @@ func decodeAPIError(resp *http.Response, body []byte) *APIError {
 	var eb ErrorBody
 	if json.Unmarshal(body, &eb) == nil {
 		e.Message, e.Field, e.Todo, e.SeqIn, e.AppTLSPort = eb.Error, eb.Field, eb.Todo, eb.SeqIn, eb.AppTLSPort
+		e.TriesLeft, e.HostAllowsPlain, e.AppAllowsPlain = eb.TriesLeft, eb.HostAllowsPlain, eb.AppAllowsPlain
 	}
 	e.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
 	return e

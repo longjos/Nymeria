@@ -35,6 +35,8 @@ const tailgateDialTimeout = 10 * time.Second
 const (
 	copyLinkDown    = "Tailgate unreachable: use the radio"
 	copyRevoked     = "Tailgate doesn't know this link any more. Ask an admin to pair again."
+	copyLinkRemoved = "Tailgate removed this link. Ask an admin to pair again."
+	copyRefPending  = "Tailgate is still answering this call request: wait a moment before trying again."
 	copyCertChanged = "Tailgate's certificate changed, so Nymeria stopped using the link. Ask an admin to check it."
 	copyPBXDown     = "Tailgate's phone system is offline: use the radio net."
 	copyScope       = "Tailgate doesn't let this app ring phones. Ask the Tailgate admin."
@@ -66,18 +68,22 @@ func sessionCallsign(u *session.User) string {
 	return base
 }
 
-// dialByName is by.name for Tailgate (apps.md §8.1: 1–64 printable
-// characters): control characters dropped, whitespace collapsed, cut to 64
-// characters, and a neutral name when nothing is left.
+// dialByName is by.name for Tailgate (apps.md §8.1 at ca66b76: 1–64
+// Unicode code points, valid UTF-8, each unicode.IsPrint, not all spaces).
+// Letters with accents and combining marks are kept. Controls, format
+// characters (zero-width) and invalid UTF-8 are dropped. Any run of
+// whitespace (tab, NBSP, other Unicode spaces) becomes one ASCII space
+// between words, so no NBSP or control ever reaches Tailgate. Cut to 64
+// code points; a neutral name when nothing is left.
 func dialByName(name string) string {
 	var b strings.Builder
 	space := false
 	for _, r := range name {
 		switch {
-		case r == utf8.RuneError || r < 0x20 && !unicode.IsSpace(r) || r == 0x7f || !unicode.IsPrint(r) && !unicode.IsSpace(r):
-			continue
 		case unicode.IsSpace(r):
 			space = b.Len() > 0
+			continue
+		case r == utf8.RuneError || !unicode.IsPrint(r):
 			continue
 		}
 		if space {
@@ -235,12 +241,16 @@ func eventLabel(ev *tailgate.EventView) string {
 func (s *Server) writeDialError(w http.ResponseWriter, from, ref string, err error) {
 	var ae *tailgate.APIError
 	switch {
+	case errors.Is(err, tailgate.ErrLinkRemoved):
+		// A signed 410: Tailgate removed the link and Nymeria forgot it.
+		writeTailgateError(w, http.StatusConflict, "unlinked", copyLinkRemoved)
+	case errors.Is(err, tailgate.ErrUnlinked):
+		// An unsigned 410: a warning only, the link is kept.
+		writeTailgateError(w, http.StatusServiceUnavailable, "revoked", copyRevoked)
 	case errors.As(err, &ae):
 		s.writeDialAPIError(w, from, ae)
 	case errors.Is(err, tailgate.ErrNotLinked):
 		writeTailgateError(w, http.StatusConflict, "unlinked", "Tailgate isn't linked to Nymeria.")
-	case errors.Is(err, tailgate.ErrUnlinked):
-		writeTailgateError(w, http.StatusServiceUnavailable, "revoked", copyRevoked)
 	case errors.Is(err, tailgate.ErrPinMismatch):
 		writeTailgateError(w, http.StatusServiceUnavailable, "cert_changed", copyCertChanged)
 	case isTimeout(err):
@@ -276,9 +286,17 @@ func (s *Server) writeDialAPIError(w http.ResponseWriter, from string, ae *tailg
 	case http.StatusUnprocessableEntity:
 		writeTailgateError(w, http.StatusUnprocessableEntity, "unreachable_phone", fmt.Sprintf("Can't reach %s right now: is it switched on?", from))
 	case http.StatusTooManyRequests:
-		if s.tg.DialPendingFrom(from) {
+		// Tailgate says which 429 it is (apps.md §8.1 at ca66b76): field
+		// "ref" (this request is still being answered), field "from" (a
+		// dial from that phone, by any app, is still in progress), or no
+		// field (the per-link dial rate, or the link's request rate).
+		switch ae.Field {
+		case "ref":
+			writeTailgateError(w, http.StatusTooManyRequests, "ref_pending", copyRefPending)
+			return
+		case "from":
 			writeTailgateError(w, http.StatusTooManyRequests, "from_in_flight",
-				fmt.Sprintf("Your phone %s is still on the last call request: wait for it to finish.", from))
+				fmt.Sprintf("A call from your phone %s is still in progress: try again when it ends.", from))
 			return
 		}
 		secs := int(math.Ceil(ae.RetryAfter.Seconds()))

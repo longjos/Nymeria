@@ -610,46 +610,69 @@ func TestServiceRevokedThenRestoredIsLogged(t *testing.T) {
 	}
 }
 
-// TestServiceDialPendingFrom: Nymeria knows a phone it dialled from is
-// still on that request until the dial's final callfrom (apps.md §8.1 429
-// "a dial from from is still in progress"); refused dials never count.
-func TestServiceDialPendingFrom(t *testing.T) {
+// TestServiceSignedGoneForgetsTheLink: a signed 410 is authentic (apps.md
+// §5.3 at ca66b76): Tailgate removed the link. Nymeria forgets its side as
+// if unlinked (the identity stays) and says so, and stops asking. An
+// unsigned 410 stays a warning (TestServiceRevokedIsAWarningAndRetries).
+func TestServiceSignedGoneForgetsTheLink(t *testing.T) {
+	t.Parallel()
+	for _, via := range []string{"stream", "request"} {
+		t.Run(via, func(t *testing.T) {
+			f := tailgatetest.New(t, tailgatetest.Options{})
+			f.SetSnapshot(tailgatetest.DialableSnapshot())
+			svc, st, _ := linkedService(t, f, false, nil)
+			waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
+			f.RemoveDuringNextRequest()
+			if via == "stream" {
+				f.CloseStreams() // the reconnect's stream request gets the signed 410
+			} else {
+				_, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "Maria"}}, tailgate.DialRef{UserID: "u1", From: "2101"})
+				if !errors.Is(err, tailgate.ErrLinkRemoved) {
+					t.Fatalf("dial: err = %v, want ErrLinkRemoved", err)
+				}
+			}
+			waitFor(t, "forgotten", func() bool { return !svc.Linked() })
+			if l, _ := st.LoadTailgateLink(); l != nil {
+				t.Error("link row kept after a signed 410")
+			}
+			if seed, _ := st.LoadTailgateIdentity(); seed == nil {
+				t.Error("identity deleted")
+			}
+			if s := svc.State(); s.Link.Linked || s.Link.State != tailgate.LinkUnlinked {
+				t.Errorf("state = %+v", s.Link)
+			}
+			v := svc.Settings()
+			if v.Linked || v.Warning != "Tailgate removed this link, so Nymeria forgot it. Pair again to use Tailgate." {
+				t.Errorf("settings = linked %v warning %q", v.Linked, v.Warning)
+			}
+			reqs := len(f.Requests())
+			time.Sleep(150 * time.Millisecond)
+			if len(f.Requests()) != reqs {
+				t.Error("Nymeria kept asking after the link was removed")
+			}
+		})
+	}
+}
+
+// TestServiceDialRefRepeatKeepsTracking: a 429 "still being answered"
+// (field ref) means the first send of that ref may still dial: its
+// progress must still reach the dialler.
+func TestServiceDialRefRepeatKeepsTracking(t *testing.T) {
 	t.Parallel()
 	f := tailgatetest.New(t, tailgatetest.Options{})
 	f.SetSnapshot(tailgatetest.DialableSnapshot())
 	svc, _, _ := linkedService(t, f, false, nil)
 	waitFor(t, "hello", stateIs(svc, tailgate.LinkOK))
-	if svc.DialPendingFrom("2101") {
-		t.Fatal("pending before any dial")
-	}
 	f.DialFunc(func(tailgate.DialRequest) (int, any) {
-		return 422, map[string]string{"error": "2101 isn't registered: its phone is off or out of range.", "field": "from"}
+		return 429, map[string]string{"error": "This request is still being answered; try again shortly.", "field": "ref"}
 	})
-	by := tailgate.DialBy{Name: "Maria"}
-	if _, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: by}, tailgate.DialRef{UserID: "u1", From: "2101"}); err == nil {
-		t.Fatal("want the refusal")
+	_, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: tailgate.DialBy{Name: "Maria"}, Ref: "n-1"}, tailgate.DialRef{UserID: "u1", From: "2101"})
+	var ae *tailgate.APIError
+	if !errors.As(err, &ae) || ae.Status != 429 || ae.Field != "ref" {
+		t.Fatalf("err = %v", err)
 	}
-	if svc.DialPendingFrom("2101") {
-		t.Error("a refused dial counts as pending")
-	}
-	f.DialFunc(nil)
-	resp, err := svc.Dial(context.Background(), tailgate.DialRequest{From: "2101", To: "1012", By: by}, tailgate.DialRef{UserID: "u1", From: "2101"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !svc.DialPendingFrom("2101") || svc.DialPendingFrom("2102") {
-		t.Error("pending: want 2101 only")
-	}
-	for _, st := range []string{tailgate.CallRingingCaller, tailgate.CallCallerAnswered} {
-		f.PushCallFrom(tailgate.CallFrom{Ref: resp.Ref, State: st})
-		nextCallFrom(t, svc)
-		if !svc.DialPendingFrom("2101") {
-			t.Errorf("not pending after %s", st)
-		}
-	}
-	f.PushCallFrom(tailgate.CallFrom{Ref: resp.Ref, State: tailgate.CallBridged, CallID: "b-1"})
-	nextCallFrom(t, svc)
-	if svc.DialPendingFrom("2101") {
-		t.Error("still pending after bridged")
+	f.PushCallFrom(tailgate.CallFrom{Ref: "n-1", State: tailgate.CallRingingCaller})
+	if ev, m := nextCallFrom(t, svc); ev.UserID != "u1" || m.Ref != "n-1" {
+		t.Errorf("progress went to %q (%+v)", ev.UserID, m)
 	}
 }

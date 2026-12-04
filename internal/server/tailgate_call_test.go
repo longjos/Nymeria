@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/narvel/nymeria/internal/server/ws"
 	"github.com/narvel/nymeria/internal/session"
@@ -236,6 +238,24 @@ func TestTailgateCallErrorMapping(t *testing.T) {
 			phone: "2101", status: http.StatusForbidden, code: "scope", msg: "Tailgate doesn't let this app ring phones. Ask the Tailgate admin.", dialed: true},
 		{name: "rate", fake: func(f *tailgatetest.Fake) { f.RateLimitNext(20 * time.Second) },
 			phone: "2101", status: http.StatusTooManyRequests, code: "rate_limited", msg: "Too many calls from Nymeria in a minute: wait 20 s.", dialed: true},
+		// The dial's three 429s, told apart by field (apps.md §8.1 at ca66b76).
+		{name: "dial rate (no field)", fake: func(f *tailgatetest.Fake) {
+			f.DialFunc(func(tailgate.DialRequest) (int, any) {
+				return 429, map[string]string{"error": "Too many calls from this app; try again in a minute."}
+			})
+		}, phone: "2101", status: http.StatusTooManyRequests, code: "rate_limited", msg: "Too many calls from Nymeria in a minute: wait 60 s.", dialed: true},
+		{name: "ref still being answered", fake: func(f *tailgatetest.Fake) {
+			f.DialFunc(func(tailgate.DialRequest) (int, any) {
+				return 429, map[string]string{"error": "This request is still being answered; try again shortly.", "field": "ref"}
+			})
+		}, phone: "2101", status: http.StatusTooManyRequests, code: "ref_pending", msg: "Tailgate is still answering this call request: wait a moment before trying again.", dialed: true},
+		{name: "a call from this phone in progress", fake: func(f *tailgatetest.Fake) {
+			f.DialFunc(func(tailgate.DialRequest) (int, any) {
+				return 429, map[string]string{"error": "A call from 2101 is still in progress; try again when it ends.", "field": "from"}
+			})
+		}, phone: "2101", status: http.StatusTooManyRequests, code: "from_in_flight", msg: "A call from your phone 2101 is still in progress: try again when it ends.", dialed: true},
+		{name: "link removed (signed 410)", fake: func(f *tailgatetest.Fake) { f.RemoveDuringNextRequest() },
+			phone: "2101", status: http.StatusConflict, code: "unlinked", msg: "Tailgate removed this link. Ask an admin to pair again.", dialed: true},
 		{name: "tailgate failed", fake: func(f *tailgatetest.Fake) {
 			f.DialFunc(func(tailgate.DialRequest) (int, any) {
 				return 500, map[string]string{"error": "Tailgate couldn't place the call."}
@@ -264,24 +284,25 @@ func TestTailgateCallErrorMapping(t *testing.T) {
 	}
 }
 
+// TestTailgateCallFromInFlight: Tailgate keeps a phone in flight until its
+// dial's final callfrom and says so with field "from" (apps.md §8.1 at
+// ca66b76); Nymeria reads the field, not its own memory of the dial.
 func TestTailgateCallFromInFlight(t *testing.T) {
 	ce := newCallEnv(t, nil)
 	code, first, e := ce.call(t, ce.opTok, ce.sag2, "2101")
 	if code != http.StatusAccepted {
 		t.Fatalf("first: %d %+v", code, e)
 	}
-	// Tailgate keeps 2101 in flight until its final callfrom; Nymeria knows
-	// it placed that dial, so it says why.
 	code, _, e = ce.call(t, ce.opTok, ce.ncs, "2101")
 	if code != http.StatusTooManyRequests || e.Code != "from_in_flight" ||
-		e.Error != "Your phone 2101 is still on the last call request: wait for it to finish." {
+		e.Error != "A call from your phone 2101 is still in progress: try again when it ends." {
 		t.Errorf("second: %d %+v", code, e)
 	}
 	ce.fake.PushCallFrom(tailgate.CallFrom{Ref: first.Ref, State: tailgate.CallNoAnswer})
-	waitUntil(t, "final callfrom", func() bool { return !ce.svc.DialPendingFrom("2101") })
-	if code, _, e := ce.call(t, ce.opTok, ce.ncs, "2101"); code != http.StatusAccepted {
-		t.Errorf("after no_answer: %d %+v", code, e)
-	}
+	waitUntil(t, "no_answer reached Tailgate's side", func() bool {
+		code, _, _ := ce.call(t, ce.opTok, ce.ncs, "2101")
+		return code == http.StatusAccepted
+	})
 }
 
 func TestTailgateCallRetryAfterRefusalUsesANewRef(t *testing.T) {
@@ -296,9 +317,6 @@ func TestTailgateCallRetryAfterRefusalUsesANewRef(t *testing.T) {
 	})
 	if code, _, _ := ce.call(t, ce.opTok, ce.sag2, "2101"); code != http.StatusConflict {
 		t.Fatalf("first: %d", code)
-	}
-	if ce.svc.DialPendingFrom("2101") {
-		t.Error("a refused dial is still pending")
 	}
 	code, resp, e := ce.call(t, ce.opTok, ce.sag2, "2101")
 	if code != http.StatusAccepted {
@@ -507,7 +525,14 @@ func TestDialByName(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"Maria Lopez", "Maria Lopez"},
 		{"  Rosa\tDiaz ", "Rosa Diaz"},
-		{"José Núñez", "José Núñez"}, // printable, not only ASCII (apps.md §8.1)
+		{"José Núñez", "José Núñez"},                                     // printable, not only ASCII (apps.md §8.1)
+		{"Jose\u0301 Nu\u0303n\u0303ez", "Jose\u0301 Nu\u0303n\u0303ez"}, // combining accents are marks: kept
+		{"Maria\u00a0Lopez", "Maria Lopez"},                              // NBSP never reaches Tailgate
+		{"\u00a0Maria\u2003\u2003Lopez\u00a0", "Maria Lopez"},            // nor any other Unicode space
+		{"Ma\u200bria\u200d", "Maria"},                                   // zero-width (format) characters dropped
+		{"Maria\u0085Lopez\u2028", "Maria Lopez"},                        // C1 / line separators
+		{"\u00a0\u00a0", "Nymeria operator"},
+		{"Ana\xffMaria", "AnaMaria"}, // invalid UTF-8 dropped
 		{"A\x00B\x7fC", "ABC"},
 		{"", "Nymeria operator"},
 		{" \t ", "Nymeria operator"},
@@ -515,10 +540,30 @@ func TestDialByName(t *testing.T) {
 		{strings.Repeat("é", 80), strings.Repeat("é", 64)},
 	}
 	for _, tc := range cases {
-		if got := dialByName(tc.in); got != tc.want {
+		got := dialByName(tc.in)
+		if got != tc.want {
 			t.Errorf("dialByName(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+		if !validDialByName(got) {
+			t.Errorf("dialByName(%q) = %q breaks apps.md §8.1", tc.in, got)
+		}
 	}
+}
+
+// validDialByName is Tailgate's by.name rule (apps.md §8.1 at ca66b76):
+// valid UTF-8, 1–64 code points, each unicode.IsPrint, not all spaces.
+func validDialByName(s string) bool {
+	if !utf8.ValidString(s) || strings.TrimSpace(s) == "" {
+		return false
+	}
+	n := 0
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+		n++
+	}
+	return n >= 1 && n <= 64
 }
 
 func TestTailgateDialTimeoutKeepsTheRef(t *testing.T) {

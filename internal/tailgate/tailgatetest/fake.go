@@ -1,6 +1,6 @@
 // Package tailgatetest is a fake Tailgate node for tests: the server side
 // of tailgate-app-v1 (Tailgate docs/integration/apps.md, pinned at commit
-// bebb90f). It serves discovery and pairing on a plain "API port" and the
+// ca66b76). It serves discovery and pairing on a plain "API port" and the
 // signed /api/v1/app/* routes on both that port and a pinned TLS "app TLS
 // port", with the seq rule, signed answers, scopes, the SSE stream with
 // frame MACs, dial, transport and unlink. Seeded from the vectors its
@@ -36,6 +36,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/narvel/nymeria/internal/store"
 	"github.com/narvel/nymeria/internal/tailgate"
@@ -74,6 +76,16 @@ type Options struct {
 	PingEvery time.Duration
 	// Now is Tailgate's clock for as_of (time.Now when nil).
 	Now func() time.Time
+	// WebPort / WebPath are discovery's web_port and web_path (the API
+	// port and "/" when 0 / ""), apps.md §2 at ca66b76.
+	WebPort int
+	WebPath string
+	// NoWebLocation leaves web_port and web_path out of discovery (a
+	// Tailgate older than ca66b76).
+	NoWebLocation bool
+	// PairingNewline ends the two successful pairing answers in "\n", which
+	// real Tailgate does not do (apps.md §1): the app must hash what it got.
+	PairingNewline bool
 }
 
 // Request is one signed request the fake saw (after the MAC check).
@@ -166,6 +178,7 @@ type Fake struct {
 	skipNext     bool
 	repeatNext   bool
 	rateLimit    time.Duration
+	removeNext   bool // the next checked request finds its link removed: signed 410
 	onRequest    func(Request)
 	streamCount  int
 }
@@ -458,6 +471,12 @@ func (f *Fake) Revoke() {
 	f.closeStreamsLocked()
 }
 
+// RemoveDuringNextRequest removes the link of the next signed request
+// while it is being checked (after the MAC, before the seq is stored), so
+// that request gets a signed 410 (apps.md §5.3 row 4 at ca66b76). Later
+// requests get the usual unsigned 410.
+func (f *Fake) RemoveDuringNextRequest() { f.mu.Lock(); f.removeNext = true; f.mu.Unlock() }
+
 // Restore brings back the links Revoke removed (an admin restored the app
 // on Tailgate).
 func (f *Fake) Restore() {
@@ -747,11 +766,32 @@ func (f *Fake) discovery(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	open := f.codeLive
 	f.mu.Unlock()
-	writeJSON(w, 200, answerJSON(map[string]any{
+	d := map[string]any{
 		"name": f.opts.Name, "prefix": f.opts.Prefix, "sip_port": 5062, "iax_port": 4579, "api_port": api,
 		"version": f.opts.Version, "fingerprint": tailgate.Fingerprint(f.HostIDPub()),
 		"pairing": []int{1}, "pairing_open": false, "apps": []int{1}, "app_tls_port": tlsPort, "apps_open": open,
-	}))
+	}
+	if !f.opts.NoWebLocation {
+		// The Board: today always the API port at "/" (apps.md §2 at ca66b76).
+		webPort, webPath := f.opts.WebPort, f.opts.WebPath
+		if webPort == 0 {
+			webPort = f.APIPort()
+		}
+		if webPath == "" {
+			webPath = "/"
+		}
+		d["web_port"], d["web_path"] = webPort, webPath
+	}
+	writeJSON(w, 200, answerJSON(d))
+}
+
+// pairingAnswer is a successful hello or confirm body: the bare JSON value
+// with no trailing "\n" (apps.md §1 at ca66b76), unless PairingNewline.
+func (f *Fake) pairingAnswer(b []byte) []byte {
+	if f.opts.PairingNewline {
+		return append(b, '\n')
+	}
+	return b
 }
 
 // hostFacts is facts_B in the contract's field order.
@@ -836,7 +876,7 @@ func (f *Fake) hello(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, `{"v":1,"sid":"%s","salt":"%s","eph":"%s","n":"%s","facts":`, sid, b64.EncodeToString(salt), b64.EncodeToString(ephB), b64.EncodeToString(nB))
 	b.Write(facts)
 	fmt.Fprintf(&b, `,"sig":"%s"}`, b64.EncodeToString(sig))
-	resp := b.Bytes()
+	resp := f.pairingAnswer(b.Bytes())
 
 	f.mu.Lock()
 	sess := &pairSession{helloReq: req, helloResp: resp, commit: commit, ephPriv: priv, facts: facts}
@@ -915,14 +955,14 @@ func (f *Fake) confirm(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		if left <= 0 {
-			writeJSON(w, 400, errBody("Code used up: too many wrong tries. Show a new code.", "field", "code"))
+			writeJSON(w, 400, errBody("Code used up: too many wrong tries. Show a new code.", "field", "code", "tries_left", 0))
 			return
 		}
 		tries := "tries"
 		if left == 1 {
 			tries = "try"
 		}
-		writeJSON(w, 400, errBody(fmt.Sprintf("Code didn't match, %d %s left.", left, tries), "field", "code"))
+		writeJSON(w, 400, errBody(fmt.Sprintf("Code didn't match, %d %s left.", left, tries), "field", "code", "tries_left", left))
 		return
 	}
 	peer, err := ecdh.X25519().NewPublicKey(ephA)
@@ -948,7 +988,7 @@ func (f *Fake) confirm(w http.ResponseWriter, r *http.Request) {
 	b.WriteString(`{"v":1,"ok":true,"facts":`)
 	b.Write(final)
 	fmt.Fprintf(&b, `,"mac":"%s","sig":"%s"}`, b64.EncodeToString(respMAC), b64.EncodeToString(respSig))
-	resp := b.Bytes()
+	resp := f.pairingAnswer(b.Bytes())
 
 	f.mu.Lock()
 	f.links[hex.EncodeToString(idPub)] = &link{
@@ -1021,6 +1061,21 @@ func (f *Fake) signed(isTLS bool) http.Handler {
 		}
 		sc := &signedCall{w: w, r: r, l: l, reqMAC: h.MAC, body: body, isTLS: isTLS}
 		f.mu.Lock()
+		// The link was removed while this request was checked (between
+		// steps 2 and 4): Tailgate still has the key, so the 410 is signed.
+		if f.removeNext {
+			f.removeNext = false
+			k := hex.EncodeToString(l.idPub)
+			delete(f.links, k)
+			if s := f.streams[k]; s != nil {
+				s.close()
+				delete(f.streams, k)
+			}
+			f.reqs = append(f.reqs, Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 410})
+			f.mu.Unlock()
+			sc.json(410, errBody("unknown link"))
+			return
+		}
 		// 4. seq > seq_in (before the transport: a replay is stale on
 		// either port).
 		if h.Seq <= l.seqIn {
@@ -1038,7 +1093,8 @@ func (f *Fake) signed(isTLS bool) http.Handler {
 			f.reqs = append(f.reqs, Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 426})
 			f.mu.Unlock()
 			_, tlsPort := f.factsPorts()
-			sc.json(426, errBody("this link is encrypted", "app_tls_port", tlsPort))
+			sc.json(426, errBody("this link is encrypted", "app_tls_port", tlsPort,
+				"host_allows_plain", l.hostPlain, "app_allows_plain", l.appPlain))
 			return
 		}
 		req := Request{r.Method, r.URL.RequestURI(), h.Seq, isTLS, 0}
@@ -1155,16 +1211,23 @@ func validRef(s string) bool {
 	return true
 }
 
+// validBy is Tailgate's by check (apps.md §8.1 at ca66b76): name is 1–64
+// Unicode code points of valid UTF-8, each unicode.IsPrint (so no controls
+// and no spaces but the ASCII one), not all spaces.
 func validBy(b tailgate.DialBy) (msg string, ok bool) {
+	const badName = "by.name: 1 to 64 printable characters"
+	if !utf8.ValidString(b.Name) || strings.TrimSpace(b.Name) == "" {
+		return badName, false
+	}
 	n := 0
 	for _, c := range b.Name {
-		if c < 0x20 || c == 0x7f {
-			return "by.name: 1 to 64 printable characters", false
+		if !unicode.IsPrint(c) {
+			return badName, false
 		}
 		n++
 	}
 	if n < 1 || n > 64 {
-		return "by.name: 1 to 64 printable characters", false
+		return badName, false
 	}
 	if len(b.Callsign) > 12 {
 		return "by.callsign: up to 12 of A-Z 0-9 /", false
@@ -1236,7 +1299,7 @@ func (f *Fake) serveDial(sc *signedCall) int {
 	if f.dialPending[key] {
 		f.mu.Unlock()
 		sc.w.Header().Set("Retry-After", "1")
-		return refuse(429, tooManyCalls)
+		return refuse(429, "This request is still being answered; try again shortly.", "field", "ref")
 	}
 	f.dialPending[key] = true
 	f.mu.Unlock()
@@ -1312,7 +1375,7 @@ func (f *Fake) serveDial(sc *signedCall) int {
 		return refuse(429, tooManyCalls)
 	case inFlight:
 		sc.w.Header().Set("Retry-After", retryAfterSecs(fl.until.Sub(now)))
-		return refuse(429, tooManyCalls)
+		return refuse(429, "A call from "+req.From+" is still in progress; try again when it ends.", "field", "from")
 	}
 
 	// The dial itself: a phone on a call is busy; DialFunc scripts the

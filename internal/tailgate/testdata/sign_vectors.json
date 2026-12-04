@@ -62,6 +62,18 @@
       "mac": "9290e9b0cb2ea42bab6ed7f6a2bbb7fb34c63619c4b25fba25072f3a08d6b87f",
       "mac_b64": "kpDpsMsupCurbtf2oru3+zTGNhnEsl+6JQcvOgjWuH8",
       "header": "v=1, key=8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c, seq=5, mac=kpDpsMsupCurbtf2oru3+zTGNhnEsl+6JQcvOgjWuH8"
+    },
+    {
+      "name": "snapshot on the plain port",
+      "method": "GET",
+      "target": "/api/v1/app/snapshot",
+      "seq": 1042,
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "746761310a4745540a2f6170692f76312f6170702f736e617073686f740a313034320ae3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mac": "d62467c56ab151942b7f7a7af9ae4639101fe88b78b43cd88445f5277dc5f459",
+      "mac_b64": "1iRnxWqxUZQrf3p6+a5GORAf6It4tDzYhEX1J33F9Fk",
+      "header": "v=1, key=8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c, seq=1042, mac=1iRnxWqxUZQrf3p6+a5GORAf6It4tDzYhEX1J33F9Fk"
     }
   ],
   "responses": [
@@ -124,10 +136,10 @@
     {
       "name": "encrypted link on the plain port",
       "status": 426,
-      "req_mac": "55442aea546d629aef143fb69fc0691df031d4d3fa34591397da6c1033384cd2",
-      "body": "{\"app_tls_port\":8471,\"error\":\"this link is encrypted\"}\n",
-      "mac": "c349710ee5143275daeb85b30fb4685c1cc62cf2dd71d3f170bb5c0d057e6e3c",
-      "header": "mac=w0lxDuUUMnXa64WzD7RoXBzGLPLdcdPxcLtcDQV+bjw"
+      "req_mac": "d62467c56ab151942b7f7a7af9ae4639101fe88b78b43cd88445f5277dc5f459",
+      "body": "{\"app_allows_plain\":false,\"app_tls_port\":8471,\"error\":\"this link is encrypted\",\"host_allows_plain\":false}\n",
+      "mac": "1edabe005802d51506d6d74d417114e93bf6c645d80e9bb5ba60e90ce7a2f3a3",
+      "header": "mac=Htq+AFgC1RUG1tdNQXEU6Tv2xkXYDpu1umDpDOei86M"
     },
     {
       "name": "no dial scope",

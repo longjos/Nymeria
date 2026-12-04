@@ -456,6 +456,10 @@
 		{/if}
 	{:else if mode === 'form'}
 		<form class="tg-form" onsubmit={lookUp} novalidate>
+			{#if settings && !settings.linked && settings.warning}
+				<!-- Tailgate removed the link (a signed 410), so Nymeria forgot it. -->
+				<p class="tg-warn" role="status">{settings.warning}</p>
+			{/if}
 			<p class="tg-lede">
 				{#if repairing}
 					Pair {upperName} again with a new code.

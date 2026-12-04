@@ -202,6 +202,26 @@ describe('trayReducer: failures', () => {
 		expect(s.phase).toBe('failed');
 		expect(s.tone).toBe('warn');
 		expect(s.message).toBe('Lost track of the call to SAG 2 (Tailgate reconnected)');
+		// The dial carries on without the stream (apps.md §8.2 at ca66b76):
+		// "lost" is about the progress display, never that the call failed,
+		// and offers no retry that would ring a second call.
+		expect(s.message.toLowerCase()).not.toMatch(/fail|couldn't|could not|ended/);
+		expect(s.action).toBeNull();
+	});
+
+	it('picks the call up again when a later callfrom for the ref arrives', () => {
+		let s = run([dial, accepted, { type: 'callfrom', msg: cf('lost'), at: T0 + 1 }]);
+		s = trayReducer(s, { type: 'callfrom', msg: cf('bridged', { callId: 'b-9' }), at: T0 + 2 });
+		expect(s.phase).toBe('bridged');
+		expect(s.callId).toBe('b-9');
+		expect(s.message).toBe('Ringing SAG 2 · 1012…');
+		s = trayReducer(s, { type: 'calls', calls: [call('up')], at: T0 + 3 });
+		expect(s.phase).toBe('on_call');
+	});
+
+	it('a later ringing_caller after lost shows the phone ringing again', () => {
+		const s = run([dial, accepted, { type: 'callfrom', msg: cf('lost'), at: T0 + 1 }, { type: 'callfrom', msg: cf('ringing_caller'), at: T0 + 2 }]);
+		expect(s.phase).toBe('ringing');
 	});
 
 	it('a refusal after progress started is ignored (it was about something else)', () => {

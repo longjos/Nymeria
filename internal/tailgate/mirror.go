@@ -356,7 +356,7 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 		if lf := m.ls.LastFrameAt(); lf != nil {
 			prevLast = *lf
 		}
-		m.snap = normalizeSnapshot(*h.Snapshot)
+		m.snap = normalizeSnapshot(*h.Snapshot) // link scopes Nymeria doesn't know are dropped here
 		m.helloSeen = true
 		t := now
 		m.receivedAt = &t
@@ -462,6 +462,7 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 		}
 		if f.Link != nil {
 			l := *f.Link
+			l.Scopes = KnownScopes(l.Scopes) // unknown scopes are ignored (apps.md §3.2 at ca66b76)
 			m.snap.Link = &l
 			if m.onLink != nil {
 				fn := m.onLink
@@ -515,6 +516,12 @@ func nonNil[T any](s []T) []T {
 }
 
 func normalizeSnapshot(s Snapshot) Snapshot {
+	if s.Link != nil {
+		// link is always present at ca66b76; stay tolerant of its absence.
+		l := *s.Link
+		l.Scopes = KnownScopes(l.Scopes)
+		s.Link = &l
+	}
 	s.Roles = nonNil(s.Roles)
 	s.Presence = nonNil(s.Presence)
 	s.Calls = nonNil(s.Calls)

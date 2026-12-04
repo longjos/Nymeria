@@ -33,8 +33,13 @@ var (
 	// ErrPairingSpent: Confirm was called on a pending pairing that already
 	// ended (answered or wiped).
 	ErrPairingSpent = errors.New("tailgate: this pairing has ended; look the node up again")
-	// ErrUnlinked: unsigned 410 (warning only: it may be forged).
+	// ErrUnlinked: a 410 "unknown link". Unsigned it is a warning only (it
+	// may be forged); a signed one is also ErrLinkRemoved.
 	ErrUnlinked = errors.New("tailgate: Tailgate doesn't know this link any more")
+	// ErrLinkRemoved: a signed 410 that verified (apps.md §5.3 at ca66b76):
+	// Tailgate removed the link while checking the request, and the answer
+	// is authentic, so the link really is gone. It wraps ErrUnlinked.
+	ErrLinkRemoved = fmt.Errorf("tailgate: Tailgate removed this link: %w", ErrUnlinked)
 	// ErrUnauthorized: unsigned 401 (the client is wrong).
 	ErrUnauthorized = errors.New("tailgate: request not accepted (401)")
 	// ErrEncryptedOnly: 426 when no move to TLS is possible.
@@ -66,9 +71,16 @@ type APIError struct {
 	Todo       string
 	SeqIn      int64
 	AppTLSPort int
-	RetryAfter time.Duration
-	Signed     bool
-	kind       error
+	// TriesLeft is a wrong-code 400's tries_left (nil from an older
+	// Tailgate that only says it in the sentence).
+	TriesLeft *int
+	// HostAllowsPlain / AppAllowsPlain are a 426's switches (nil from an
+	// older Tailgate).
+	HostAllowsPlain *bool
+	AppAllowsPlain  *bool
+	RetryAfter      time.Duration
+	Signed          bool
+	kind            error
 }
 
 func (e *APIError) Error() string {

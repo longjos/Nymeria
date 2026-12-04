@@ -33,7 +33,11 @@ export interface TrayState {
 	callId: string | null;
 	/** The call has been seen in `calls` (only then can it end). */
 	seenCall: boolean;
-	/** Failed only because Tailgate answered too late: progress for `ref` may still come. */
+	/**
+	 * The outcome is not known here, not failed: Tailgate answered too late
+	 * (dial_unknown), or its stream reconnected mid-dial (lost). The dial
+	 * carries on without the stream, so progress for `ref` may still come.
+	 */
 	unknown: boolean;
 	/** When `bridged` arrived (ms), for the unseen-call safety stop. */
 	bridgedSince: number | null;
@@ -138,7 +142,7 @@ function ours(s: TrayState, msg: TailgateCallFrom): boolean {
 
 function onCallFrom(s0: TrayState, msg: TailgateCallFrom, at: number, calls?: TailgateCall[]): TrayState {
 	if (!ours(s0, msg)) return s0;
-	// dial_unknown: the dial did reach Tailgate after all; carry on from dialing.
+	// dial_unknown or lost: progress for the dial came after all; carry on from dialing.
 	const s = s0.phase === 'failed' && s0.unknown ? { ...s0, phase: 'dialing' as const, unknown: false } : s0;
 	const withRef = s.ref ? s : { ...s, ref: msg.ref };
 	switch (msg.state) {
@@ -161,8 +165,14 @@ function onCallFrom(s0: TrayState, msg: TailgateCallFrom, at: number, calls?: Ta
 			return to(withRef, 'failed', c.message, { action: c.action });
 		}
 		case 'lost':
+			// Only the progress display is lost (apps.md §8.2 at ca66b76): the
+			// dial goes on, so never say it failed, offer no retry, and pick
+			// it up again if a later callfrom for the ref arrives.
 			if (s.phase === 'bridged' || s.phase === 'on_call') return s0; // calls keeps telling us
-			return to(withRef, 'failed', `Lost track of the call to ${s.target?.roleName ?? 'the station'} (Tailgate reconnected)`, { tone: 'warn' });
+			return to(withRef, 'failed', `Lost track of the call to ${s.target?.roleName ?? 'the station'} (Tailgate reconnected)`, {
+				tone: 'warn',
+				unknown: true
+			});
 		default:
 			return s0;
 	}

@@ -98,6 +98,9 @@ type Service struct {
 	stopped  bool // Stop ran: no new previews or background work
 	// revokedLogged: the 410 line was logged and no hello has come since.
 	revokedLogged bool
+	// removed: Nymeria forgot the link after a signed 410 (Tailgate removed
+	// it); the settings say so until a link is stored again.
+	removed bool
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -166,6 +169,9 @@ func (s *Service) Reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.link, s.client = l, nil
+	if l != nil {
+		s.removed = false
+	}
 	if l == nil || s.root == nil || s.root.Err() != nil {
 		return err
 	}
@@ -284,15 +290,20 @@ func (s *Service) Linked() bool {
 	return s.link != nil
 }
 
-// BoardURL is Tailgate's web UI (its API port serves the board; the
-// contract names no board URL), or "" when not linked.
+// BoardURL is Tailgate's web UI for "Open Tailgate board" (discovery's
+// web_port and web_path, kept with the link; see BoardURL), or "" when not
+// linked.
 func (s *Service) BoardURL() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.link == nil || s.link.Host == "" || s.link.APIPort == 0 {
-		return ""
-	}
-	return APIBaseURL(s.link.Host, s.link.APIPort) + "/"
+	return BoardURL(s.link)
+}
+
+// linkRemoved reports whether Nymeria forgot the link after a signed 410.
+func (s *Service) linkRemoved() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.removed && s.link == nil
 }
 
 // TrackDial remembers a dial ref so its callfrom progress reaches the user
@@ -313,27 +324,6 @@ func (s *Service) trackDial(ref string, d DialRef) (existed bool) {
 	d.epoch = epoch
 	s.refs[ref] = d
 	return existed
-}
-
-// dialPendingWindow bounds how long a dial without a final callfrom is
-// taken as still running: Tailgate gives up 15 s after ring_timeout
-// (apps.md §8.2), and its usual ring_timeout is 30 s.
-const dialPendingWindow = 2 * time.Minute
-
-// DialPendingFrom reports whether Nymeria placed a dial from the phone
-// from that has had no final callfrom yet (Tailgate keeps from in flight
-// until then and refuses another dial from it with 429). Dials Tailgate
-// refused are never pending.
-func (s *Service) DialPendingFrom(from string) bool {
-	now := s.cfg.Clock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, d := range s.refs {
-		if d.From == from && now.Sub(d.at) < dialPendingWindow {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Service) forgetDial(ref string) {
@@ -374,17 +364,24 @@ func (s *Service) Dial(ctx context.Context, req DialRequest, meta DialRef) (*Dia
 	resp, err := c.Dial(ctx, req)
 	if err != nil {
 		var ae *APIError
-		if errors.As(err, &ae) && !earlier {
+		if errors.As(err, &ae) && !earlier && !refStillAnswered(ae) {
 			// An error answer: nothing was dialled for this ref. When an
-			// earlier send of the ref is still tracked, the refusal (e.g.
-			// 429 "still being answered") is about this retry only; the
-			// earlier dial may still ring, so its tracking stays.
+			// earlier send of the ref is still tracked, or Tailgate says it
+			// is still answering this ref (429 field ref), the refusal is
+			// about this send only; the first may still ring, so its
+			// tracking stays.
 			s.forgetDial(req.Ref)
 		}
 		s.noteClientErr(err)
 		return nil, err
 	}
 	return resp, nil
+}
+
+// refStillAnswered: Tailgate's 429 for a ref it is still answering
+// (apps.md §8.1 at ca66b76: field "ref").
+func refStillAnswered(ae *APIError) bool {
+	return ae.Status == 429 && ae.Field == "ref"
 }
 
 // Unlink tells Tailgate (best effort, bounded by HTTPTimeout) and then
@@ -435,15 +432,46 @@ func (s *Service) SetTransport(ctx context.Context, allowPlain bool) (*Transport
 }
 
 // noteClientErr applies what a request learned about the link: an
-// unsigned 410 is a warning; a pin mismatch stops the link.
+// unsigned 410 is a warning; a signed one means Tailgate removed the link;
+// a pin mismatch stops the link.
 func (s *Service) noteClientErr(err error) {
 	switch {
 	case errors.Is(err, ErrPinMismatch):
 		s.stopForPin()
 		s.cancelLoop()
+	case errors.Is(err, ErrLinkRemoved):
+		s.forgetRemoved()
 	case errors.Is(err, ErrUnlinked):
 		s.mirror.Revoke()
 	}
+}
+
+// forgetRemoved follows a signed 410 (apps.md §5.3 at ca66b76): the answer
+// is authentic, so the link really is gone on Tailgate's side. Nymeria
+// deletes its side as Unlink does (the identity, net links, associations
+// and my-phone rows are kept), stops asking, and says why in the settings.
+// Safe from the stream loop: it cancels the loop without waiting for it.
+func (s *Service) forgetRemoved() {
+	s.mu.Lock()
+	if s.link == nil {
+		s.mu.Unlock()
+		return
+	}
+	h := s.loop
+	s.loop = nil
+	s.link, s.client = nil, nil
+	s.refs = map[string]DialRef{}
+	s.calls = map[string]*trackedCall{}
+	s.removed = true
+	s.mu.Unlock()
+	if h != nil {
+		h.cancel()
+	}
+	if err := s.cfg.Store.DeleteTailgateLink(); err != nil {
+		s.cfg.Logf("tailgate: delete removed link: %v", err)
+	}
+	s.mirror.SetLinkInfo(LinkInfo{})
+	s.cfg.Logf("tailgate: Tailgate removed this link (signed 410); Nymeria forgot its side")
 }
 
 // stopForPin records that Tailgate's certificate changed: the link stops
@@ -627,8 +655,8 @@ func (s *Service) tickLoop(ctx context.Context) {
 }
 
 // streamLoop runs the source until ctx ends, reconnecting with backoff.
-// A pin mismatch stops the link (no retries); an unsigned 410 marks it
-// revoked and retries slowly (logged once until a hello, which onHello logs
+// A pin mismatch stops the link (no retries); a signed 410 forgets it; an
+// unsigned 410 marks it revoked and retries slowly (logged once until a hello, which onHello logs
 // as the link answering again); a 429 waits at least Retry-After.
 func (s *Service) streamLoop(ctx context.Context, src Source) {
 	attempt := 0
@@ -647,6 +675,9 @@ func (s *Service) streamLoop(ctx context.Context, src Source) {
 		case errors.Is(err, ErrPinMismatch):
 			s.cfg.Logf("tailgate: Tailgate's certificate changed; link stopped")
 			s.stopForPin()
+			return
+		case errors.Is(err, ErrLinkRemoved):
+			s.forgetRemoved()
 			return
 		case errors.Is(err, ErrUnlinked):
 			s.mirror.Revoke()

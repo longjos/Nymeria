@@ -41,8 +41,11 @@ const (
 	copyPairingFailed = "Tailgate's answer didn't check out, so nothing was stored. Look it up again."
 	copyTooLarge      = "Tailgate refused the request as too large."
 	copyRevoked       = "Tailgate doesn't know this link any more."
-	copyNotLinked     = "Nymeria isn't linked to a Tailgate."
-	copyBadAnswer     = "Tailgate's answer didn't check out, so Nymeria ignored it."
+	// copyLinkRemoved: a signed 410 (apps.md §5.3 at ca66b76) is authentic,
+	// so Nymeria forgot its side.
+	copyLinkRemoved = "Tailgate removed this link, so Nymeria forgot it. Pair again to use Tailgate."
+	copyNotLinked   = "Nymeria isn't linked to a Tailgate."
+	copyBadAnswer   = "Tailgate's answer didn't check out, so Nymeria ignored it."
 	// CopyPlainRefused is the notice when Nymeria allows plain HTTP but
 	// Tailgate keeps the link encrypted (#124).
 	CopyPlainRefused = "Tailgate keeps this link encrypted. Ask its admin to allow plain HTTP, or stay encrypted."
@@ -68,7 +71,17 @@ func settingsErr(status int, code, msg, field string, cause error) *SettingsErro
 
 var reTriesLeft = regexp.MustCompile(`(\d+) tr(?:y|ies) left`)
 
-// triesLeft reads the tries count from Tailgate's wrong-code sentence.
+// codeTriesLeft is a wrong-code answer's tries left: its tries_left
+// (apps.md §3.3 at ca66b76), else read from the sentence (older Tailgate).
+func codeTriesLeft(ae *APIError) (int, bool) {
+	if ae.TriesLeft != nil && *ae.TriesLeft >= 0 {
+		return *ae.TriesLeft, true
+	}
+	return triesLeft(ae.Message)
+}
+
+// triesLeft reads the tries count from Tailgate's wrong-code sentence (the
+// fallback for a Tailgate older than ca66b76, which sends no tries_left).
 func triesLeft(msg string) (int, bool) {
 	m := reTriesLeft.FindStringSubmatch(msg)
 	if m == nil {
@@ -104,8 +117,11 @@ func pairingError(err error, addr string) *SettingsError {
 	case errors.Is(err, ErrCodeClosed):
 		return settingsErr(http.StatusUnprocessableEntity, "code_expired", copyCodeExpired, "code", err)
 	case isAPI && ae.Status == http.StatusBadRequest && ae.Field == "code":
-		n, ok := triesLeft(ae.Message)
+		n, ok := codeTriesLeft(ae)
 		switch {
+		case ok && n == 0:
+			// Used up: Tailgate closed the code.
+			return settingsErr(http.StatusUnprocessableEntity, "code_expired", copyCodeExpired, "code", err)
 		case ok && n == 1:
 			return settingsErr(http.StatusUnprocessableEntity, "wrong_code", "Wrong code (1 try left). Ask for a new one if it keeps failing.", "code", err)
 		case ok && n > 1:
@@ -179,6 +195,8 @@ func linkError(err error, l *store.TailgateLink) *SettingsError {
 		return settingsErr(http.StatusConflict, "cert_changed", certChangedCopy(l), "", err)
 	case errors.Is(err, ErrEncryptedOnly):
 		return settingsErr(http.StatusConflict, "encrypted_only", CopyPlainRefused, "", err)
+	case errors.Is(err, ErrLinkRemoved):
+		return settingsErr(http.StatusGone, "removed", copyLinkRemoved, "", err)
 	case errors.Is(err, ErrUnlinked):
 		return settingsErr(http.StatusGone, "unlinked", copyRevoked, "", err)
 	case errors.Is(err, ErrUnreachable):
@@ -297,6 +315,8 @@ type preview struct {
 	pd      *Pending
 	address string // host:port as looked up
 	host    string
+	webPort int    // discovery web_port (0: not said)
+	webPath string // discovery web_path ("": not said)
 	expires time.Time
 	created time.Time
 }
@@ -319,8 +339,10 @@ func (s *Service) purgePreviewsLocked(now time.Time) {
 	}
 }
 
+// installName is facts_A.name: printable ASCII only (apps.md §8.1 at
+// ca66b76), so anything else falls back to "NYMERIA".
 func (s *Service) installName() string {
-	if s.cfg.InstallName != "" {
+	if printableASCII(s.cfg.InstallName, 1, 32) {
 		return s.cfg.InstallName
 	}
 	return "NYMERIA"
@@ -356,7 +378,8 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*PreviewView
 		return nil, pairingError(err, "")
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	if _, err := Discover(ctx, PlainHTTPClient(s.cfg.HTTPTimeout), host, port); err != nil {
+	disc, err := Discover(ctx, PlainHTTPClient(s.cfg.HTTPTimeout), host, port)
+	if err != nil {
 		return nil, pairingError(err, addr)
 	}
 	p, err := s.pairer(req.UsePlain)
@@ -374,7 +397,7 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (*PreviewView
 		return nil, settingsErr(http.StatusInternalServerError, "internal", "Nymeria couldn't start the pairing.", "", err)
 	}
 	now := s.cfg.Clock()
-	pv := &preview{pd: pd, address: addr, host: host, expires: now.Add(previewTTL), created: now}
+	pv := &preview{pd: pd, address: addr, host: host, webPort: disc.WebPort, webPath: disc.WebPath, expires: now.Add(previewTTL), created: now}
 
 	s.mu.Lock()
 	s.purgePreviewsLocked(now)
@@ -446,6 +469,7 @@ func (s *Service) ConfirmPreview(ctx context.Context, id, pairedBy string) (Sett
 		return SettingsView{}, pairingError(err, pv.address)
 	}
 	l := paired.Link(pv.address, pv.host, pairedBy, now)
+	l.WebPort, l.WebPath = pv.webPort, pv.webPath // BoardURL checks them
 	wipe(paired.LinkKey)
 	oldClient, oldLink := s.current()
 	err = s.cfg.Store.CreateTailgateLink(l)
@@ -517,6 +541,9 @@ func (s *Service) Settings() SettingsView {
 	if l == nil {
 		v.Link = LinkView{State: LinkUnlinked, Scopes: []string{}}
 		v.Event = nil
+		if s.linkRemoved() {
+			v.Warning = copyLinkRemoved
+		}
 		return v
 	}
 	paired := cp.PairedAt

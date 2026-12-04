@@ -2,6 +2,7 @@ package tailgate
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -312,6 +313,37 @@ func TestMirrorLinkFlagsHandler(t *testing.T) {
 	mustApply(t, m, TopicLink, `{"link":{"label":"NYMERIA-NCS","scopes":["read"],"transport":"tls","host_allows_plain":true,"app_allows_plain":false}}`)
 	if len(got) != 2 || len(got[1].Scopes) != 1 || !got[1].HostAllowsPlain {
 		t.Errorf("link flags = %+v", got)
+	}
+}
+
+// TestMirrorIgnoresUnknownScopes: a scope word Nymeria doesn't know, in the
+// hello snapshot's link or a link frame, is ignored (apps.md §3.2 at
+// ca66b76), never an error that drops the stream. What Nymeria shows and
+// persists is the scopes it knows.
+func TestMirrorIgnoresUnknownScopes(t *testing.T) {
+	m, _, _ := newTestMirror(t)
+	var got []SnapLink
+	m.SetLinkFlagsHandler(func(l SnapLink) { got = append(got, l) })
+	snap := `{"as_of":1764770712,"link":{"label":"NYMERIA-NCS","scopes":["read","dial","radio_relay"],"transport":"tls","host_allows_plain":false,"app_allows_plain":false},` +
+		`"node":{"name":"tg-ride","prefix":"445","pbx_up":true,"started_at":1764740000},"event":null,"roles":[],"presence":[],"calls":[],"phones":[]}`
+	mustApply(t, m, TopicHello, string(helloData(t, snap, 1000)))
+	if s := strings.Join(m.State().Link.Scopes, ","); s != "read,dial" {
+		t.Errorf("hello: scopes = %s, want read,dial", s)
+	}
+	for _, frame := range []string{
+		`{"link":{"label":"NYMERIA-NCS","scopes":["read","positions","dial","join","future_thing"],"transport":"tls","host_allows_plain":false,"app_allows_plain":false}}`,
+		`{"link":{"label":"NYMERIA-NCS","scopes":["read","Not A Scope"],"transport":"tls","host_allows_plain":false,"app_allows_plain":false}}`,
+	} {
+		if err := m.ApplyFrame(TopicLink, json.RawMessage(frame)); err != nil {
+			t.Errorf("link frame %s: %v", frame, err)
+		}
+	}
+	if s := strings.Join(m.State().Link.Scopes, ","); s != "read" {
+		t.Errorf("after link frames: scopes = %s, want read", s)
+	}
+	if len(got) != 3 || strings.Join(got[0].Scopes, ",") != "read,dial" ||
+		strings.Join(got[1].Scopes, ",") != "read,positions,dial,join" || strings.Join(got[2].Scopes, ",") != "read" {
+		t.Errorf("link flags handler got %+v", got)
 	}
 }
 

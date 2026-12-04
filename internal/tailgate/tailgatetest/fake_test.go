@@ -159,6 +159,10 @@ func TestFakeWrongCodeBurnsAfterThreeTries(t *testing.T) {
 		if !errors.As(err, &ae) || ae.Field != "code" || !strings.Contains(ae.Message, strings.Split(want, " ")[0]) {
 			t.Errorf("try %d: %v, want %q", i, err, want)
 		}
+		// tries_left carries the count (apps.md §3.3 at ca66b76).
+		if ae != nil && (ae.TriesLeft == nil || *ae.TriesLeft != 2-i) {
+			t.Errorf("try %d: tries_left %v, want %d", i, ae.TriesLeft, 2-i)
+		}
 	}
 	if _, err := p.Hello(ctx, f.APIURL(), f.Code()); err == nil {
 		t.Error("hello after the code burned should be 404")
@@ -179,5 +183,71 @@ func TestFakePairHelperAndDiscovery(t *testing.T) {
 	d, err := tailgate.Discover(context.Background(), tailgate.PlainHTTPClient(3*time.Second), f.Host(), f.APIPort())
 	if err != nil || d.AppTLSPort != f.TLSPort() || d.Fingerprint != tailgate.Fingerprint(f.HostIDPub()) {
 		t.Errorf("discover = %+v, %v", d, err)
+	}
+	// The board is on the API port at "/" today (apps.md §2 at ca66b76).
+	if d != nil && (d.WebPort != f.APIPort() || d.WebPath != "/") {
+		t.Errorf("web_port %d web_path %q, want %d /", d.WebPort, d.WebPath, f.APIPort())
+	}
+	for _, tc := range []struct {
+		opts Options
+		port int
+		path string
+	}{{Options{WebPort: 8480, WebPath: "/board/"}, 8480, "/board/"}, {Options{NoWebLocation: true}, 0, ""}} {
+		f2 := New(t, tc.opts)
+		d, err := tailgate.Discover(context.Background(), tailgate.PlainHTTPClient(3*time.Second), f2.Host(), f2.APIPort())
+		if err != nil || d.WebPort != tc.port || d.WebPath != tc.path {
+			t.Errorf("%+v: discover = %+v, %v", tc.opts, d, err)
+		}
+	}
+}
+
+// TestFakePairingAnswerBytes: a successful hello or confirm is the bare JSON
+// value; every error answer ends in "\n" (apps.md §1 at ca66b76).
+func TestFakePairingAnswerBytes(t *testing.T) {
+	f := New(t, Options{})
+	post := func(path string, body []byte) (int, []byte) {
+		t.Helper()
+		resp, err := http.Post(f.APIURL()+path, "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	id := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, 32))
+	p := &tailgate.Pairer{Identity: id, Name: "NYMERIA-TEST", Version: "test"}
+	pd, err := p.Hello(context.Background(), f.APIURL(), f.Code())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pd.Confirm(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"hello": f.LastHelloResp(), "confirm": f.LastConfirmResp()} {
+		if len(b) == 0 || b[len(b)-1] != '}' {
+			t.Errorf("%s 200 = %q, want the bare JSON value", name, b)
+		}
+	}
+	for _, path := range []string{"/api/v1/app/hello", "/api/v1/app/confirm"} {
+		status, b := post(path, []byte("{"))
+		if status < 400 || !bytes.HasSuffix(b, []byte("}\n")) {
+			t.Errorf("%s error = %d %q, want a body ending in \\n", path, status, b)
+		}
+	}
+}
+
+// TestFakePairingToleratesNewline: Nymeria hashes what arrived, so a
+// Tailgate whose pairing answers did end in "\n" still pairs.
+func TestFakePairingToleratesNewline(t *testing.T) {
+	f := New(t, Options{PairingNewline: true})
+	st := newStore(t)
+	id := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{6}, 32))
+	f.Pair(t, st, id, false)
+	if b := f.LastHelloResp(); !bytes.HasSuffix(b, []byte("}\n")) {
+		t.Errorf("hello answer %q lacks the newline the option asks for", b)
+	}
+	if !f.Linked(id.Public().(ed25519.PublicKey)) {
+		t.Error("not paired")
 	}
 }

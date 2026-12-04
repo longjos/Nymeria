@@ -71,6 +71,16 @@ describe('role status: never Ready when unknown', () => {
 		expect(s.word).toBe('Not heard');
 	});
 
+	it('as_of 0 (snapshot clock unknown) keeps Not heard (rule 12 at ca66b76: as_of ≠ 0)', () => {
+		const s = statusFromView(src({ roles: [held('2109', 0)], asOf: 0 }), '1012');
+		expect(s?.word).toBe('Not heard');
+	});
+
+	it('the fixtures cover started_at 0 (ca66b76)', () => {
+		const c = all.find((x) => x.snapshot.node?.started_at === 0);
+		expect(c?.expect).toEqual({ key: 'unknown', word: 'Not heard' });
+	});
+
 	it('now 0 (Tailgate clock unknown) keeps Not heard', () => {
 		const s = roleStatus(held(), src(), 0);
 		expect(s.word).toBe('Not heard');

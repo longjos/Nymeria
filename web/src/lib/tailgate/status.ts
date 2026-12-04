@@ -1,9 +1,10 @@
 // A role's phone status in Tailgate's own words (apps.md §7.3). A faithful
 // port of Tailgate's web/src/lib/rolestatus.ts `roleStatusWith` read
 // through web/src/lib/appsnap.ts `statusFromSnapshot` (Tailgate 843e779,
-// unchanged at bebb90f), working on Nymeria's camelCase view of the
-// snapshot. Rule order, words and the NOT_UP truthiness guard follow the
-// Tailgate code exactly; testdata/role_status_cases.json proves it.
+// unchanged at ca66b76), working on Nymeria's camelCase view of the
+// snapshot. Rule order and words follow the Tailgate code exactly;
+// testdata/role_status_cases.json (ca66b76) proves it. Rule 12 needs both
+// clocks: "Not up" only when started_at ≠ 0 and as_of ≠ 0 (apps.md §7.3).
 //
 // Differences that cannot change {key, word}:
 // - the vacancy sentence uses the snapshot's `next` (an app has no ring
@@ -104,7 +105,8 @@ function statusWith(r: TailgateRole, s: Input): PhoneStatus {
 	const p = s.presenceOf(ext);
 	if (!p || p.state === 'unknown') {
 		const from = Math.max(startedAt, s.nodeStartedAt ?? 0);
-		// Truthiness exactly as rolestatus.ts: no clock or a zero start → Not heard.
+		// Rule 12 (ca66b76): started_at ≠ 0 and as_of ≠ 0, else Not heard
+		// (rolestatus.ts's truthiness guard, which also covers null).
 		if (s.pbxUp && s.now && s.nodeStartedAt && s.now - from > NOT_UP_AFTER) {
 			return {
 				key: 'not_up',

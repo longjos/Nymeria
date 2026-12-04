@@ -142,7 +142,7 @@ func TestFakeCheckOrder(t *testing.T) {
 		{"plain refused: 426 uses up seq 5", func() rawAnswer {
 			return a.send(false, "GET", snap, 5, nil, nil)
 		}, 426, true, func(t *testing.T, r rawAnswer) {
-			want := fmt.Sprintf("{\"app_tls_port\":%d,\"error\":\"this link is encrypted\"}\n", tlsPort)
+			want := fmt.Sprintf("{\"app_allows_plain\":false,\"app_tls_port\":%d,\"error\":\"this link is encrypted\",\"host_allows_plain\":false}\n", tlsPort)
 			if string(r.body) != want {
 				t.Errorf("426 body %q, want %q", r.body, want)
 			}
@@ -266,8 +266,9 @@ func TestFakeDialRefs(t *testing.T) {
 	done := make(chan rawAnswer, 1)
 	go func() { done <- a.dial(5, dialReq("n-c", "2103")) }()
 	<-entered
-	if r := a.dial(6, dialReq("n-c", "2103")); r.status != 429 || !a.signedOK(r) {
-		t.Errorf("concurrent repeat = %d %s, want 429", r.status, r.body)
+	if r := a.dial(6, dialReq("n-c", "2103")); r.status != 429 || !a.signedOK(r) || r.hdr.Get("Retry-After") != "1" ||
+		errOf(t, r) != (tailgate.ErrorBody{Error: "This request is still being answered; try again shortly.", Field: "ref"}) {
+		t.Errorf("concurrent repeat = %d %s (Retry-After %q), want 429 field ref", r.status, r.body, r.hdr.Get("Retry-After"))
 	}
 	close(release)
 	if r := <-done; r.status != 202 {
@@ -301,7 +302,7 @@ func TestFakeDialRate(t *testing.T) {
 		t.Fatalf("dial = %d %s", r.status, r.body)
 	}
 	r := a.dial(next(), dialReq("r-0b", "2101"))
-	if r.status != 429 || errOf(t, r).Error != "Too many calls from this app; try again in a minute." || r.hdr.Get("Retry-After") == "" {
+	if r.status != 429 || errOf(t, r) != (tailgate.ErrorBody{Error: "A call from 2101 is still in progress; try again when it ends.", Field: "from"}) || r.hdr.Get("Retry-After") == "" {
 		t.Errorf("second dial from a busy phone = %d %s (Retry-After %q)", r.status, r.body, r.hdr.Get("Retry-After"))
 	}
 	f.PushCallFrom(tailgate.CallFrom{Ref: "r-0", State: tailgate.CallNoAnswer})
@@ -315,8 +316,8 @@ func TestFakeDialRate(t *testing.T) {
 		clk.add(time.Second)
 	}
 	r = a.dial(next(), dialReq("r-6", "2101"))
-	if r.status != 429 || !a.signedOK(r) {
-		t.Fatalf("7th dial in a minute = %d %s, want 429", r.status, r.body)
+	if r.status != 429 || !a.signedOK(r) || errOf(t, r) != (tailgate.ErrorBody{Error: "Too many calls from this app; try again in a minute."}) {
+		t.Fatalf("7th dial in a minute = %d %s, want 429 without a field", r.status, r.body)
 	}
 	if ra, _ := strconv.Atoi(r.hdr.Get("Retry-After")); ra < 1 || ra > 60 {
 		t.Errorf("Retry-After = %q", r.hdr.Get("Retry-After"))
@@ -344,6 +345,10 @@ func TestFakeDialChecks(t *testing.T) {
 		{"bad ref", "", dialReq("bad ref!", "2101"), nil, 400, "ref", "ref: 1 to 32 of A-Z a-z 0-9 _ -"},
 		{"bad ref before bad from", "", dialReq("", "abc"), nil, 400, "ref", "ref: 1 to 32 of A-Z a-z 0-9 _ -"},
 		{"no by.name", "", tailgate.DialRequest{From: "2101", To: "1012", Ref: "r1"}, nil, 400, "by", "by.name: 1 to 64 printable characters"},
+		{"by.name with NBSP", "", tailgate.DialRequest{From: "2101", To: "1012", Ref: "r1", By: tailgate.DialBy{Name: "Maria\u00a0Lopez"}}, nil, 400, "by", "by.name: 1 to 64 printable characters"},
+		{"by.name with a control", "", tailgate.DialRequest{From: "2101", To: "1012", Ref: "r1", By: tailgate.DialBy{Name: "Maria\tLopez"}}, nil, 400, "by", "by.name: 1 to 64 printable characters"},
+		{"by.name all spaces", "", tailgate.DialRequest{From: "2101", To: "1012", Ref: "r1", By: tailgate.DialBy{Name: "   "}}, nil, 400, "by", "by.name: 1 to 64 printable characters"},
+		{"by.name 65 characters", "", tailgate.DialRequest{From: "2101", To: "1012", Ref: "r1", By: tailgate.DialBy{Name: strings.Repeat("é", 65)}}, nil, 400, "by", "by.name: 1 to 64 printable characters"},
 		{"bad by.callsign", "", tailgate.DialRequest{From: "2101", To: "1012", Ref: "r1", By: tailgate.DialBy{Name: "M", Callsign: "kd4vvc"}}, nil, 400, "by", "by.callsign: up to 12 of A-Z 0-9 /"},
 		{"from not a number", "", dialReq("r1", "desk"), nil, 400, "from", "That isn't a phone on this node."},
 		{"from unknown", "", dialReq("r1", "2999"), nil, 400, "from", "2999 isn't a phone on this node."},
@@ -397,5 +402,40 @@ func TestFakeDialFuncAnswers(t *testing.T) {
 	r := a.dial(1, dialReq("r1", "2101"))
 	if r.status != 500 || !a.signedOK(r) || !strings.Contains(string(r.body), "couldn't place") {
 		t.Errorf("dial = %d %q", r.status, r.body)
+	}
+}
+
+// TestFakeDialAcceptsUnicodeNames: by.name is 1–64 printable Unicode code
+// points (apps.md §8.1 at ca66b76), accents included.
+func TestFakeDialAcceptsUnicodeNames(t *testing.T) {
+	f := New(t, Options{})
+	f.SetSnapshot(DialableSnapshot())
+	a := newRawApp(t, f, false)
+	for i, name := range []string{"José Núñez", "Zoë O'Brien-Łukasz", strings.Repeat("é", 64), "Jose\u0301"} {
+		req := tailgate.DialRequest{From: "2101", To: "1012", Ref: fmt.Sprintf("u-%d", i), By: tailgate.DialBy{Name: name}}
+		if r := a.dial(int64(i+1), req); r.status != 202 {
+			t.Errorf("%q: %d %s", name, r.status, r.body)
+		}
+		f.PushCallFrom(tailgate.CallFrom{Ref: req.Ref, State: tailgate.CallNoAnswer})
+	}
+}
+
+// TestFakeSignedGone: a link removed while its request is checked answers
+// a signed 410 (apps.md §5.3 row 4 at ca66b76); later requests get the
+// usual unsigned one.
+func TestFakeSignedGone(t *testing.T) {
+	f := New(t, Options{})
+	a := newRawApp(t, f, false)
+	f.RemoveDuringNextRequest()
+	r := a.send(true, "GET", "/api/v1/app/snapshot", 1, nil, nil)
+	if r.status != 410 || !a.signedOK(r) || errOf(t, r).Error != "unknown link" {
+		t.Fatalf("removed mid-request = %d %q (signed %v)", r.status, r.body, a.signedOK(r))
+	}
+	if f.Linked(a.pub()) {
+		t.Error("link kept")
+	}
+	r = a.send(true, "GET", "/api/v1/app/snapshot", 2, nil, nil)
+	if r.status != 410 || r.hdr.Get(tailgate.HeaderResponse) != "" {
+		t.Errorf("next request = %d, signed %v; want an unsigned 410", r.status, r.hdr.Get(tailgate.HeaderResponse) != "")
 	}
 }

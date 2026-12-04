@@ -7,6 +7,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -54,6 +64,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -101,6 +121,16 @@
 			"role_number": "1050",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -148,6 +178,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -209,6 +249,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -270,6 +320,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -331,6 +391,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -385,6 +455,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -439,6 +519,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -489,10 +579,84 @@
 			}
 		},
 		{
+			"name": "held, no presence row, node start time unknown (started_at 0)",
+			"role_number": "1012",
+			"snapshot": {
+				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
+				"node": {
+					"name": "tg-ride",
+					"prefix": "445",
+					"pbx_up": true,
+					"started_at": 0
+				},
+				"event": {
+					"id": 3,
+					"name": "Spring Ride 2026",
+					"short": "SPRING RIDE",
+					"active": true,
+					"day": 1,
+					"days": 2
+				},
+				"roles": [
+					{
+						"id": 12,
+						"number": "1012",
+						"name": "SAG 2",
+						"kind": "sag",
+						"lane": "SAG",
+						"priority": 0,
+						"holder": {
+							"kind": "extension",
+							"extension": "2109",
+							"operator": "Rosa Diaz",
+							"callsign": "KF4XYZ",
+							"licensed": true,
+							"since": 1764760000
+						},
+						"next": "NET CTRL 1000"
+					}
+				],
+				"presence": [],
+				"calls": [],
+				"phones": [
+					{
+						"number": "2109",
+						"name": "Rosa's phone",
+						"operator_callsign": "KF4XYZ",
+						"enabled": true
+					}
+				]
+			},
+			"expect": {
+				"key": "unknown",
+				"word": "Not heard"
+			}
+		},
+		{
 			"name": "held, phone system offline",
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -554,6 +718,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -615,6 +789,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -676,6 +860,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -754,6 +948,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -832,6 +1036,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -910,6 +1124,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -988,6 +1212,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -1042,6 +1276,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -1094,6 +1338,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -1146,6 +1400,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -1198,6 +1462,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -1250,6 +1524,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -1302,6 +1586,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",
@@ -1354,6 +1648,16 @@
 			"role_number": "1012",
 			"snapshot": {
 				"as_of": 1764770712,
+				"link": {
+					"label": "NYMERIA-NCS",
+					"scopes": [
+						"read",
+						"dial"
+					],
+					"transport": "tls",
+					"host_allows_plain": false,
+					"app_allows_plain": false
+				},
 				"node": {
 					"name": "tg-ride",
 					"prefix": "445",

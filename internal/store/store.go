@@ -872,6 +872,11 @@ type TailgateLink struct {
 	StopReason      string    `json:"stopReason"` // "" or e.g. "cert_changed"
 	PairedAt        time.Time `json:"pairedAt"`
 	PairedBy        string    `json:"pairedBy"`
+	// WebPort / WebPath: where Tailgate's own web UI (the Board) is, from
+	// discovery at pairing (tailgate-app-v1 §2). 0 / "": an older Tailgate
+	// that didn't say; the API port and "/" stand in.
+	WebPort int    `json:"webPort"`
+	WebPath string `json:"webPath"`
 }
 
 // TailgateNetLink links one net to a Tailgate event. Many nets may link to

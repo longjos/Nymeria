@@ -223,6 +223,35 @@ func TestClientUnlinkedAfterRevoke(t *testing.T) {
 	if !errors.Is(err, tailgate.ErrUnlinked) || !errors.As(err, &ae) || ae.Signed {
 		t.Errorf("err = %v, want unsigned ErrUnlinked", err)
 	}
+	// Unsigned, so it may be forged on a plain link: a warning only.
+	if errors.Is(err, tailgate.ErrLinkRemoved) {
+		t.Error("an unsigned 410 must not say the link was removed")
+	}
+}
+
+// TestClientSignedGoneIsLinkRemoved: Tailgate removed the link while it was
+// checking the request (apps.md §5.3 row 4 at ca66b76), so its 410 is
+// signed. That is authentic: the link really is gone.
+func TestClientSignedGoneIsLinkRemoved(t *testing.T) {
+	t.Parallel()
+	f := tailgatetest.New(t, tailgatetest.Options{})
+	c, _, id := pairedClient(t, f, false)
+	f.RemoveDuringNextRequest()
+	_, err := c.Snapshot(context.Background())
+	var ae *tailgate.APIError
+	if !errors.Is(err, tailgate.ErrLinkRemoved) || !errors.Is(err, tailgate.ErrUnlinked) || !errors.As(err, &ae) || !ae.Signed || ae.Status != 410 {
+		t.Errorf("err = %v, want signed ErrLinkRemoved", err)
+	}
+	if f.Linked(pubOf(id)) {
+		t.Error("the fake still holds the link")
+	}
+	// A signed 410 that doesn't verify is dropped like any bad answer.
+	st := newStore(t)
+	srv, _ := stubServer(t, 410, "{\"error\":\"unknown link\"}\n", signWrongKey)
+	c2 := tailgate.NewClient(plainLink(t, st, srv, 1), appKey(3), st, http.DefaultClient)
+	if _, err := c2.Snapshot(context.Background()); !errors.Is(err, tailgate.ErrBadResponseMAC) || errors.Is(err, tailgate.ErrUnlinked) {
+		t.Errorf("forged signed 410: err = %v, want ErrBadResponseMAC", err)
+	}
 }
 
 func TestClientPlainLinkMovesToTLSOn426(t *testing.T) {
@@ -253,8 +282,48 @@ func TestClientPlainLinkMovesToTLSOn426(t *testing.T) {
 		t.Error("client still plain after 426")
 	}
 	l, _ := st.LoadTailgateLink()
-	if l.HostAllowsPlain {
-		t.Error("HostAllowsPlain not persisted false after 426")
+	if l.HostAllowsPlain || !l.AppAllowsPlain {
+		t.Errorf("flags after 426 = host %v app %v, want the 426's false/true", l.HostAllowsPlain, l.AppAllowsPlain)
+	}
+}
+
+// TestClient426StoresTailgatesFlags: the 426 says which side keeps the link
+// encrypted (apps.md §4 at ca66b76). Nymeria stores both flags as Tailgate
+// has them; an older Tailgate's 426 without them means Tailgate's switch
+// is off.
+func TestClient426StoresTailgatesFlags(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		flags             string
+		wantHost, wantApp bool
+	}{
+		{"only the app's switch is off", `"app_allows_plain":false,"host_allows_plain":true,`, true, false},
+		{"both off", `"app_allows_plain":false,"host_allows_plain":false,`, false, false},
+		{"only tailgate's switch is off", `"app_allows_plain":true,"host_allows_plain":false,`, false, true},
+		{"older tailgate: no flags", ``, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newStore(t)
+			tlsSrv, tlsHits := stubTLSServer(t, 200, "{\"as_of\":1}\n")
+			_, tlsPort := hostPortOf(t, tlsSrv.URL)
+			srv, _ := stubServer(t, 426, fmt.Sprintf(`{%s"app_tls_port":%d,"error":"this link is encrypted"}`+"\n", tc.flags, tlsPort), signStub)
+			l := plainLink(t, st, srv, 1)
+			l.TLSPin = certPin(tlsSrv)
+			c := tailgate.NewClient(l, appKey(3), st, tailgate.NewHTTPClient(l.TLSPin, 3*time.Second))
+			var told [2]bool
+			c.OnFlags(func(_ []string, h, a bool) { told = [2]bool{h, a} })
+			if _, err := c.Snapshot(context.Background()); err != nil {
+				t.Fatalf("snapshot: %v", err)
+			}
+			if tlsHits.Load() != 1 || c.Plain() {
+				t.Errorf("tls requests %d, plain %v; want 1 and false", tlsHits.Load(), c.Plain())
+			}
+			got, _ := st.LoadTailgateLink()
+			if got.HostAllowsPlain != tc.wantHost || got.AppAllowsPlain != tc.wantApp || told != [2]bool{tc.wantHost, tc.wantApp} {
+				t.Errorf("stored host %v app %v (told %v), want %v %v", got.HostAllowsPlain, got.AppAllowsPlain, told, tc.wantHost, tc.wantApp)
+			}
+		})
 	}
 }
 
@@ -484,7 +553,11 @@ func TestClientSignedErrorAnswers(t *testing.T) {
 		{500, `{"error":"Tailgate couldn't place the call."}`, "", "Tailgate couldn't place the call.", nil},
 		{503, `{"error":"The phone system is offline: use the radio net."}`, "", "The phone system is offline: use the radio net.", nil},
 		{413, `{"error":"request too large"}`, "", "request too large", tailgate.ErrRequestTooLarge},
-		{410, `{"error":"unknown link"}`, "", "unknown link", tailgate.ErrUnlinked}, // link removed mid-request (§5.3 row 4)
+		{410, `{"error":"unknown link"}`, "", "unknown link", tailgate.ErrLinkRemoved}, // link removed mid-request (§5.3 row 4)
+		// The dial's three 429s are told apart by field (apps.md §8.1 at ca66b76).
+		{429, `{"error":"This request is still being answered; try again shortly.","field":"ref"}`, "ref", "This request is still being answered; try again shortly.", tailgate.ErrThrottled},
+		{429, `{"error":"A call from 2101 is still in progress; try again when it ends.","field":"from"}`, "from", "A call from 2101 is still in progress; try again when it ends.", tailgate.ErrThrottled},
+		{429, `{"error":"Too many calls from this app; try again in a minute."}`, "", "Too many calls from this app; try again in a minute.", tailgate.ErrThrottled},
 	}
 	st := newStore(t)
 	for _, tc := range cases {

@@ -17,7 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 31
+const currentSchemaVersion = 32
 
 // SQLiteStore implements Store using modernc.org/sqlite.
 type SQLiteStore struct {
@@ -260,6 +260,12 @@ func (s *SQLiteStore) migrate() error {
 	if version < 31 {
 		if err := s.migrateV31(); err != nil {
 			return fmt.Errorf("migrate v31: %w", err)
+		}
+	}
+
+	if version < 32 {
+		if err := s.migrateV32(); err != nil {
+			return fmt.Errorf("migrate v32: %w", err)
 		}
 	}
 
@@ -5158,6 +5164,27 @@ CREATE TABLE IF NOT EXISTS tailgate_call_log (
 	return nil
 }
 
+// migrateV32 keeps where Tailgate's web UI is (discovery web_port and
+// web_path, tailgate-app-v1 at Tailgate ca66b76) with the link, for "Open
+// Tailgate board". Zero values mean an older Tailgate that didn't say.
+func (s *SQLiteStore) migrateV32() error {
+	for _, stmt := range []string{
+		"ALTER TABLE tailgate_link ADD COLUMN web_port INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE tailgate_link ADD COLUMN web_path TEXT NOT NULL DEFAULT ''",
+	} {
+		if _, err := s.db.Exec(stmt); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("migrate v32: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 32); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
 // --- Tailgate app link CRUD (internal/tailgate) ---
 
 // LoadTailgateIdentity returns the app's ed25519 seed, nil,nil when none
@@ -5195,11 +5222,13 @@ func (s *SQLiteStore) LoadTailgateLink() (*TailgateLink, error) {
 	err := s.db.QueryRow(`
 		SELECT address, host, api_port, app_tls_port, name, prefix, version,
 		       peer_id_pub, tls_pin, link_key, check_number, scopes,
-		       host_allows_plain, app_allows_plain, seq_out, stop_reason, paired_at, paired_by
+		       host_allows_plain, app_allows_plain, seq_out, stop_reason, paired_at, paired_by,
+		       web_port, web_path
 		FROM tailgate_link WHERE id = 1`).Scan(
 		&l.Address, &l.Host, &l.APIPort, &l.AppTLSPort, &l.Name, &l.Prefix, &l.Version,
 		&l.PeerIDPub, &l.TLSPin, &l.LinkKey, &l.CheckNumber, &scopesJSON,
 		&hostPlain, &appPlain, &l.SeqOut, &l.StopReason, &pairedAt, &l.PairedBy,
+		&l.WebPort, &l.WebPath,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -5250,11 +5279,13 @@ func (s *SQLiteStore) CreateTailgateLink(l TailgateLink) error {
 		INSERT OR REPLACE INTO tailgate_link
 			(id, address, host, api_port, app_tls_port, name, prefix, version,
 			 peer_id_pub, tls_pin, link_key, check_number, scopes,
-			 host_allows_plain, app_allows_plain, seq_out, stop_reason, paired_at, paired_by)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 host_allows_plain, app_allows_plain, seq_out, stop_reason, paired_at, paired_by,
+			 web_port, web_path)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		l.Address, l.Host, l.APIPort, l.AppTLSPort, l.Name, l.Prefix, l.Version,
 		l.PeerIDPub, l.TLSPin, l.LinkKey, l.CheckNumber, scopes,
 		boolInt(l.HostAllowsPlain), boolInt(l.AppAllowsPlain), l.SeqOut, l.StopReason, l.PairedAt.UTC(), l.PairedBy,
+		l.WebPort, l.WebPath,
 	)
 	if err != nil {
 		return fmt.Errorf("create tailgate link: %w", err)

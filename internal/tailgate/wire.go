@@ -45,6 +45,10 @@ type Discovery struct {
 	Apps        []int  `json:"apps"`
 	AppTLSPort  int    `json:"app_tls_port"`
 	AppsOpen    bool   `json:"apps_open"`
+	// WebPort / WebPath: Tailgate's own web UI, the Board (apps.md §2 at
+	// ca66b76). 0 / "" from an older Tailgate: api_port and "/".
+	WebPort int    `json:"web_port"`
+	WebPath string `json:"web_path"`
 }
 
 // Snapshot is the live state (apps.md §7.1). There is no snapshot seq.
@@ -243,4 +247,10 @@ type ErrorBody struct {
 	Todo       string `json:"todo,omitempty"`
 	SeqIn      int64  `json:"seq_in,omitempty"`
 	AppTLSPort int    `json:"app_tls_port,omitempty"`
+	// TriesLeft: a wrong-code 400 (apps.md §3.3 at ca66b76); 0 = used up.
+	TriesLeft *int `json:"tries_left,omitempty"`
+	// AppAllowsPlain / HostAllowsPlain: a 426's switches (apps.md §4 at
+	// ca66b76), as Tailgate has them.
+	AppAllowsPlain  *bool `json:"app_allows_plain,omitempty"`
+	HostAllowsPlain *bool `json:"host_allows_plain,omitempty"`
 }

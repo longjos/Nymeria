@@ -27,6 +27,14 @@ func TestPairingErrorCopy(t *testing.T) {
 			http.StatusUnprocessableEntity, "wrong_code", "Wrong code (2 tries left). Ask for a new one if it keeps failing.", "code"},
 		{"wrong code, 1 left", &APIError{Status: 400, Field: "code", Message: "Code didn't match, 1 try left."},
 			http.StatusUnprocessableEntity, "wrong_code", "Wrong code (1 try left). Ask for a new one if it keeps failing.", "code"},
+		// tries_left (ca66b76) is the count; the sentence is only read when
+		// it is absent (older Tailgate).
+		{"wrong code, tries_left 2", &APIError{Status: 400, Field: "code", Message: "Code didn't match.", TriesLeft: intp(2)},
+			http.StatusUnprocessableEntity, "wrong_code", "Wrong code (2 tries left). Ask for a new one if it keeps failing.", "code"},
+		{"wrong code, tries_left 1 beats the sentence", &APIError{Status: 400, Field: "code", Message: "Code didn't match, 2 tries left.", TriesLeft: intp(1)},
+			http.StatusUnprocessableEntity, "wrong_code", "Wrong code (1 try left). Ask for a new one if it keeps failing.", "code"},
+		{"code used up, tries_left 0", &APIError{Status: 400, Field: "code", Message: "Code didn't match.", TriesLeft: intp(0)},
+			http.StatusUnprocessableEntity, "code_expired", "That code has expired or was used. Show a new one in Tailgate → Connections → Apps.", "code"},
 		{"wrong code, sentence without a count", &APIError{Status: 400, Field: "code", Message: "Code didn't match."},
 			http.StatusUnprocessableEntity, "wrong_code", "Wrong code. Ask for a new one if it keeps failing.", "code"},
 		{"code used up", &APIError{Status: 400, Field: "code", Message: "Code used up: too many wrong tries. Show a new code."},
@@ -70,6 +78,8 @@ func TestPairingErrorCopy(t *testing.T) {
 	}
 }
 
+func intp(n int) *int { return &n }
+
 func TestLinkErrorCopy(t *testing.T) {
 	tls := &store.TailgateLink{Name: "tg-ride", Host: "tg-ride.local.mesh", APIPort: 8470, AppTLSPort: 8471,
 		TLSPin: []byte{0x7C, 0x2E, 0x91, 0xAB, 1, 2}}
@@ -89,6 +99,9 @@ func TestLinkErrorCopy(t *testing.T) {
 			http.StatusConflict, "encrypted_only", "Tailgate keeps this link encrypted. Ask its admin to allow plain HTTP, or stay encrypted."},
 		{"revoked", tls, &APIError{Status: 410, Message: "unknown link", kind: ErrUnlinked},
 			http.StatusGone, "unlinked", "Tailgate doesn't know this link any more."},
+		// A signed 410 is authentic (apps.md §5.3 at ca66b76): the link is gone.
+		{"removed (signed 410)", tls, &APIError{Status: 410, Signed: true, Message: "unknown link", kind: ErrLinkRemoved},
+			http.StatusGone, "removed", "Tailgate removed this link, so Nymeria forgot it. Pair again to use Tailgate."},
 		{"unreachable on tls", tls, fmt.Errorf("%w: timeout", ErrUnreachable),
 			http.StatusBadGateway, "unreachable", "Can't reach tg-ride.local.mesh:8471."},
 		{"unreachable on plain", &plain, fmt.Errorf("%w: timeout", ErrUnreachable),

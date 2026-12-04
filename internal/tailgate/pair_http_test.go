@@ -138,10 +138,22 @@ func TestPairingErrorMapping(t *testing.T) {
 				t.Errorf("err = %#v", err)
 			}
 		}},
-		{"confirm wrong code", "confirm", 400, `{"error":"Code didn't match, 2 tries left.","field":"code"}`, "", func(t *testing.T, err error) {
+		{"confirm wrong code", "confirm", 400, `{"error":"Code didn't match, 2 tries left.","field":"code","tries_left":2}` + "\n", "", func(t *testing.T, err error) {
 			var ae *APIError
-			if !errors.As(err, &ae) || ae.Field != "code" || ae.Message != "Code didn't match, 2 tries left." {
-				t.Errorf("err = %v", err)
+			if !errors.As(err, &ae) || ae.Field != "code" || ae.Message != "Code didn't match, 2 tries left." || ae.TriesLeft == nil || *ae.TriesLeft != 2 {
+				t.Errorf("err = %v (%+v)", err, ae)
+			}
+		}},
+		{"confirm code used up", "confirm", 400, `{"error":"Code used up: too many wrong tries. Show a new code.","field":"code","tries_left":0}` + "\n", "", func(t *testing.T, err error) {
+			var ae *APIError
+			if !errors.As(err, &ae) || ae.TriesLeft == nil || *ae.TriesLeft != 0 {
+				t.Errorf("err = %v (%+v)", err, ae)
+			}
+		}},
+		{"confirm wrong code, older tailgate (no tries_left)", "confirm", 400, `{"error":"Code didn't match, 2 tries left.","field":"code"}`, "", func(t *testing.T, err error) {
+			var ae *APIError
+			if !errors.As(err, &ae) || ae.TriesLeft != nil {
+				t.Errorf("err = %v (%+v)", err, ae)
 			}
 		}},
 		{"confirm 404 session gone", "confirm", 404, `{"error":"This node isn't showing an app code."}`, "", func(t *testing.T, err error) {
