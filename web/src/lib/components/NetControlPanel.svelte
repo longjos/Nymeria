@@ -26,7 +26,8 @@
 	import { categoryMeta, isTerminalStatus } from '#lib/annotationMeta.js';
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { parseCommand, getModeIndicator, getAutocompleteContext, type ParsedCommand, type AutocompleteContext } from '#lib/commandParser.js';
-	import { showToast } from '#lib/stores/toast.js';
+	import { showToast, announce } from '#lib/stores/toast.js';
+	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS } from '#lib/rosterAction.js';
 	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
 	import { matchesMetricsFilter, sortRoster, rosterSortNow, type MetricsFilter } from '#lib/rosterOrder.js';
 	import { staleClass, ageLabel, isStaleCheckIn } from '#lib/staleness.js';
@@ -307,11 +308,6 @@
 	function closeOverflow(refocus: boolean) {
 		overflowOpenId = null;
 		if (refocus) overflowTrigger?.focus();
-	}
-
-	/** Keyboard users land on the menu's first item. */
-	function focusFirstItem(node: HTMLElement) {
-		node.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
 	}
 
 	// Outside press, Escape, scroll or resize closes the menu.
@@ -661,8 +657,7 @@
 					// Dedup: highlight existing operator instead of creating duplicate
 					const existing = findCheckInByCallsign(parsed.callsign);
 					if (existing) {
-						highlightedCheckInId = existing.id;
-						setTimeout(() => { highlightedCheckInId = null; }, 2000);
+						void flashCheckIn(existing.id);
 						pushCmdHistory(quickAddInput);
 						quickAddInput = '';
 						searchResults = [];
@@ -943,40 +938,79 @@
 		return '';
 	}
 
-	async function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus) {
-		if (!$activeNet) return;
-		try {
-			await api.updateCheckIn($activeNet.id, ci.id, { status: newStatus });
-		} catch (e) {
-			console.error('Status update failed:', e);
-		}
-	}
-
-	async function handleTrafficChange(ci: NetCheckIn, newTraffic: TrafficType) {
-		if (!$activeNet) return;
-		try {
-			await api.updateCheckIn($activeNet.id, ci.id, { traffic: newTraffic });
-		} catch (e) {
-			console.error('Traffic update failed:', e);
-		}
-	}
-
-	async function handleCategoryChange(ci: NetCheckIn, newCategory: StationCategory) {
-		if (!$activeNet) return;
-		try {
-			await api.updateCheckIn($activeNet.id, ci.id, { category: newCategory });
-		} catch (e) {
-			console.error('Category update failed:', e);
-		}
-	}
-
-	/** Check-in ids with a check-out or check-in request in flight. */
+	/** Check-in ids (and "pins") with a roster request in flight. */
 	let rosterBusy = $state<Set<string>>(new Set());
 	function setRosterBusy(id: string, on: boolean) {
 		const next = new Set(rosterBusy);
 		if (on) next.add(id);
 		else next.delete(id);
 		rosterBusy = next;
+	}
+
+	let flashTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Replay the row's highlight flash (also used by the command bar's dedup). */
+	async function flashCheckIn(id: string) {
+		if (flashTimer) clearTimeout(flashTimer);
+		// Clear first so a second flash on the same row restarts the animation.
+		highlightedCheckInId = null;
+		await tick();
+		highlightedCheckInId = id;
+		flashTimer = setTimeout(() => { highlightedCheckInId = null; }, 2000);
+	}
+
+	/** Every roster write goes through this: busy row, error toast + revert, success flash (review F9). */
+	const rosterAction = createRosterAction({
+		isBusy: (k) => rosterBusy.has(k),
+		setBusy: setRosterBusy,
+		notify: (msg, kind, duration) => showToast(msg, kind, duration),
+		flash: (k) => { if ($checkIns.some((c) => c.id === k)) void flashCheckIn(k); },
+		announce
+	});
+
+	/** "N4MED (Medic 1)" or "N4MED", for toasts and spoken confirmations. */
+	function ciLabel(ci: NetCheckIn): string {
+		return ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign;
+	}
+
+	/** Put a native select back to the stored value after a skipped or failed write. */
+	function revertSelect(el: HTMLSelectElement, value: string) {
+		return () => { el.value = value; };
+	}
+
+	function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus, el?: HTMLSelectElement) {
+		const net = $activeNet;
+		if (!net || newStatus === ci.status) return;
+		return rosterAction({
+			key: ci.id,
+			what: `change ${ci.callsign}'s status`,
+			run: () => api.updateCheckIn(net.id, ci.id, { status: newStatus }),
+			revert: el ? revertSelect(el, ci.status) : undefined,
+			okAnnounce: `${ciLabel(ci)}: ${statusLabel(newStatus)}`
+		});
+	}
+
+	function handleTrafficChange(ci: NetCheckIn, newTraffic: TrafficType, el?: HTMLSelectElement) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: ci.id,
+			what: `change ${ci.callsign}'s traffic`,
+			run: () => api.updateCheckIn(net.id, ci.id, { traffic: newTraffic }),
+			revert: el ? revertSelect(el, ci.traffic || 'none') : undefined,
+			okAnnounce: newTraffic === 'none' ? `${ciLabel(ci)}: no traffic` : `${ciLabel(ci)}: ${trafficLabel(newTraffic)} traffic`
+		});
+	}
+
+	function handleCategoryChange(ci: NetCheckIn, newCategory: StationCategory, el?: HTMLSelectElement) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: ci.id,
+			what: `change ${ci.callsign}'s category`,
+			run: () => api.updateCheckIn(net.id, ci.id, { category: newCategory }),
+			revert: el ? revertSelect(el, ci.category || 'general') : undefined,
+			okAnnounce: `${ciLabel(ci)}: ${stationCategoryMeta[newCategory]?.label ?? newCategory}`
+		});
 	}
 
 	async function handleCheckOut(ci: NetCheckIn) {
@@ -1007,24 +1041,33 @@
 		}
 	}
 
-	async function handlePinStation(callsign: string) {
-		if (!$activeNet) return;
-		try {
-			const n = await api.pinStation($activeNet.id, callsign);
-			activeNet.set(n);
-		} catch (e) {
-			console.error('Pin failed:', e);
-		}
+	/** The busy key for a station: its active check-in row, else the callsign. */
+	function pinKey(callsign: string): string {
+		return $checkIns.find((c) => c.callsign === callsign && c.status !== 'released')?.id ?? `pin:${callsign}`;
 	}
 
-	async function handleUnpinStation(callsign: string) {
-		if (!$activeNet) return;
-		try {
-			const n = await api.unpinStation($activeNet.id, callsign);
-			activeNet.set(n);
-		} catch (e) {
-			console.error('Unpin failed:', e);
-		}
+	function handlePinStation(callsign: string) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: pinKey(callsign),
+			what: `pin ${callsign}`,
+			run: () => api.pinStation(net.id, callsign),
+			onSuccess: (n) => activeNet.set(n),
+			okAnnounce: `${callsign} pinned to the strip`
+		});
+	}
+
+	function handleUnpinStation(callsign: string) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: pinKey(callsign),
+			what: `unpin ${callsign}`,
+			run: () => api.unpinStation(net.id, callsign),
+			onSuccess: (n) => activeNet.set(n),
+			okAnnounce: `${callsign} unpinned`
+		});
 	}
 
 	let dragPinCallsign = $state<string | null>(null);
@@ -1054,13 +1097,16 @@
 		pins.splice(fromIdx, 1);
 		pins.splice(toIdx, 0, dragPinCallsign);
 
-		try {
-			const n = await api.reorderPins($activeNet.id, pins);
-			activeNet.set(n);
-		} catch (e) {
-			console.error('Reorder pins failed:', e);
-		}
 		dragPinCallsign = null;
+		const netId = $activeNet.id;
+		await rosterAction({
+			key: 'pins',
+			what: 'reorder the pinned stations',
+			flash: false,
+			run: () => api.reorderPins(netId, pins),
+			onSuccess: (n) => activeNet.set(n),
+			okAnnounce: 'Pinned stations reordered'
+		});
 	}
 
 	function scrollToOperator(callsign: string) {
@@ -1076,18 +1122,21 @@
 		if (!$activeNet) return;
 		try {
 			await api.initiateRollCall($activeNet.id);
+			showToast('Roll call started.', 'info');
 		} catch (e) {
-			console.error('Roll call failed:', e);
+			showToast(actionErrorMessage('start the roll call', e), 'error', ROSTER_ERROR_TOAST_MS);
 		}
 	}
 
-	async function handleRollCallResponse(ci: NetCheckIn) {
-		if (!$activeNet) return;
-		try {
-			await api.recordRollCallResponse($activeNet.id, ci.id);
-		} catch (e) {
-			console.error('Roll call response failed:', e);
-		}
+	function handleRollCallResponse(ci: NetCheckIn) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: ci.id,
+			what: `record ${ci.callsign}'s roll-call response`,
+			run: () => api.recordRollCallResponse(net.id, ci.id),
+			okAnnounce: `${ciLabel(ci)} responded to roll call`
+		});
 	}
 
 	function requestCloseNet() {
@@ -1237,9 +1286,11 @@
 	 * move between items and wrap, Home/End jump to the ends, and only the
 	 * active item is tabbable (roving tabindex) so Tab leaves the menu rather
 	 * than walking it. Escape and outside-press dismissal stay with the panel's
-	 * own handlers, which also return focus to the invoking control.
+	 * own handlers, which also return focus to the invoking control. When Tab
+	 * (or anything else) moves focus somewhere other than the menu or its
+	 * trigger, `onLeave` closes it so no menu is left open detached from focus.
 	 */
-	function menuNav(node: HTMLElement) {
+	function menuNav(node: HTMLElement, opts?: { onLeave?: () => void; trigger?: () => Element | null | undefined }) {
 		const items = () =>
 			Array.from(node.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'));
 
@@ -1276,11 +1327,21 @@
 			}
 		}
 
+		function onFocusout(e: FocusEvent) {
+			const to = e.relatedTarget as Node | null;
+			// null: focus left the page or went to no element; outside-press
+			// handling owns that case.
+			if (!to || node.contains(to) || opts?.trigger?.()?.contains(to)) return;
+			opts?.onLeave?.();
+		}
+
 		node.addEventListener('keydown', onKeydown);
+		node.addEventListener('focusout', onFocusout);
 		activate(0);
 		return {
 			destroy() {
 				node.removeEventListener('keydown', onKeydown);
+				node.removeEventListener('focusout', onFocusout);
 			}
 		};
 	}
@@ -2089,31 +2150,47 @@
 		}
 	}
 
-	// Roster-side wrapper: the chip strip is keyed by (checkIn, mission).
-	const handleUnassignMission = (ciId: string, missionId: string) => unassignOperator(missionId, ciId);
+	// Roster-side wrapper: the chip strip is keyed by (checkIn, mission), and the
+	// row goes busy and flashes like every other roster action.
+	function handleUnassignMission(ci: NetCheckIn, missionId: string) {
+		const net = $activeNet;
+		if (!net) return;
+		const title = $missions.find((m) => m.id === missionId)?.title ?? 'the mission';
+		return rosterAction({
+			key: ci.id,
+			what: `unassign ${ci.callsign} from ${title}`,
+			run: () => api.unassignMissionOperator(net.id, missionId, ci.id),
+			okAnnounce: `${ciLabel(ci)} unassigned from ${title}`
+		});
+	}
 
 	function toggleDeviceList(ciId: string) {
 		expandedDeviceId = expandedDeviceId === ciId ? null : ciId;
 		addDeviceCallsign = '';
 	}
 
-	async function handleAddTrackedStation(ciId: string) {
-		if (!$activeNet || !addDeviceCallsign.trim()) return;
-		try {
-			await api.addTrackedStation($activeNet.id, ciId, addDeviceCallsign.trim().toUpperCase());
-			addDeviceCallsign = '';
-		} catch (e) {
-			console.error('Add tracked station failed:', e);
-		}
+	function handleAddTrackedStation(ciId: string) {
+		const net = $activeNet;
+		const dev = addDeviceCallsign.trim().toUpperCase();
+		if (!net || !dev) return;
+		return rosterAction({
+			key: ciId,
+			what: `track ${dev}`,
+			run: () => api.addTrackedStation(net.id, ciId, dev),
+			onSuccess: () => { addDeviceCallsign = ''; },
+			okAnnounce: `Now tracking ${dev}`
+		});
 	}
 
-	async function handleRemoveTrackedStation(ciId: string, callsign: string) {
-		if (!$activeNet) return;
-		try {
-			await api.removeTrackedStation($activeNet.id, ciId, callsign);
-		} catch (e) {
-			console.error('Remove tracked station failed:', e);
-		}
+	function handleRemoveTrackedStation(ciId: string, callsign: string) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: ciId,
+			what: `stop tracking ${callsign}`,
+			run: () => api.removeTrackedStation(net.id, ciId, callsign),
+			okAnnounce: `Stopped tracking ${callsign}`
+		});
 	}
 
 	function openNoteComposer(opts: { checkInId?: string; missionId?: string }) {
@@ -2134,8 +2211,10 @@
 		noteSeverity = 'info';
 	}
 
+	let noteSaving = $state(false);
 	async function handleAddNote() {
-		if (!$activeNet || !noteContent.trim()) return;
+		if (!$activeNet || !noteContent.trim() || noteSaving) return;
+		noteSaving = true;
 		try {
 			const note = await api.addNetNote($activeNet.id, {
 				checkInId: noteCheckInId ?? undefined,
@@ -2145,9 +2224,15 @@
 				severity: noteSeverity,
 			});
 			notes.update((list) => [...list, note]);
+			const ciId = noteCheckInId;
 			closeNoteComposer();
+			showToast('Note saved.', 'success');
+			if (ciId) void flashCheckIn(ciId);
 		} catch (e) {
-			console.error('Add note failed:', e);
+			// The composer stays open with the text, so nothing typed is lost.
+			showToast(actionErrorMessage('save the note', e), 'error', ROSTER_ERROR_TOAST_MS);
+		} finally {
+			noteSaving = false;
 		}
 	}
 
@@ -2470,8 +2555,9 @@
 			notes.update((list) =>
 				list.map((n) => (n.id === noteId ? updated : n))
 			);
+			announce(updated.pinned ? 'Note pinned' : 'Note unpinned');
 		} catch (e) {
-			console.error('Toggle pin failed:', e);
+			showToast(actionErrorMessage('change the note pin', e), 'error', ROSTER_ERROR_TOAST_MS);
 		}
 	}
 
@@ -2682,6 +2768,8 @@
 			     Tab-reachable buttons. The two menus below do implement the
 			     menu contract (see menuNav). -->
 			<div class="header-actions" role="group" aria-label="Net actions">
+				<!-- Roll call and notes are Operator writes; Observers keep the ⋯ menu. -->
+				{#if $canOperate}
 				<button class="action-btn labelled" onclick={handleRollCall} title="Roll Call" aria-label="Start roll call">
 					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 						<path d="M1 8h3l2-5 3 10 2-5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -2696,6 +2784,7 @@
 					</svg>
 					<span class="action-text">Log Note</span>
 				</button>
+				{/if}
 
 				<button
 					class="action-btn more-btn"
@@ -2728,7 +2817,7 @@
 				data-blocks-escape="true"
 				style="top:{popTop}px; left:{popLeft}px"
 				use:topLayer
-				use:menuNav
+				use:menuNav={{ onLeave: closePopovers, trigger: () => (lifecycleOpen ? stateChipEl : moreBtnEl) }}
 			>
 				<div class="pop-meta">
 					<span class="pop-name">{$activeNet.name}</span>
@@ -2754,7 +2843,7 @@
 				data-blocks-escape="true"
 				style="top:{popTop}px; left:{popLeft}px"
 				use:topLayer
-				use:menuNav
+				use:menuNav={{ onLeave: closePopovers, trigger: () => (lifecycleOpen ? stateChipEl : moreBtnEl) }}
 			>
 				<button
 					class="pop-row"
@@ -2974,24 +3063,26 @@
 				<!-- Category filter chips -->
 				{#if $categoryCounts.size > 1 || ($categoryCounts.size === 1 && !$categoryCounts.has('general'))}
 					<div class="category-chips">
-						<button class="cat-chip" class:active={categoryFilter === null}
+						<button class="cat-chip" class:active={categoryFilter === null} aria-pressed={categoryFilter === null}
 							onclick={() => { categoryFilter = null; }}>
 							All
 						</button>
 						{#each [...$categoryCounts.entries()].sort((a, b) => a[0].localeCompare(b[0])) as [cat, count]}
 							{@const meta = stationCategoryMeta[cat]}
-							<button class="cat-chip" class:active={categoryFilter === cat}
+							<button class="cat-chip" class:active={categoryFilter === cat} aria-pressed={categoryFilter === cat} aria-label="{meta.label}: {count}"
 								style="--cat-chip-color: {meta.color}"
 								onclick={() => { categoryFilter = categoryFilter === cat ? null : cat; currentTab = 'roster'; }}>
 								{meta.short} <span class="cat-chip-count">{count}</span>
 							</button>
 						{/each}
 						{#if categoryFilter}
-							<button class="cat-chip-clear" onclick={() => (categoryFilter = null)} title="Clear category filter">&times;</button>
+							<button class="cat-chip-clear" onclick={() => (categoryFilter = null)} title="Clear category filter" aria-label="Clear category filter">&times;</button>
 						{/if}
 					</div>
 				{/if}
-				<!-- Command Palette (Enhanced Quick Add) -->
+				<!-- Command Palette (Enhanced Quick Add). Every command writes, so
+				     Observers get a one-line explanation instead (review F13). -->
+				{#if $canOperate}
 				<div class="quick-add">
 					<div class="quick-add-wrap">
 						{#if cmdModeLabel}
@@ -3003,6 +3094,7 @@
 							bind:value={quickAddInput}
 							oninput={handleQuickAddInput}
 							onkeydown={handleCmdKeydown}
+							aria-label="Roster command: check in or command a station"
 							placeholder="KD7BBC R medical  ·  KD7BBC assigned  ·  mission Search Grid A"
 							class="quick-add-input"
 						/>
@@ -3061,6 +3153,10 @@
 					{/if}
 				</div>
 
+				{:else if $activeNet}
+					<p class="roster-readonly">View only. Sign in as an operator to check stations in or change the roster.</p>
+				{/if}
+
 				<!-- Pinned/urgent notes banner -->
 				{#if $pinnedNotes.length > 0}
 					<div class="pinned-banner">
@@ -3071,7 +3167,9 @@
 								<span class="pinned-cat" style="background: {pnCat?.color ?? 'var(--color-tag-neutral)'}">{pn.category}</span>
 								<span class="pinned-text">{pn.content}</span>
 								<span class="pinned-age">{timeAgo(pn.createdAt)}</span>
-								<button class="pinned-remove" title="Unpin" onclick={() => handleTogglePin(pn.id)}>✕</button>
+								{#if $canOperate}
+									<button class="pinned-remove" title="Unpin note" aria-label="Unpin note: {pn.content}" onclick={() => handleTogglePin(pn.id)}>✕</button>
+								{/if}
 							</div>
 						{/each}
 					</div>
@@ -3083,28 +3181,36 @@
 						{#each $pinnedCheckIns as pci (pci.callsign)}
 							{@const isStale = isStaleCheckIn(pci, $ageClock)}
 							{@const isUrgent = pci.status === 'missing' || pci.traffic === 'emergency'}
+							<!-- The chip is a group of two real buttons (go to the row, unpin), so
+							     Enter and Space both work and no button nests in another (F14).
+							     Dragging to reorder is an Operator write. -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
 							<div
 								class="pin-chip"
-								role="button"
-								tabindex="0"
 								class:pin-stale={isStale && !isUrgent}
 								class:pin-urgent={isUrgent}
-								draggable="true"
-								ondragstart={(e) => onPinDragStart(e, pci.callsign)}
+								class:pin-busy={rosterBusy.has(pci.id) || rosterBusy.has('pins')}
+								draggable={$canOperate ? 'true' : 'false'}
+								ondragstart={(e) => { if ($canOperate) onPinDragStart(e, pci.callsign); }}
 								ondragover={onPinDragOver}
 								ondrop={(e) => onPinDrop(e, pci.callsign)}
-								onclick={() => scrollToOperator(pci.callsign)}
-								onkeydown={(e) => { if (e.key === 'Enter') scrollToOperator(pci.callsign); }}
-								title="{pci.callsign} — {statusLabel(pci.status)} — click to scroll"
 							>
-								<span class="pin-dot" style="background: {statusColor(pci.status)}"></span>
-								<span class="pin-call">{pci.callsign}</span>
-								{#if pci.tacticalCall}
-									<span class="pin-tactical">{pci.tacticalCall}</span>
+								<button
+									class="pin-chip-main"
+									aria-label="Go to {pci.callsign}{pci.tacticalCall ? ` (${pci.tacticalCall})` : ''}, {statusLabel(pci.status)}, heard {ageLabel(pci.lastHeard, $ageClock)}"
+									title="{pci.callsign} — {statusLabel(pci.status)} — go to row"
+									onclick={() => scrollToOperator(pci.callsign)}
+								>
+									<span class="pin-dot" style="background: {statusColor(pci.status)}" aria-hidden="true"></span>
+									<span class="pin-call">{pci.callsign}</span>
+									{#if pci.tacticalCall}
+										<span class="pin-tactical">{pci.tacticalCall}</span>
+									{/if}
+									<span class="pin-age {staleClass(pci.lastHeard, $ageClock)}">{ageLabel(pci.lastHeard, $ageClock)}</span>
+								</button>
+								{#if $canOperate}
+									<button class="pin-remove" title="Unpin {pci.callsign}" aria-label="Unpin {pci.callsign}" aria-disabled={rosterBusy.has(pci.id)} onclick={() => handleUnpinStation(pci.callsign)}>✕</button>
 								{/if}
-								<span class="pin-age {staleClass(pci.lastHeard, $ageClock)}">{ageLabel(pci.lastHeard, $ageClock)}</span>
-								<button class="pin-remove" title="Unpin" onclick={(e) => { e.stopPropagation(); handleUnpinStation(pci.callsign); }}>✕</button>
 							</div>
 						{/each}
 					</div>
@@ -3116,7 +3222,7 @@
 						{@const phone = $phoneBook.forCheckIn(ci.id)}
 						{@const phoneHolder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
 						{@const phoneFallback = phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
-						<div class="operator-card" data-callsign={ci.callsign} class:released={ci.status === 'released'} class:highlighted={highlightedCheckInId === ci.id} class:mission-highlighted={$highlightedCheckIns.has(ci.id)}>
+						<div class="operator-card" data-callsign={ci.callsign} aria-busy={rosterBusy.has(ci.id)} class:busy={rosterBusy.has(ci.id)} class:released={ci.status === 'released'} class:highlighted={highlightedCheckInId === ci.id} class:mission-highlighted={$highlightedCheckIns.has(ci.id)}>
 							<div class="op-status-bar" class:wx-warning={$weatherCheckInIds.has(ci.id)} style="background: {statusColor(ci.status)}"></div>
 							<div class="op-main">
 								<div class="op-header">
@@ -3140,10 +3246,10 @@
 										{/if}
 									{/if}
 									{#if ci.trackedStations?.length > 0}
-										<button class="device-badge" onclick={() => toggleDeviceList(ci.id)}>{ci.trackedStations.length} dev</button>
+										<button class="device-badge" aria-label="{ci.trackedStations.length} tracked device{ci.trackedStations.length === 1 ? '' : 's'} for {ci.callsign}" aria-expanded={expandedDeviceId === ci.id} onclick={() => toggleDeviceList(ci.id)}>{ci.trackedStations.length} dev</button>
 									{/if}
 									{#if ci.traffic && ci.traffic !== 'none'}
-										<span class="traffic-badge" style="background: {trafficColor(ci.traffic)}" title="{trafficLabel(ci.traffic)} traffic">{trafficMeta(ci.traffic).code}</span>
+										<span class="traffic-badge" style="background: {trafficColor(ci.traffic)}" title="{trafficLabel(ci.traffic)} traffic"><span aria-hidden="true">{trafficMeta(ci.traffic).code}</span><span class="sr-live">{trafficLabel(ci.traffic)} traffic</span></span>
 									{/if}
 									<!-- A checked-out station has left the net: its "Checked out HH:MM" line says when, and a ticking age would read OVERDUE. -->
 									{#if ci.status !== 'released'}
@@ -3165,18 +3271,20 @@
 								{/if}
 								<div class="op-position">
 									{#if ci.lat != null && ci.lon != null}
-										<button class="pos-flyto" onclick={() => onFlyTo?.(ci.lat!, ci.lon!)}>
-											📍 {ci.lat!.toFixed(4)}, {ci.lon!.toFixed(4)}
+										<button class="pos-flyto" aria-label="Show {ci.callsign} on the map ({ci.lat!.toFixed(4)}, {ci.lon!.toFixed(4)})" onclick={() => onFlyTo?.(ci.lat!, ci.lon!)}>
+											<span aria-hidden="true">📍</span> {ci.lat!.toFixed(4)}, {ci.lon!.toFixed(4)}
 										</button>
-										{#if ci.source === 'voice'}
-											<button class="pos-place-btn" title="Update position"
+										{#if ci.source === 'voice' && $canOperate}
+											<button class="pos-place-btn" title="Update position" aria-label="Update {ci.callsign}'s position on the map"
 												onclick={() => onPlaceOperator?.(ci.id, ci.callsign)}>⊕</button>
 										{/if}
-									{:else}
-										<button class="pos-place-btn pos-no-position"
+									{:else if $canOperate}
+										<button class="pos-place-btn pos-no-position" aria-label="Place {ci.callsign} on the map"
 											onclick={() => onPlaceOperator?.(ci.id, ci.callsign)}>
-											📍 Place on map
+											<span aria-hidden="true">📍</span> Place on map
 										</button>
+									{:else}
+										<span class="pos-none">No position</span>
 									{/if}
 								</div>
 								{#if ci.missionIds?.length > 0}
@@ -3194,7 +3302,9 @@
 												>
 													<span class="mission-chip-dot"></span>
 													<span class="mission-chip-title">{linkedMission.title}</span>
-													<button class="mission-chip-remove" title="Unassign mission" aria-label="Unassign {linkedMission.title}" onclick={(e) => { e.stopPropagation(); handleUnassignMission(ci.id, mid); }}>✕</button>
+													{#if $canOperate}
+														<button class="mission-chip-remove" title="Unassign mission" aria-label="Unassign {ci.callsign} from {linkedMission.title}" aria-disabled={rosterBusy.has(ci.id)} onclick={(e) => { e.stopPropagation(); handleUnassignMission(ci, mid); }}>✕</button>
+													{/if}
 												</div>
 										{/if}
 									{/each}
@@ -3203,7 +3313,9 @@
 								{#if ci.missedRollCalls > 0}
 									<div class="missed-badge">
 										<span>Missed {ci.missedRollCalls} roll call{ci.missedRollCalls > 1 ? 's' : ''}</span>
-										<button class="rollcall-respond-btn" onclick={() => handleRollCallResponse(ci)} title="Mark as responded">Responded</button>
+										{#if $canOperate}
+											<button class="rollcall-respond-btn" aria-label="Mark {ci.callsign} as responded to roll call" aria-disabled={rosterBusy.has(ci.id)} onclick={() => handleRollCallResponse(ci)}>Responded</button>
+										{/if}
 									</div>
 								{/if}
 								<!-- Inline note preview -->
@@ -3211,7 +3323,7 @@
 									{@const ciNotes = $notesByCheckIn.get(ci.id)!}
 									{@const latest = ciNotes[0]}
 									{@const catMeta = noteCategoryMeta[latest.category as NoteCategory]}
-									<button class="note-preview" onclick={() => { expandedNotesCheckInId = expandedNotesCheckInId === ci.id ? null : ci.id; }}>
+									<button class="note-preview" aria-expanded={expandedNotesCheckInId === ci.id} aria-label="{ciNotes.length} note{ciNotes.length === 1 ? '' : 's'} for {ci.callsign}. Latest, {latest.category}: {latest.content}" onclick={() => { expandedNotesCheckInId = expandedNotesCheckInId === ci.id ? null : ci.id; }}>
 										<span class="note-preview-cat" style="background: {catMeta?.color ?? 'var(--color-tag-neutral)'}">{latest.category}</span>
 										<span class="note-preview-text">{latest.content}</span>
 										{#if ciNotes.length > 1}
@@ -3224,18 +3336,29 @@
 							{#if ci.status === 'released'}
 							<div class="op-action-bar op-action-bar--out">
 								<span class="bar-out-label">{checkedOutLabel(ci)}</span>
-								{#if canCheckBackIn(ci, $checkIns)}
-									<button class="bar-btn bar-btn--checkin" aria-label="Check {ci.callsign} back in" disabled={rosterBusy.has(ci.id)} onclick={() => handleReCheckIn(ci)}>
+								{#if $canOperate && canCheckBackIn(ci, $checkIns)}
+									<button class="bar-btn bar-btn--checkin" aria-label="Check {ci.callsign} back in" aria-disabled={rosterBusy.has(ci.id)} onclick={() => handleReCheckIn(ci)}>
 										{rosterBusy.has(ci.id) ? 'Checking in…' : 'Check back in'}
 									</button>
+								{/if}
+							</div>
+							{:else if !$canOperate}
+							<!-- Observers read the roster; every write needs Operator (review F13). -->
+							<div class="op-action-bar op-action-bar--readonly">
+								<span class="bar-status-text"><span class="bar-status-dot" style="background: {statusColor(ci.status)}" aria-hidden="true"></span>{statusLabel(ci.status)}</span>
+								{#if phone}
+									<!-- Call explains why it is unavailable to an Observer. -->
+									<div class="bar-actions"><CallButton chip={phone} netId={$activeNet?.id ?? ''} /></div>
 								{/if}
 							</div>
 							{:else}
 							<div class="op-action-bar">
 								<select
 									class="bar-select"
+									aria-label="Status for {ci.callsign}"
 									value={ci.status}
-									onchange={(e) => handleStatusChange(ci, (e.target as HTMLSelectElement).value as OperatorStatus)}
+									aria-disabled={rosterBusy.has(ci.id)}
+									onchange={(e) => { const el = e.currentTarget as HTMLSelectElement; void handleStatusChange(ci, el.value as OperatorStatus, el); }}
 								>
 									{#each ROSTER_STATUSES as st (st)}
 										<option value={st}>{statusLabel(st)}</option>
@@ -3243,18 +3366,21 @@
 								</select>
 								<select
 									class="bar-select"
+									aria-label="Traffic for {ci.callsign}"
 									value={ci.traffic || 'none'}
-									onchange={(e) => handleTrafficChange(ci, (e.target as HTMLSelectElement).value as TrafficType)}
+									aria-disabled={rosterBusy.has(ci.id)}
+									onchange={(e) => { const el = e.currentTarget as HTMLSelectElement; void handleTrafficChange(ci, el.value as TrafficType, el); }}
 								>
 									{#each TRAFFIC_TYPES as tt (tt)}
-										<!-- "none" keeps its old placeholder wording until the row rebuild (review F6). -->
-										<option value={tt}>{tt === 'none' ? 'Traffic' : trafficLabel(tt)}</option>
+										<option value={tt}>{tt === 'none' ? 'No traffic' : trafficLabel(tt)}</option>
 									{/each}
 								</select>
 								<select
 									class="bar-select"
+									aria-label="Category for {ci.callsign}"
 									value={ci.category || 'general'}
-									onchange={(e) => handleCategoryChange(ci, (e.target as HTMLSelectElement).value as StationCategory)}
+									aria-disabled={rosterBusy.has(ci.id)}
+									onchange={(e) => { const el = e.currentTarget as HTMLSelectElement; void handleCategoryChange(ci, el.value as StationCategory, el); }}
 								>
 									{#each Object.entries(stationCategoryMeta) as [key, meta]}
 										<option value={key}>{meta.label}</option>
@@ -3269,26 +3395,26 @@
 										<span aria-hidden="true">✉</span><span class="bar-btn-word">&nbsp;{phoneFallback.to}</span>
 									</button>
 								{/if}
-								<button class="bar-btn" class:active={assigningCheckInId === ci.id} aria-expanded={assigningCheckInId === ci.id} title="Assign Mission" onclick={() => { assigningCheckInId = assigningCheckInId === ci.id ? null : ci.id; }}>Assign</button>
-								<button class="bar-btn" title="Note" onclick={() => { if (noteCheckInId === ci.id) { closeNoteComposer(); } else { openNoteComposer({ checkInId: ci.id }); } }}>Note</button>
-								<button class="bar-btn bar-btn--checkout" title="Check {ci.callsign} out of the net" aria-label="Check out {ci.callsign}" disabled={rosterBusy.has(ci.id)} onclick={() => handleCheckOut(ci)}>Check out</button>
+								<button class="bar-btn" class:active={assigningCheckInId === ci.id} aria-expanded={assigningCheckInId === ci.id} aria-label="Assign a mission to {ci.callsign}" title="Assign mission" onclick={() => { assigningCheckInId = assigningCheckInId === ci.id ? null : ci.id; }}>Assign</button>
+								<button class="bar-btn" aria-expanded={noteCheckInId === ci.id} aria-label="Add a note for {ci.callsign}" title="Add note" onclick={() => { if (noteCheckInId === ci.id) { closeNoteComposer(); } else { openNoteComposer({ checkInId: ci.id }); } }}>Note</button>
+								<button class="bar-btn bar-btn--checkout" title="Check {ci.callsign} out of the net" aria-label="Check out {ci.callsign}" aria-disabled={rosterBusy.has(ci.id)} onclick={() => handleCheckOut(ci)}>Check out</button>
 									<div class="overflow-wrap">
 									<button class="bar-btn overflow-trigger" onclick={(e) => toggleOverflow(e, ci.id)} title="More actions" aria-label="More actions for {ci.callsign}" aria-haspopup="menu" aria-expanded={overflowOpenId === ci.id}>
 										<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="12" cy="8" r="1.5" fill="currentColor"/></svg>
 									</button>
 									{#if overflowOpenId === ci.id}
-										<div class="overflow-menu" role="menu" aria-label="More actions for {ci.callsign}" style="top:{overflowPos.top}px; left:{overflowPos.left}px" class:above={overflowAbove} bind:this={overflowMenuEl} use:topLayer use:focusFirstItem>
+										<div class="overflow-menu" role="menu" aria-label="More actions for {ci.callsign}" style="top:{overflowPos.top}px; left:{overflowPos.left}px" class:above={overflowAbove} bind:this={overflowMenuEl} use:topLayer use:menuNav={{ onLeave: () => closeOverflow(false), trigger: () => overflowTrigger }}>
 											{#if ci.lat != null && ci.lon != null}
-												<button role="menuitem" class="overflow-item" onclick={() => { onFlyTo?.(ci.lat!, ci.lon!); overflowOpenId = null; }}>Fly to</button>
+												<button role="menuitem" class="overflow-item" onclick={() => { onFlyTo?.(ci.lat!, ci.lon!); closeOverflow(true); }}>Fly to</button>
 											{/if}
-											<button role="menuitem" class="overflow-item" class:active={expandedDeviceId === ci.id} onclick={() => { toggleDeviceList(ci.id); overflowOpenId = null; }}>Tracked devices</button>
+											<button role="menuitem" class="overflow-item" class:active={expandedDeviceId === ci.id} onclick={() => { toggleDeviceList(ci.id); closeOverflow(true); }}>Tracked devices</button>
 											{#if isPinned(ci.callsign)}
-												<button role="menuitem" class="overflow-item" onclick={() => { handleUnpinStation(ci.callsign); overflowOpenId = null; }}>Unpin from strip</button>
+												<button role="menuitem" class="overflow-item" disabled={rosterBusy.has(ci.id)} onclick={() => { void handleUnpinStation(ci.callsign); closeOverflow(true); }}>Unpin from strip</button>
 											{:else}
-												<button role="menuitem" class="overflow-item" onclick={() => { handlePinStation(ci.callsign); overflowOpenId = null; }}>Pin to strip</button>
+												<button role="menuitem" class="overflow-item" disabled={rosterBusy.has(ci.id)} onclick={() => { void handlePinStation(ci.callsign); closeOverflow(true); }}>Pin to strip</button>
 											{/if}
 											{#if ci.missedRollCalls > 0}
-												<button role="menuitem" class="overflow-item" onclick={() => { handleRollCallResponse(ci); overflowOpenId = null; }}>Roll call response</button>
+												<button role="menuitem" class="overflow-item" disabled={rosterBusy.has(ci.id)} onclick={() => { void handleRollCallResponse(ci); closeOverflow(true); }}>Roll call response</button>
 											{/if}
 										</div>
 									{/if}
@@ -3305,19 +3431,27 @@
 											<div class="device-chip">
 												<span class="device-call">{dev.callsign}</span>
 												<span class="device-type">{dev.autoLinked ? 'SSID' : 'manual'}</span>
-												<button class="device-remove" onclick={() => handleRemoveTrackedStation(ci.id, dev.callsign)} title="Remove">×</button>
+												{#if $canOperate}
+													<button class="device-remove" aria-label="Stop tracking {dev.callsign}" title="Stop tracking" aria-disabled={rosterBusy.has(ci.id)} onclick={() => handleRemoveTrackedStation(ci.id, dev.callsign)}>×</button>
+												{/if}
 											</div>
 										{/each}
+										{#if ci.trackedStations?.length === 0 || !ci.trackedStations}
+											<span class="device-type">No tracked devices</span>
+										{/if}
+										{#if $canOperate}
 										<div class="device-add">
 											<input
 												type="text"
 												bind:value={addDeviceCallsign}
+												aria-label="Callsign of a device to track for {ci.callsign}"
 												placeholder="Callsign"
 												class="device-add-input"
 												onkeydown={(e) => { if (e.key === 'Enter') handleAddTrackedStation(ci.id); if (e.key === 'Escape') { expandedDeviceId = null; } }}
 											/>
-											<button class="device-add-btn" onclick={() => handleAddTrackedStation(ci.id)} disabled={!addDeviceCallsign.trim()}>+</button>
+											<button class="device-add-btn" aria-label="Track this device" onclick={() => handleAddTrackedStation(ci.id)} disabled={!addDeviceCallsign.trim()} aria-disabled={rosterBusy.has(ci.id)}>+</button>
 										</div>
+										{/if}
 									</div>
 								</div>
 							{/if}
@@ -3337,11 +3471,12 @@
 							{#if noteCheckInId === ci.id}
 								<div class="card-expand">
 									<div class="note-composer">
-										<div class="note-cat-row">
+										<div class="note-cat-row" role="group" aria-label="Note category">
 											{#each Object.entries(noteCategoryMeta) as [key, meta]}
 												<button
 													class="note-cat-chip"
 													class:active={noteCategory === key}
+													aria-pressed={noteCategory === key}
 													style="--cat-color: {meta.color}"
 													onclick={() => { noteCategory = key as NoteCategory; }}
 												>{meta.label}</button>
@@ -3349,23 +3484,26 @@
 										</div>
 										<textarea
 											class="note-textarea"
+											aria-label="Note text"
 											bind:value={noteContent}
 											placeholder="Note text..."
 											rows="2"
 											onkeydown={(e) => { if (e.key === 'Escape') closeNoteComposer(); }}
 										></textarea>
 										<div class="note-sev-row">
-											<span class="note-sev-label">Severity:</span>
-											{#each Object.entries(severityMeta) as [key, meta]}
-												<button
-													class="note-sev-dot"
-													class:active={noteSeverity === key}
-													style="--sev-color: {meta.color}"
-													title={meta.label}
-													onclick={() => { noteSeverity = key as NoteSeverity; }}
-												></button>
-											{/each}
-											<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim()}>Save</button>
+											<span class="note-sev-label" id="note-sev-label-roster">Severity</span>
+											<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-roster">
+												{#each Object.entries(severityMeta) as [key, meta]}
+													<button
+														class="note-sev-opt"
+														class:active={noteSeverity === key}
+														aria-pressed={noteSeverity === key}
+														style="--sev-color: {meta.color}"
+														onclick={() => { noteSeverity = key as NoteSeverity; }}
+													><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
+												{/each}
+											</div>
+											<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
 										</div>
 									</div>
 								</div>
@@ -3956,11 +4094,12 @@
 								<!-- Mission note composer -->
 								{#if noteMissionId === m.id}
 									<div class="note-composer">
-										<div class="note-cat-row">
+										<div class="note-cat-row" role="group" aria-label="Note category">
 											{#each Object.entries(noteCategoryMeta) as [key, meta]}
 												<button
 													class="note-cat-chip"
 													class:active={noteCategory === key}
+													aria-pressed={noteCategory === key}
 													style="--cat-color: {meta.color}"
 													onclick={() => { noteCategory = key as NoteCategory; }}
 												>{meta.label}</button>
@@ -3968,23 +4107,26 @@
 										</div>
 										<textarea
 											class="note-textarea"
+											aria-label="Note text"
 											bind:value={noteContent}
 											placeholder="Mission note..."
 											rows="2"
 											onkeydown={(e) => { if (e.key === 'Escape') closeNoteComposer(); }}
 										></textarea>
 										<div class="note-sev-row">
-											<span class="note-sev-label">Severity:</span>
-											{#each Object.entries(severityMeta) as [key, meta]}
-												<button
-													class="note-sev-dot"
-													class:active={noteSeverity === key}
-													style="--sev-color: {meta.color}"
-													title={meta.label}
-													onclick={() => { noteSeverity = key as NoteSeverity; }}
-												></button>
-											{/each}
-											<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim()}>Save</button>
+											<span class="note-sev-label" id="note-sev-label-mission">Severity</span>
+											<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-mission">
+												{#each Object.entries(severityMeta) as [key, meta]}
+													<button
+														class="note-sev-opt"
+														class:active={noteSeverity === key}
+														aria-pressed={noteSeverity === key}
+														style="--sev-color: {meta.color}"
+														onclick={() => { noteSeverity = key as NoteSeverity; }}
+													><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
+												{/each}
+											</div>
+											<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
 										</div>
 									</div>
 								{/if}
@@ -4034,11 +4176,12 @@
 				<!-- Net-wide note composer -->
 				{#if showNetWideComposer}
 					<div class="note-composer note-composer-top">
-						<div class="note-cat-row">
+						<div class="note-cat-row" role="group" aria-label="Note category">
 							{#each Object.entries(noteCategoryMeta) as [key, meta]}
 								<button
 									class="note-cat-chip"
 									class:active={noteCategory === key}
+									aria-pressed={noteCategory === key}
 									style="--cat-color: {meta.color}"
 									onclick={() => { noteCategory = key as NoteCategory; }}
 								>{meta.label}</button>
@@ -4046,23 +4189,26 @@
 						</div>
 						<textarea
 							class="note-textarea"
+							aria-label="Note text"
 							bind:value={noteContent}
 							placeholder="Net-wide note..."
 							rows="2"
 							onkeydown={(e) => { if (e.key === 'Escape') closeNoteComposer(); }}
 						></textarea>
 						<div class="note-sev-row">
-							<span class="note-sev-label">Severity:</span>
-							{#each Object.entries(severityMeta) as [key, meta]}
-								<button
-									class="note-sev-dot"
-									class:active={noteSeverity === key}
-									style="--sev-color: {meta.color}"
-									title={meta.label}
-									onclick={() => { noteSeverity = key as NoteSeverity; }}
-								></button>
-							{/each}
-							<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim()}>Save</button>
+							<span class="note-sev-label" id="note-sev-label-net">Severity</span>
+							<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-net">
+								{#each Object.entries(severityMeta) as [key, meta]}
+									<button
+										class="note-sev-opt"
+										class:active={noteSeverity === key}
+										aria-pressed={noteSeverity === key}
+										style="--sev-color: {meta.color}"
+										onclick={() => { noteSeverity = key as NoteSeverity; }}
+									><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
+								{/each}
+							</div>
+							<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
 						</div>
 					</div>
 				{/if}
@@ -5515,19 +5661,51 @@
 		flex-shrink: 0;
 	}
 
-	.note-sev-dot {
-		width: 28px;
-		height: 28px;
-		border-radius: 50%;
-		border: 2px solid var(--sev-color);
-		background: none;
-		cursor: pointer;
-		transition: all var(--duration-fast);
-		padding: 0;
+	/* Severity is a word with a dot, never colour alone (review F14). */
+	.note-sev-options {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-xs);
 	}
 
-	.note-sev-dot.active {
+	.note-sev-opt {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
+		min-height: 32px;
+		padding: 0 var(--space-sm);
+		background: none;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-muted);
+		font-size: 0.875rem;
+		cursor: pointer;
+		transition: background var(--duration-fast), border-color var(--duration-fast);
+	}
+
+	.note-sev-opt:hover {
+		background: var(--color-raised-strong);
+	}
+
+	.note-sev-opt.active {
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
+		color: var(--color-text);
+		font-weight: 600;
+	}
+
+	.note-sev-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
 		background: var(--sev-color);
+		flex-shrink: 0;
+	}
+
+	@media (pointer: coarse) {
+		.note-sev-opt {
+			min-height: 44px;
+		}
 	}
 
 	.note-save-btn {
@@ -5641,9 +5819,67 @@
 		cursor: default;
 	}
 
-	.bar-btn--checkout:not(:disabled):hover {
+	.bar-btn--checkout:not(:disabled):not([aria-disabled='true']):hover {
 		border-color: var(--color-error-text);
 		color: var(--color-error-text);
+	}
+
+	/* A roster write is in flight on this row (rosterAction): its controls are
+	   aria-disabled and the status edge pulses until the server answers. Not
+	   native `disabled`: that blurs the focused control and drops keyboard
+	   focus to <body>. rosterAction skips (and reverts) a second write. */
+	.bar-select[aria-disabled='true'],
+	.bar-btn[aria-disabled='true'],
+	.rollcall-respond-btn[aria-disabled='true'],
+	.mission-chip-remove[aria-disabled='true'],
+	.device-remove[aria-disabled='true'],
+	.device-add-btn[aria-disabled='true'],
+	.pin-remove[aria-disabled='true'] {
+		opacity: 0.55;
+		cursor: progress;
+	}
+
+	.operator-card.busy .op-status-bar {
+		animation: busy-pulse 1s ease-in-out infinite;
+	}
+
+	@keyframes busy-pulse {
+		0%, 100% { opacity: 1; }
+		50% { opacity: 0.35; }
+	}
+
+	/* Observer: the row is read-only text (review F13). */
+	.op-action-bar--readonly {
+		min-height: 32px;
+	}
+
+	.bar-status-text {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
+		font-size: 0.75rem;
+		font-weight: 600;
+		color: var(--color-text);
+	}
+
+	.bar-status-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		flex-shrink: 0;
+	}
+
+	.pos-none {
+		font-size: 0.75rem;
+		color: var(--color-text-muted);
+	}
+
+	.roster-readonly {
+		margin: 0;
+		padding: var(--space-sm) var(--space-md);
+		font-size: 0.75rem;
+		color: var(--color-text-muted);
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	/* Checked-out card: when, and the way back. */
@@ -5663,7 +5899,7 @@
 		font-weight: 600;
 	}
 
-	.bar-btn--checkin:not(:disabled):hover {
+	.bar-btn--checkin:not(:disabled):not([aria-disabled='true']):hover {
 		background: color-mix(in srgb, var(--color-info-text) 15%, transparent);
 	}
 
@@ -6826,17 +7062,31 @@
 	.pin-chip {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		padding: 4px 8px;
 		background: var(--color-raised-strong);
 		border: 1px solid var(--color-hairline);
 		border-radius: var(--radius-sm);
-		cursor: pointer;
 		font-size: 0.75rem;
 		white-space: nowrap;
 		transition: background 0.15s, border-color 0.15s, opacity 0.15s;
 		flex-shrink: 0;
 		color: var(--color-text);
+	}
+
+	.pin-chip.pin-busy {
+		opacity: 0.55;
+	}
+
+	.pin-chip-main {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs);
+		padding: var(--space-xs) var(--space-sm);
+		background: none;
+		border: none;
+		border-radius: inherit;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
 	}
 
 	.pin-chip:hover {
@@ -6883,25 +7133,37 @@
 		color: var(--color-text-muted);
 	}
 
+	/* Unpin shows on hover, whenever the chip holds keyboard focus, and always
+	   on touch, where there is no hover (review F14). */
 	.pin-remove {
+		align-self: stretch;
 		background: none;
 		border: none;
+		border-radius: inherit;
 		color: var(--color-text-muted);
 		cursor: pointer;
-		font-size: 0.65rem;
-		padding: 0 1px;
+		font-size: 0.75rem;
+		padding: 0 var(--space-sm) 0 var(--space-2xs);
 		line-height: 1;
 		opacity: 0;
 		transition: opacity 0.15s, color 0.15s;
 	}
 
-	.pin-chip:hover .pin-remove {
-		opacity: 0.7;
+	.pin-chip:hover .pin-remove,
+	.pin-chip:focus-within .pin-remove {
+		opacity: 1;
 	}
 
-	.pin-remove:hover {
-		opacity: 1 !important;
-		color: var(--color-error-text);
+	.pin-remove:hover,
+	.pin-remove:focus-visible {
+		color: var(--color-text);
+	}
+
+	@media (pointer: coarse) {
+		.pin-remove {
+			opacity: 1;
+			min-width: 32px;
+		}
 	}
 
 	/* --- Category filter chips --- */
