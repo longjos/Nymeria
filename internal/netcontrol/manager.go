@@ -36,6 +36,11 @@ var (
 	// mission; reopen it first.
 	ErrMissionClosed = errors.New("mission is closed")
 
+	// ErrInvalidMission: an edit that would leave the mission without a
+	// title, or move it to a priority that is not routine, priority,
+	// welfare or emergency.
+	ErrInvalidMission = errors.New("invalid mission")
+
 	// ErrMissionNotFound: no such mission (or net) to update.
 	ErrMissionNotFound = errors.New("mission not found")
 )
@@ -880,10 +885,17 @@ func (m *Manager) UpdateMission(mission store.NetMission) (*store.NetMission, er
 //     which keep their status;
 //   - reopening clears completedAt and keeps workedBy;
 //   - createdAt, completedAt and workedBy are the server's: a client's copy of
-//     them is ignored.
+//     them is ignored;
+//   - an edit keeps a title (ErrInvalidMission), and a priority it changes
+//     must be one of the four mission priorities; a legacy priority word
+//     already stored survives an edit that leaves it alone.
 func (m *Manager) UpdateMissionWithResult(mission store.NetMission) (*MissionUpdate, error) {
 	if !ValidMissionStatus(mission.Status) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidMissionStatus, mission.Status)
+	}
+	mission.Title = strings.TrimSpace(mission.Title)
+	if mission.Title == "" {
+		return nil, fmt.Errorf("%w: a mission needs a title", ErrInvalidMission)
 	}
 
 	m.mu.Lock()
@@ -906,6 +918,13 @@ func (m *Manager) UpdateMissionWithResult(mission store.NetMission) (*MissionUpd
 
 	existing := missions[idx]
 	from := existing.Status
+	if mission.Priority == "" {
+		mission.Priority = existing.Priority
+	}
+	if mission.Priority != existing.Priority && !ValidMissionPriority(mission.Priority) {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w: unknown priority %q", ErrInvalidMission, mission.Priority)
+	}
 	mission.CreatedAt = existing.CreatedAt
 	mission.WorkedBy = append([]string{}, existing.WorkedBy...)
 	mission.UnassignedSince = existing.UnassignedSince
@@ -980,7 +999,11 @@ func (m *Manager) UpdateMissionWithResult(mission store.NetMission) (*MissionUpd
 		return nil, fmt.Errorf("persist mission: %w", err)
 	}
 
-	m.logEvent(mission.NetID, "mission_updated", "", missionStatusSummary(mission.Title, from, mission.Status, len(released)))
+	summary := missionStatusSummary(mission.Title, from, mission.Status, len(released))
+	if from == mission.Status {
+		summary = missionEditSummary(existing, mission)
+	}
+	m.logEvent(mission.NetID, "mission_updated", "", summary)
 	m.emit(Event{Type: EventMissionUpdated, Data: mission})
 
 	verb := "completed"
@@ -1030,6 +1053,42 @@ func missionStatusSummary(title, from, to string, released int) string {
 	default:
 		return head + " back to open"
 	}
+}
+
+// missionEditSummary is the timeline line for an edit that leaves the status
+// alone: what changed, in the order NCS reads a row (title, priority,
+// location, the rest), named by the title it had.
+func missionEditSummary(from, to store.NetMission) string {
+	var parts []string
+	if to.Title != from.Title {
+		parts = append(parts, fmt.Sprintf("renamed %q", to.Title))
+	}
+	if to.Priority != from.Priority {
+		parts = append(parts, fmt.Sprintf("priority %s → %s", priorityWord(from.Priority), priorityWord(to.Priority)))
+	}
+	if to.Location != from.Location {
+		if strings.TrimSpace(to.Location) == "" {
+			parts = append(parts, "location cleared")
+		} else {
+			parts = append(parts, "location "+to.Location)
+		}
+	}
+	if to.Description != from.Description {
+		parts = append(parts, "details edited")
+	}
+	head := fmt.Sprintf("Mission %q", from.Title)
+	if len(parts) == 0 {
+		return head + " updated"
+	}
+	return head + " " + strings.Join(parts, "; ")
+}
+
+// priorityWord is a mission priority as the UI says it ("Emergency").
+func priorityWord(p string) string {
+	if p == "" {
+		return "Routine"
+	}
+	return strings.ToUpper(p[:1]) + p[1:]
 }
 
 // mergeCallsigns appends the callsigns in add that are not already in base

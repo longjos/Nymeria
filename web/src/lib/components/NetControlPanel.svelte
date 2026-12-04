@@ -26,7 +26,8 @@
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { parseCommand, getModeIndicator, getAutocompleteContext, type ParsedCommand, type AutocompleteContext } from '#lib/commandParser.js';
 	import { showToast, announce } from '#lib/stores/toast.js';
-	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS, missionKey, missionIdFromKey, type RosterActionSpec } from '#lib/rosterAction.js';
+	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS, missionKey, missionIdFromKey, type RosterActionSpec, type RosterActionResult } from '#lib/rosterAction.js';
+	import { createLatestWins } from '#lib/latestWins.js';
 	import { assignKeys, stationRestore, closeUndoPlan, runCloseUndo, closeUndoMessage, unassignMessage, missionStationLabel, missionLandingNeighbour, undoBusyMessage } from '#lib/missionActions.js';
 	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
 	import { rosterSortNow, attentionTone } from '#lib/rosterOrder.js';
@@ -48,7 +49,7 @@
 	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity } from '#lib/rosterMeta.js';
 	import { missionStatusMeta, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
 	import { openMissionCounts, holdPickerSections, type PickerSectionId } from '#lib/stationPicker.js';
-	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, missionJump, type MissionGroup, type MissionOpen, type MissionSection } from '#lib/missionRow.js';
+	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, missionJump, type MissionGroup, type MissionOpen, type MissionSection, missionEditPatch, resolveEditedLocation, MISSION_PRIORITIES, type MissionPriority, type MissionEditDraft, type EditPlace, missionDraftExtras } from '#lib/missionRow.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
@@ -247,7 +248,9 @@
 	let locCoordLat = $state('');
 	let locCoordLon = $state('');
 	let locCoordError = $state('');
-	let detailsOpen = $state(false);
+	// The More form's two long lists, folded behind their counts (M20).
+	let formStationsOpen = $state(false);
+	let formLinksOpen = $state(false);
 	let missionSubmitting = $state(false);
 	let formError = $state('');
 	let srMessage = $state('');
@@ -1508,12 +1511,53 @@
 		};
 	});
 
-	// Open the form — focuses the title input once it mounts.
+	// More opened: with no title yet the title takes focus, else the form's
+	// first field, the location.
 	$effect(() => {
 		if (showMissionForm) {
-			queueMicrotask(() => titleEl?.focus());
+			queueMicrotask(() => (newMissionTitle.trim() ? locFieldTriggerEl : titleEl)?.focus());
 		}
 	});
+
+	/** What the folded More form holds beyond the title (shown on More). */
+	let missionExtras = $derived(
+		missionDraftExtras({
+			priority: newMissionPriority,
+			location: missionLocLabel || (missionLocLat != null ? 'point' : ''),
+			description: newMissionDesc,
+			assignees: newMissionAssigneeIds.length,
+			links: selectedAnnotationIds.length
+		})
+	);
+
+	/** More folds and unfolds the form; its fields are kept (Cancel clears them). */
+	function toggleMissionMore() {
+		if (showMissionForm) {
+			showMissionForm = false;
+			locOpen = false;
+			titleEl?.focus();
+		} else {
+			openNewMissionForm();
+		}
+	}
+
+	/** The quick-create bar: Enter creates; Escape clears what is typed (and
+	 *  the folded form), and only reaches the panel when there is nothing to clear. */
+	function onQuickCreateKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' && !e.isComposing) {
+			e.preventDefault();
+			void handleCreateMission();
+		} else if (e.key === 'Escape' && pickingOnMap) {
+			// Map.svelte owns Escape during a map pick (see onFormKeydown): let it
+			// through so the pick is cancelled, and keep the draft.
+			return;
+		} else if (e.key === 'Escape' && (newMissionTitle || showMissionForm || missionExtras > 0 || formError)) {
+			e.preventDefault();
+			e.stopPropagation();
+			cancelMissionForm();
+			titleEl?.focus();
+		}
+	}
 
 	// Consume map-clicked coordinates into the location field (mirrors
 	// LocationManager's mapClickedCoords effect).
@@ -2137,7 +2181,8 @@
 		locCoordLat = '';
 		locCoordLon = '';
 		locCoordError = '';
-		detailsOpen = false;
+		formStationsOpen = false;
+		formLinksOpen = false;
 		formError = '';
 		pickingOnMap = false;
 		resetW3WSuggestState();
@@ -2154,10 +2199,13 @@
 		onClearMissionDraft?.();
 	}
 
+	const MISSION_TITLE_ERROR = 'Type a title for the mission';
+
 	async function handleCreateMission() {
 		if (!$activeNet) return;
+		if (missionSubmitting) return;
 		if (!newMissionTitle.trim()) {
-			formError = 'Mission title is required';
+			formError = MISSION_TITLE_ERROR;
 			titleEl?.focus();
 			return;
 		}
@@ -2218,7 +2266,9 @@
 			if (failed > 0) {
 				showToast(`Mission created — ${failed} annotation link(s) failed`, 'error', 5000);
 			}
-			void flashMission(mission.id);
+			// Focus lands on the new row's Assign (its title if it already has
+			// stations), scrolled into view and flashed, once it arrives (M20).
+			followMission(mission.id, () => true, 'assign', { neighbourId: null, from: titleEl ?? null });
 		} catch (e) {
 			console.error('Create mission failed:', e);
 			formError = 'Could not create mission — check the connection and try again';
@@ -2256,8 +2306,12 @@
 	// 'pick' lands on the picked station's row in the open station picker
 	// (the picker stays open between picks, M18), so the next pick is one
 	// arrow key away even when the row moved group and remounted.
-	type MissionFocus = 'status' | 'assign' | { pick: string };
-	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean };
+	// 'priority' / 'more' land on the expanded row's priority select or the
+	// ⋯ button after a priority change (M16).
+	type MissionFocus = 'status' | 'assign' | 'priority' | 'more' | { pick: string };
+	// `from`: the control outside the row the write came from (the quick-create
+	// input). Focus may move off it, as it may off <body>.
+	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean; from?: HTMLElement | null };
 	let missionFollow = $state<MissionFollow | null>(null);
 	let missionFollowTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -2269,10 +2323,10 @@
 		id: string,
 		until: (m: NetMission) => boolean,
 		focus: MissionFocus,
-		opts: { leave?: boolean; neighbourId?: string | null } = {}
+		opts: { leave?: boolean; neighbourId?: string | null; from?: HTMLElement | null } = {}
 	) {
 		const neighbourId = opts.neighbourId !== undefined ? opts.neighbourId : missionLandingNeighbour(visibleMissions, id);
-		const f: MissionFollow = { id, until, focus, neighbourId, leave: opts.leave ?? false };
+		const f: MissionFollow = { id, until, focus, neighbourId, leave: opts.leave ?? false, from: opts.from };
 		missionFollow = f;
 		if (missionFollowTimer) clearTimeout(missionFollowTimer);
 		// The change arrives over the socket; if it never does, still land.
@@ -2341,7 +2395,7 @@
 			focus = 'assign';
 		}
 		const el = card.querySelector<HTMLElement>(`[data-mission-focus="${focus}"]`);
-		const target = el && !el.matches('button') ? el.querySelector<HTMLElement>('button') : el;
+		const target = el && !el.matches('button, select') ? el.querySelector<HTMLElement>('button, select') : el;
 		return target ?? card.querySelector<HTMLElement>('.mc-title') ?? card;
 	}
 
@@ -2352,7 +2406,7 @@
 		void tick().then(() => {
 			const a = document.activeElement;
 			const card = missionCardEl(f.id);
-			const free = !a || a === document.body || (card != null && card.contains(a));
+			const free = !a || a === document.body || (card != null && card.contains(a)) || (f.from != null && a === f.from);
 			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
 			if (card && !f.leave) {
@@ -2367,6 +2421,15 @@
 							target.focus({ preventScroll: true });
 							target.scrollIntoView({ behavior, block: 'nearest' });
 						}
+					} else if ((f.focus === 'priority' || f.focus === 'more') && target && target !== card && !target.matches('.mc-title')) {
+						// Escalating from the row's own control (M16): focus stays on it.
+						// A row taller than the list (a phone) would hand focus to its
+						// title, and the next arrow key would no longer change the
+						// priority; keep the control and centre it instead, clear of
+						// the sticky header.
+						const shown = revealMissionCard(card, target, behavior);
+						if (shown !== target) target.scrollIntoView({ behavior, block: 'center' });
+						if (a !== target) target.focus({ preventScroll: true });
 					} else {
 						revealMissionCard(card, target, behavior)?.focus({ preventScroll: true });
 					}
@@ -2949,6 +3012,7 @@
 	/** Fold the open mission's picker and put focus in the create form's. */
 	function pickForNewMission() {
 		closeMissionEditor();
+		formStationsOpen = true;
 		void tick().then(() => document.querySelector<HTMLElement>('.mission-form .assign-picker [role="option"][tabindex="0"]')?.focus());
 	}
 
@@ -3025,8 +3089,94 @@
 			pickerHover: (ci) => handleAssignPickerHover(m, ci),
 			pickerHoverEnd: () => hoveredCheckInId.set(null),
 			// The row unmounts with the tab, so its hover can't end itself.
-			goToStation: (ci) => { hoveredMissionId.set(null); void goToStation(ci, { focus: true }); }
+			goToStation: (ci) => { hoveredMissionId.set(null); void goToStation(ci, { focus: true }); },
+			setPriority: async (p, el) => {
+				const r = await handleMissionPriorityChange(m, p, el);
+				// undefined: nothing to send, the mission already has that priority.
+				return r === undefined || r.status === 'ok';
+			},
+			saveEdit: (draft) => handleMissionEdit(m, draft)
 		};
+	}
+
+	/** Net locations an edited mission location can name, with their points (M16). */
+	const NO_PLACES: EditPlace[] = [];
+	// One entry per label: the datalist is keyed by it, and a typed label can
+	// only name one place (the first, as resolveEditedLocation takes it).
+	let editPlaces = $derived.by<EditPlace[]>(() => {
+		const seen = new Set<string>();
+		const out: EditPlace[] = [];
+		for (const a of locOptions) {
+			if (seen.has(a.label)) continue;
+			seen.add(a.label);
+			out.push({ label: a.label, point: annotationPickPoint(a) });
+		}
+		return out;
+	});
+	const resolveMissionPlace = (text: string) => resolveEditedLocation(text, editPlaces, currentRefPoint());
+
+	/**
+	 * Escalate or stand down a mission (M16). The row moves within its group
+	 * (priority sorts it) and the tab keeps the NCS's place: focus comes back
+	 * to the control they used, the select or the ⋯ button.
+	 */
+	function handleMissionPriorityChange(m: NetMission, priority: MissionPriority, el?: HTMLSelectElement) {
+		const stored = $missions.find((x) => x.id === m.id) ?? m;
+		// Nothing to send unless a write is in flight: then this undoes it.
+		if (!$activeNet || (priority === stored.priority && !missionPriorityWriter.inFlight(m.id))) return Promise.resolve(undefined);
+		// Each arrow key on the select is a change (Chromium); only the last
+		// one pressed while a write is in flight is sent next (latestWins).
+		return missionPriorityWriter.push(m.id, { priority, viaSelect: !!el });
+	}
+
+	type PriorityWrite = { priority: MissionPriority; viaSelect: boolean };
+	const missionPriorityWriter = createLatestWins<PriorityWrite, RosterActionResult<unknown> | undefined>(
+		async (id, { priority, viaSelect }) => {
+			const net = $activeNet;
+			// The latest stored mission: an earlier write in the chain may have changed it.
+			const m = $missions.find((x) => x.id === id);
+			if (!net || !m) return undefined;
+			const label = trafficLabel(priority);
+			return rosterAction({
+				key: missionKey(m.id),
+				what: `change the priority of "${m.title}"`,
+				run: () => api.updateMission(net.id, m.id, { priority }),
+				// No revert here: the row shows the value it is sending until the
+				// chain settles, and puts the stored one back if it didn't save.
+				flash: false,
+				okAnnounce: `${m.title}: ${label}`,
+				onSuccess: () => followMission(m.id, (x) => x.priority === priority, viaSelect ? 'priority' : 'more')
+			});
+		}
+	);
+
+	/**
+	 * Save an in-place edit (M16): only the fields that changed are sent, so
+	 * the server keeps the status and completedAt. The editor folds on
+	 * success; on failure it stays open with the text, and the toast says why.
+	 */
+	async function handleMissionEdit(m: NetMission, draft: MissionEditDraft): Promise<boolean> {
+		const net = $activeNet;
+		if (!net) return false;
+		const r = missionEditPatch(m, draft, resolveMissionPlace);
+		if (!r.ok) return false;
+		const fold = () => { if (missionOpen?.id === m.id && missionOpen.section === 'edit') setMissionOpen({ id: m.id, section: 'details' }); };
+		if (Object.keys(r.patch).length === 0) {
+			fold();
+			return true;
+		}
+		const title = r.patch.title ?? m.title;
+		const res = await rosterAction({
+			key: missionKey(m.id),
+			what: `save "${m.title}"`,
+			run: () => api.updateMission(net.id, m.id, r.patch),
+			ok: `Mission updated: ${title}`,
+			onSuccess: () => {
+				fold();
+				void flashMission(m.id);
+			}
+		});
+		return res.status === 'ok';
 	}
 
 	function rowActions(ci: NetCheckIn): RosterCardActions {
@@ -4091,26 +4241,58 @@
 				</div>
 
 			{:else if currentTab === 'missions'}
-				<!-- Mission toolbar -->
-				{#if !showMissionForm && $canOperate}
-					<div class="mission-toolbar">
-						<button class="bar-btn" onclick={openNewMissionForm}><RosterIcon name="plus" size={14} />New mission</button>
+				<!-- Quick create (review §3.1 A, M20): a sticky title bar. Enter
+				     creates the mission (Routine unless More says otherwise) and
+				     focus lands on the new row's Assign. More opens the rest of the
+				     form below; its fields are kept while it is folded, and the More
+				     button counts them so a fold never hides what Enter will send. -->
+				{#if $canOperate}
+					<div class="quick-add mission-quick">
+						<div class="quick-add-wrap">
+							<input
+								type="text"
+								class="quick-add-input mission-quick-input"
+								bind:value={newMissionTitle}
+								bind:this={titleEl}
+								placeholder={isDesktop ? 'New mission — type a title and press Enter' : 'New mission…'}
+								aria-label="New mission title"
+								aria-describedby={formError ? 'mission-form-error' : undefined}
+								aria-invalid={!!formError}
+								autocomplete="off"
+								oninput={() => { if (formError === MISSION_TITLE_ERROR && newMissionTitle.trim()) formError = ''; }}
+								onkeydown={onQuickCreateKeydown}
+							/>
+							{#if !showMissionForm}
+								<button
+									class="quick-add-btn"
+									onclick={handleCreateMission}
+									disabled={missionSubmitting || !newMissionTitle.trim()}
+									aria-busy={missionSubmitting}
+									aria-label={newMissionTitle.trim() ? `Create mission: ${newMissionTitle.trim()}` : 'Create mission'}
+									title="Create mission"
+								><RosterIcon name="plus" size={16} /></button>
+							{/if}
+							<button
+								class="bar-btn mission-more"
+								class:active={showMissionForm}
+								aria-expanded={showMissionForm}
+								aria-controls="mission-form"
+								aria-label={missionExtras > 0 ? `More options, ${missionExtras} set` : 'More options'}
+								onclick={toggleMissionMore}
+							>
+								More{#if missionExtras > 0 && !showMissionForm}<span class="mission-more-count" aria-hidden="true">{missionExtras}</span>{/if}
+								<svg class="mission-more-chev" class:open={showMissionForm} width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+							</button>
+						</div>
+						{#if formError && !showMissionForm}
+							<div class="form-error mission-quick-error" id="mission-form-error" role="alert">{formError}</div>
+						{/if}
 					</div>
 				{/if}
 
-				{#if showMissionForm}
-					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div class="mission-form" onkeydown={onFormKeydown}>
-						<input
-							type="text"
-							class="mission-title-input"
-							bind:value={newMissionTitle}
-							bind:this={titleEl}
-							placeholder="Mission title"
-							aria-label="Mission title"
-							onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleCreateMission(); } }}
-						/>
-
+				{#if showMissionForm && $canOperate}
+					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+					<div class="mission-form" id="mission-form" role="group" aria-label="More options for the new mission" onkeydown={onFormKeydown}>
 						<div class="mission-loc-field">
 							{#if pickingOnMap}
 								<button type="button" class="loc-trigger picking" bind:this={locFieldTriggerEl} onclick={onLocTriggerClick}>
@@ -4386,11 +4568,23 @@
 							{/each}
 						</div>
 
-						<div class="mission-assign-field">
-							<span class="mission-assign-label">
-								Assign stations
-								{#if newMissionAssigneeIds.length > 0}<span class="link-count">({newMissionAssigneeIds.length})</span>{/if}
-							</span>
+						<textarea class="mission-desc" bind:value={newMissionDesc} rows="2" placeholder="Description (optional)" aria-label="Description"></textarea>
+
+						<!-- The two long lists fold behind their counts, so Create stays on screen (§3.6). -->
+						<div class="mission-form-lists">
+							<button type="button" class="bar-btn" class:active={formStationsOpen} aria-expanded={formStationsOpen} aria-controls="mf-stations" onclick={() => (formStationsOpen = !formStationsOpen)}>
+								<svg class="mission-more-chev" class:open={formStationsOpen} width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+								Assign stations{newMissionAssigneeIds.length > 0 ? ` (${newMissionAssigneeIds.length})` : ''}
+							</button>
+							{#if linkableAnnotations.length > 0}
+								<button type="button" class="bar-btn" class:active={formLinksOpen} aria-expanded={formLinksOpen} aria-controls="mf-links" onclick={() => (formLinksOpen = !formLinksOpen)}>
+									<svg class="mission-more-chev" class:open={formLinksOpen} width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+									Link locations{selectedAnnotationIds.length > 0 ? ` (${selectedAnnotationIds.length})` : ''}
+								</button>
+							{/if}
+						</div>
+						<div class="mission-assign-field" id="mf-stations" hidden={!formStationsOpen}>
+							{#if formStationsOpen}
 							{#if newMissionAssigneeIds.length > 0}
 								<div class="mission-operators">
 									{#each newMissionAssigneeIds as ciId (ciId)}
@@ -4428,54 +4622,40 @@
 									onSelect={(ci) => toggleMissionAssignee(ci.id)}
 								/>
 							{/if}
+							{/if}
+						</div>
+						<div class="annotation-link-section" id="mf-links" hidden={!formLinksOpen}>
+							{#if formLinksOpen}
+								<div class="annotation-chips-wrap" role="group" aria-label="Locations to link">
+									{#each linkableAnnotations as ann}
+										{@const cat = ann.category || 'general'}
+										{@const selected = selectedAnnotationIds.includes(ann.id)}
+										<button
+											type="button"
+											class="annotation-chip"
+											class:selected
+											aria-pressed={selected}
+											onclick={() => toggleAnnotationSelector(ann.id)}
+										>
+											<svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+												<path d={categoryMeta[cat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+											</svg>
+											{ann.label}
+										</button>
+									{/each}
+								</div>
+							{/if}
 						</div>
 
-						<button type="button" class="details-toggle" onclick={() => (detailsOpen = !detailsOpen)} aria-expanded={detailsOpen}>
-							<span aria-hidden="true">{detailsOpen ? '▾' : '▸'}</span>
-							Details & links
-							{#if newMissionDesc.trim() || selectedAnnotationIds.length > 0}
-								<span class="details-badge">
-									{[newMissionDesc.trim() ? 'note' : null, selectedAnnotationIds.length > 0 ? `${selectedAnnotationIds.length} linked` : null].filter(Boolean).join(' · ')}
-								</span>
-							{/if}
-						</button>
-
-						{#if detailsOpen}
-							<div class="mission-details">
-								<textarea bind:value={newMissionDesc} rows="2" placeholder="Description (optional)"></textarea>
-								{#if linkableAnnotations.length > 0}
-									<div class="annotation-link-section">
-										<span class="field-label-sm">Link locations {#if selectedAnnotationIds.length > 0}<span class="link-count">({selectedAnnotationIds.length})</span>{/if}</span>
-										<div class="annotation-chips-wrap">
-											{#each linkableAnnotations as ann}
-												{@const cat = ann.category || 'general'}
-												{@const selected = selectedAnnotationIds.includes(ann.id)}
-												<button
-													class="annotation-chip"
-													class:selected
-													onclick={() => toggleAnnotationSelector(ann.id)}
-												>
-													<svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-														<path d={categoryMeta[cat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-													</svg>
-													{ann.label}
-												</button>
-											{/each}
-										</div>
-									</div>
-								{/if}
-							</div>
-						{/if}
-
 						{#if formError}
-							<div class="form-error" role="alert">{formError}</div>
+							<div class="form-error" id="mission-form-error" role="alert">{formError}</div>
 						{/if}
 
 						<div class="sr-live" aria-live="polite">{srMessage}</div>
 
 						<div class="form-actions" class:submitting={missionSubmitting}>
-							<button type="button" class="btn-secondary" disabled={missionSubmitting} onclick={cancelMissionForm}>Cancel</button>
-							<button type="button" class="btn-primary" onclick={handleCreateMission} disabled={missionSubmitting || !newMissionTitle.trim()} aria-busy={missionSubmitting}>{missionSubmitting ? 'Creating…' : 'Create mission'}</button>
+							<button type="button" class="bar-btn" disabled={missionSubmitting} onclick={cancelMissionForm}>Cancel</button>
+							<button type="button" class="bar-btn bar-btn--primary" onclick={handleCreateMission} disabled={missionSubmitting || !newMissionTitle.trim()} aria-busy={missionSubmitting}>{missionSubmitting ? 'Creating…' : 'Create mission'}</button>
 						</div>
 					</div>
 				{/if}
@@ -4508,11 +4688,13 @@
 						section={missionOpen?.id === m.id ? missionOpen.section : null}
 						actions={missionCardActions(m)}
 						noteComposer={missionNoteComposer}
+						editPlaces={missionOpen?.id === m.id && missionOpen.section === 'edit' ? editPlaces : NO_PLACES}
+						resolvePlace={resolveMissionPlace}
 					/>
 				{/snippet}
-				<div class="mission-list">
+				<div class="mission-list" class:mission-list--no-cmd={!$canOperate}>
 					{#if $missions.length === 0}
-						<p class="empty">{$canOperate ? "No missions yet. Use New mission above." : "No missions yet."}</p>
+						<p class="empty">{$canOperate ? 'No missions. Type a title above to create one.' : 'No missions.'}</p>
 					{:else if openMissionCount === 0}
 						<p class="empty">No open missions.</p>
 					{/if}
@@ -5701,7 +5883,7 @@
 	.quick-add-btn {
 		width: var(--roster-control-height);
 		height: var(--roster-control-height);
-		background: var(--color-accent);
+		background: var(--color-accent-strong);
 		border: none;
 		border-radius: var(--radius-sm);
 		color: var(--color-on-accent);
@@ -5710,6 +5892,10 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
+	}
+
+	.quick-add-btn:hover:not(:disabled) {
+		background: var(--color-accent-strong-hover);
 	}
 
 	.quick-add-btn:disabled {
@@ -6091,6 +6277,18 @@
 		cursor: default;
 	}
 
+	/* The one primary on the tab (review §3.5): Create mission. */
+	.bar-btn--primary {
+		background: var(--color-accent-strong);
+		border-color: var(--color-accent-strong);
+		color: var(--color-on-accent);
+	}
+
+	.bar-btn--primary:hover:not(:disabled) {
+		background: var(--color-accent-strong-hover);
+		border-color: var(--color-accent-strong-hover);
+	}
+
 	/* A pin write is in flight (rosterAction): aria-disabled, not native
 	   `disabled`, which blurs the focused control and drops focus to <body>.
 	   Rows do the same in RosterCard. */
@@ -6112,10 +6310,10 @@
 
 	.loc-trigger {
 		display: flex; align-items: center; gap: var(--space-sm);
-		width: 100%; min-height: 44px; padding: 10px 12px;
-		background: var(--color-bg); border: 1px solid var(--color-primary);
+		width: 100%; min-height: var(--control-h); padding: 0 var(--space-sm);
+		background: var(--color-bg); border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm); color: var(--color-text-muted);
-		font-size: 0.85rem; text-align: left; cursor: pointer;
+		font-size: var(--roster-t-body); text-align: left; cursor: pointer;
 		transition: border-color var(--duration-fast), color var(--duration-fast);
 	}
 	.loc-trigger:hover { border-color: var(--color-text-muted); color: var(--color-text); }
@@ -6129,9 +6327,12 @@
 	/* ---- Selected chip ---- */
 	.loc-chip {
 		display: flex; align-items: center; gap: var(--space-sm);
-		min-height: 44px; padding: 6px 8px 6px 10px;
+		min-height: var(--control-h); padding: var(--space-2xs) var(--space-sm);
 		background: var(--color-bg);
 		border: 1px solid var(--color-control-border); border-radius: var(--radius-sm);
+	}
+	@media (pointer: coarse) {
+		.loc-trigger, .loc-chip { min-height: var(--control-h-coarse); }
 	}
 	/* A what3words resolve hasn't been visually confirmed on the map yet —
 	   the map fly-to is the safety check, not a nicety, so this stays
@@ -6308,16 +6509,6 @@
 	.priority-chip.priority-emergency[aria-checked='true'] { border-color: var(--traffic-emergency); color: var(--traffic-emergency-text); background: var(--traffic-emergency-soft); }
 	@media (pointer: coarse) { .priority-chip { min-height: var(--control-h-coarse); } }
 
-	/* ---- Details disclosure ---- */
-	.details-toggle {
-		display: flex; align-items: center; gap: var(--space-sm);
-		min-height: 36px; padding: 6px 2px;
-		background: none; border: none; color: var(--color-text-muted);
-		font-size: 0.75rem; cursor: pointer;
-	}
-	.details-toggle:hover { color: var(--color-text); }
-	.details-badge { color: var(--color-text-muted); }
-	.mission-details { display: flex; flex-direction: column; gap: var(--space-sm); }
 
 	.btn-mini {
 		flex: 0 0 auto; min-height: 32px; padding: 4px 10px;
@@ -6337,22 +6528,47 @@
 		.loc-popover { max-height: min(320px, 40vh); }
 		.loc-opt-w3w { min-height: 44px; }
 		.loc-opt-w3w-meta { font-size: 0.72rem; }
-		.mission-priority-group { flex-wrap: wrap; }
-		.priority-chip { flex: 1 1 45%; }
 	}
 
 	/* Missions */
-	.mission-toolbar {
-		display: flex;
-		align-items: center;
-		gap: var(--space-sm);
-		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-hairline);
+
+	/* The quick-create bar (M20): the roster's command bar, holding a
+	   sentence-case title rather than a callsign. */
+	.mission-quick-input {
+		font-family: var(--font-sans);
+		text-transform: none;
 	}
 
+	.mission-quick-error {
+		margin-top: var(--space-xs);
+	}
+
+	.mission-more-count {
+		min-width: 1.25em;
+		padding: 0 var(--space-xs);
+		border-radius: var(--radius-full);
+		background: var(--color-raised-strong);
+		border: 1px solid var(--color-control-border);
+		font-size: var(--roster-t-tag);
+		line-height: 1.4;
+		text-align: center;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.mission-more-chev {
+		flex-shrink: 0;
+		transition: transform var(--duration-fast);
+	}
+
+	.mission-more-chev.open {
+		transform: rotate(180deg);
+	}
+
+	/* The rest of the new mission, under the bar. Not sticky: the list
+	   scrolls over it. Controls on the button scale (32 px, 44 coarse). */
 	.mission-form {
 		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
+		border-bottom: 1px solid var(--color-hairline);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-sm);
@@ -6360,18 +6576,60 @@
 
 	.mission-form input,
 	.mission-form textarea {
+		box-sizing: border-box;
 		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
 		color: var(--color-text);
-		font-size: 0.85rem;
-		padding: 10px 12px;
-		outline: none;
-		min-height: 44px;
+		font: inherit;
+		font-size: var(--roster-t-body);
+		padding: 0 var(--space-sm);
+		min-height: var(--control-h);
 	}
 
 	.mission-form textarea {
+		padding: var(--space-xs) var(--space-sm);
 		resize: vertical;
+		line-height: 1.4;
+	}
+
+	.mission-form input:focus-visible,
+	.mission-form textarea:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -1px;
+		border-color: transparent;
+	}
+
+	.mission-form .mission-desc {
+		min-height: calc(2 * var(--control-h) - var(--space-sm));
+	}
+
+	/* Folded lists take no gap in the form. */
+	.mission-form [hidden] {
+		display: none;
+	}
+
+	/* One row of four, also on a phone ("Emergency" fits at 83 px). */
+	.mission-form .priority-chip {
+		padding: 0 var(--space-xs);
+	}
+
+	.mission-form .form-actions {
+		margin-top: 0;
+	}
+
+	.mission-form-lists {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-sm);
+	}
+
+	@media (pointer: coarse) {
+		.mission-form input,
+		.mission-form textarea {
+			min-height: var(--control-h-coarse);
+			font-size: 1rem;
+		}
 	}
 
 	.mission-assign-field {
@@ -6381,12 +6639,6 @@
 		min-width: 0;
 	}
 
-	.mission-assign-label {
-		font-size: 0.7rem;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		color: var(--color-text-muted);
-	}
 
 	/* Mission rows on hairlines, the roster's shell (MissionCard). A size
 	   container, so a row stacks its line 2 when the panel is phone-narrow
@@ -6395,8 +6647,10 @@
 		display: flex;
 		flex-direction: column;
 		container: missions / inline-size;
-		/* Nothing sticks above the group headers on this tab: they stick at
-		   the top, and a row scrolled into view clears its header (MissionCard). */
+	}
+	/* Observers have no quick-create bar: group headers stick at the top, and
+	   a row scrolled into view clears only its header (MissionCard). */
+	.mission-list--no-cmd {
 		--roster-cmd-height: 0px;
 	}
 	.mg-rows {

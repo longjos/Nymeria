@@ -1,6 +1,6 @@
 <script lang="ts" module>
 	import type { Annotation, MissionStatus, NetCheckIn, NetMission, NetNote, NoteCategory, NoteSeverity, OperatorStatus } from '#lib/types.js';
-	import type { MissionSection } from '#lib/missionRow.js';
+	import type { MissionSection, MissionPriority, MissionEditDraft, EditPlace, ResolvedPlace } from '#lib/missionRow.js';
 	import type { PickerSectionId } from '#lib/stationPicker.js';
 
 	/** What a mission row asks the Missions tab to do. Writes settle before they return. */
@@ -29,6 +29,10 @@
 		pickerHoverEnd(): void;
 		/** A station's name: its row on the Roster tab, scrolled to, flashed and focused (M21). */
 		goToStation(ci: NetCheckIn): void;
+		/** Priority from the expanded row's select or the ⋯ menu (M16); the select is put back on failure. */
+		setPriority(priority: MissionPriority, el?: HTMLSelectElement): Promise<boolean>;
+		/** Save an in-place edit of title, description and location. Resolves true when it landed (or nothing changed). */
+		saveEdit(draft: MissionEditDraft): Promise<boolean>;
 	}
 </script>
 
@@ -61,7 +65,7 @@
 	} from '#lib/rosterMeta.js';
 	import {
 		missionEdge, missionWhy, stationSummary, missionLocationSummary, missionAge, missionMenuItems, missionRowLabel,
-		MISSION_WHY_TEXT_VAR, type MissionMenuId
+		MISSION_WHY_TEXT_VAR, MISSION_PRIORITIES, type MissionMenuId, type MissionMenuItem
 	} from '#lib/missionRow.js';
 	import { placeMenu, rovingIndex } from '#lib/rosterRow.js';
 
@@ -86,7 +90,9 @@
 		highlighted = false,
 		section = null,
 		actions,
-		noteComposer
+		noteComposer,
+		editPlaces = [],
+		resolvePlace
 	}: {
 		m: NetMission;
 		/** ageClock: the age, the edge and the why line follow the tick. */
@@ -126,6 +132,10 @@
 		actions: MissionCardActions;
 		/** The tab's note composer, rendered in place when section is 'note'. */
 		noteComposer?: Snippet;
+		/** Net locations offered while editing the location (a datalist). */
+		editPlaces?: readonly EditPlace[];
+		/** Where an edited location puts the mission (missionRow.resolveEditedLocation). */
+		resolvePlace?: (text: string) => ResolvedPlace | null;
 	} = $props();
 
 	const closed = $derived(isMissionClosed(m.status));
@@ -141,6 +151,34 @@
 	const menuItems = $derived(missionMenuItems(m, { canShowOnMap }));
 	const showPriority = $derived(!!m.priority && m.priority !== 'routine');
 	const openLinkable = $derived(linkable.filter((a) => !a.missionIds?.includes(m.id)));
+
+	// ---- Priority select (M16) ------------------------------------------
+	// Arrow keys change a closed select one step at a time; the host sends
+	// only the last step pressed while a write is in flight. Until the chain
+	// settles and the stored priority catches up, the select shows what the
+	// NCS chose, so the next arrow steps on from there, not from the stored value.
+	let priorityChoice = $state<string | null>(null);
+	let priorityWrites = $state(0);
+	const shownPriority = $derived(priorityChoice ?? m.priority);
+	$effect(() => {
+		if (priorityChoice !== null && priorityWrites === 0 && m.priority === priorityChoice) priorityChoice = null;
+	});
+	async function choosePriority(el: HTMLSelectElement) {
+		const p = el.value as MissionPriority;
+		priorityChoice = p;
+		priorityWrites += 1;
+		let ok = false;
+		try {
+			ok = await actions.setPriority(p, el);
+		} finally {
+			priorityWrites -= 1;
+		}
+		if (priorityWrites > 0) return;
+		// Didn't save (or was skipped): show the stored value again. Saved:
+		// the socket brings it; if it never does, stop overriding the stored value.
+		if (!ok) priorityChoice = null;
+		else setTimeout(() => { if (priorityWrites === 0 && priorityChoice === p) priorityChoice = null; }, 4000);
+	}
 
 	let rowEl = $state<HTMLDivElement>();
 	let moreEl = $state<HTMLButtonElement>();
@@ -201,8 +239,14 @@
 		};
 	});
 
-	function chooseMore(item: MissionMenuId) {
+	function chooseMore(item: MissionMenuId, entry?: MissionMenuItem) {
 		switch (item) {
+			case 'priority':
+				// Focus goes back to ⋯; the tab keeps it there if the row moves (M16).
+				closeMenu(true);
+				if (entry?.priority && entry.priority !== m.priority) void actions.setPriority(entry.priority);
+				return;
+			case 'edit':
 			case 'assign':
 			case 'link':
 			case 'note':
@@ -317,12 +361,13 @@
 	/** The button that opened the editor (line 2's Assign or Note, or the
 	 *  region's), so a fold returns focus to it rather than to a twin. */
 	let opener: HTMLElement | null = null;
-	const isEditor = (s: MissionSection | null) => s === 'assign' || s === 'link' || s === 'note';
+	const isEditor = (s: MissionSection | null) => s === 'assign' || s === 'link' || s === 'note' || s === 'edit';
 	$effect(() => {
 		const cur = section;
 		const prev = lastSection;
 		lastSection = cur;
 		if (cur === prev || !rowEl) return;
+		if (cur === 'edit' && prev !== 'edit') startEdit();
 		if (isEditor(cur)) {
 			const a = document.activeElement;
 			const inRow = a instanceof HTMLElement && rowEl.contains(a) && a.matches('button:not([role^="menuitem"])');
@@ -347,7 +392,12 @@
 				ed?.querySelector<HTMLElement>('[role="option"][tabindex="0"], button[tabindex="0"]')?.focus({ preventScroll: true });
 			} else if (cur === 'note') {
 				rowEl.querySelector<HTMLElement>('.mc-x-editor textarea')?.focus();
-			} else if (cur === 'details' && (prev === 'assign' || prev === 'link' || prev === 'note')) {
+			} else if (cur === 'edit') {
+				const input = rowEl.querySelector<HTMLInputElement>('.mc-edit-title');
+				input?.focus();
+				input?.select();
+				rowEl.querySelector('.mc-edit')?.scrollIntoView({ block: 'nearest' });
+			} else if (cur === 'details' && isEditor(prev)) {
 				const active = document.activeElement;
 				if (!active || active === document.body) {
 					const back = opener?.isConnected && rowEl.contains(opener) ? opener : rowEl.querySelector<HTMLElement>(`[data-editor="${prev}"]`);
@@ -378,6 +428,72 @@
 				e.stopPropagation();
 				actions.open('details');
 				break;
+		}
+	}
+
+	// ---- Edit title, description and location in place (M16) ----
+	let editTitle = $state('');
+	let editDesc = $state('');
+	let editLoc = $state('');
+	let editError = $state('');
+	let editSaving = $state(false);
+	const editListId = $derived(`mc-edit-places-${m.id}`);
+
+	// What the editor opened on: Save sends only what differs from it (C8).
+	let editBase = { title: '', description: '', location: '' };
+
+	function startEdit() {
+		editTitle = m.title;
+		editDesc = m.description ?? '';
+		editLoc = m.location ?? '';
+		editBase = { title: editTitle, description: editDesc, location: editLoc };
+		editError = '';
+		editSaving = false;
+	}
+
+	/** What the location field will do to the map point, said under it. */
+	const editPlaceHint = $derived.by(() => {
+		const t = editLoc.trim();
+		if (t === editBase.location.trim()) return '';
+		const hadPoint = m.lat != null && m.lon != null;
+		if (!t) return hadPoint ? 'Clears the map point' : '';
+		const at = resolvePlace?.(t) ?? null;
+		if (!at) return hadPoint ? 'Text only: the old map point is cleared' : 'Text only: no map point';
+		if (at.source === 'location') return 'On the map at this net location';
+		return `On the map at ${formatCoord(at.lat, at.lon)}`;
+	});
+
+	async function saveEdit() {
+		if (editSaving) return;
+		if (!editTitle.trim()) {
+			editError = 'A mission needs a title';
+			rowEl?.querySelector<HTMLInputElement>('.mc-edit-title')?.focus();
+			return;
+		}
+		editError = '';
+		editSaving = true;
+		try {
+			await actions.saveEdit({ title: editTitle, description: editDesc, location: editLoc, base: editBase });
+		} finally {
+			editSaving = false;
+		}
+	}
+
+	function cancelEdit() {
+		actions.open('details');
+	}
+
+	/** Enter saves from a one-line field, Ctrl/⌘+Enter from the description;
+	 *  Escape folds the editor (not the row, not the panel). */
+	function onEditKeydown(e: KeyboardEvent) {
+		const t = e.target as HTMLElement;
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			e.stopPropagation();
+			cancelEdit();
+		} else if (e.key === 'Enter' && (t.tagName === 'INPUT' || e.ctrlKey || e.metaKey)) {
+			e.preventDefault();
+			void saveEdit();
 		}
 	}
 
@@ -535,6 +651,7 @@
 				</button>
 				<button
 					bind:this={moreEl}
+					data-mission-focus="more"
 					class="btn btn-icon"
 					class:open={menuOpen}
 					aria-haspopup="menu"
@@ -566,10 +683,57 @@
 
 	{#if expanded}
 		<div class="mc-region" id={regionId} role="region" aria-label="Details for {m.title}">
+			{#if section === 'edit' && canOperate}
+				<!-- Edit in place (M16): title, description, location. Only what
+				     changed is sent, so status and completedAt never move. -->
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div class="mc-x-editor mc-edit" role="group" aria-label="Edit {m.title}" onkeydown={onEditKeydown}>
+					<label class="mc-edit-field">
+						<span class="mc-x-label">Title</span>
+						<input
+							class="mc-input mc-edit-title"
+							type="text"
+							bind:value={editTitle}
+							aria-invalid={!!editError}
+							aria-describedby={editError ? `${regionId}-err` : undefined}
+							autocomplete="off"
+						/>
+					</label>
+					<label class="mc-edit-field">
+						<span class="mc-x-label">Description</span>
+						<textarea class="mc-input" rows="2" bind:value={editDesc} placeholder="Optional"></textarea>
+					</label>
+					<label class="mc-edit-field">
+						<span class="mc-x-label">Location</span>
+						<input
+							class="mc-input"
+							type="text"
+							bind:value={editLoc}
+							list={editPlaces.length ? editListId : undefined}
+							placeholder="Net location, coordinates, Plus Code or a description"
+							aria-describedby={editPlaceHint ? `${regionId}-loc` : undefined}
+							autocomplete="off"
+						/>
+						{#if editPlaces.length}
+							<datalist id={editListId}>
+								{#each editPlaces as p (p.label)}<option value={p.label}></option>{/each}
+							</datalist>
+						{/if}
+					</label>
+					{#if editPlaceHint}<p class="mc-x-meta" id="{regionId}-loc" aria-live="polite">{editPlaceHint}</p>{/if}
+					{#if editError}<p class="mc-edit-error" id="{regionId}-err" role="alert">{editError}</p>{/if}
+					<div class="mc-x-row mc-edit-actions">
+						<span class="mc-x-meta mc-x-grow"><span class="mc-edit-keys">Enter saves · Esc cancels</span></span>
+						<button class="btn" disabled={editSaving} onclick={cancelEdit}>Cancel</button>
+						<button class="btn btn-primary" aria-busy={editSaving} aria-disabled={editSaving} onclick={() => void saveEdit()}>{editSaving ? 'Saving…' : 'Save'}</button>
+					</div>
+				</div>
+			{:else}
 			{#if m.description}
 				<p class="mc-x-desc">{m.description}</p>
 			{/if}
-			{#if m.location || (m.lat != null && m.lon != null) || canShowOnMap}
+			{/if}
+			{#if section !== 'edit' && (m.location || (m.lat != null && m.lon != null) || canShowOnMap)}
 				<div class="mc-x-row">
 					{#if m.location}
 						<span class="mc-x-place"><RosterIcon name="mapPin" size={14} />{@render placeText(m.location, true)}</span>
@@ -751,7 +915,28 @@
 			{/if}
 
 			<div class="mc-x-row mc-x-foot">
+				{#if canOperate && !closed}
+					<!-- Escalate or stand down (M16): the row moves within its group, focus stays here. -->
+					<label class="mc-x-field" data-mission-focus="priority">
+						<span class="mc-x-label mc-x-label--inline">Priority</span>
+						<select
+							class="mc-select"
+							value={shownPriority}
+							onchange={(e) => void choosePriority(e.currentTarget)}
+						>
+							{#if !(MISSION_PRIORITIES as readonly string[]).includes(shownPriority)}
+								<option value={shownPriority} disabled>{trafficLabel(shownPriority)}</option>
+							{/if}
+							{#each MISSION_PRIORITIES as p (p)}
+								<option value={p}>{trafficLabel(p)}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
 				<span class="mc-x-meta mc-x-grow">{age.title}</span>
+				{#if canOperate && section !== 'edit'}
+					<button class="btn" data-editor="edit" aria-label="Edit title and details of {m.title}" onclick={() => actions.toggle('edit')}>Edit</button>
+				{/if}
 				{#if canOperate && closed}
 					<button class="btn" aria-label="Reopen {m.title}" aria-disabled={busy} onclick={() => void actions.setStatus('open')}>Reopen</button>
 				{/if}
@@ -769,15 +954,26 @@
 			use:topLayer
 			use:menuNav={{ onLeave: () => closeMenu(false), trigger: () => moreEl }}
 		>
-			{#each menuItems as item (item.id)}
+			{#each menuItems as item (item.priority ?? item.id)}
 				{#if item.separatorBefore}<div class="mc-menu-sep" role="separator"></div>{/if}
-				<button
-					role="menuitem"
-					class="mc-menu-item"
-					class:danger={item.danger}
-					disabled={busy && item.id === 'cancel'}
-					onclick={() => chooseMore(item.id)}
-				>{item.label}</button>
+				{#if item.groupLabel}<div class="mc-menu-group" role="presentation">{item.groupLabel}</div>{/if}
+				{#if item.id === 'priority'}
+					<button
+						role="menuitemradio"
+						aria-checked={!!item.checked}
+						class="mc-menu-item mc-menu-radio"
+						disabled={busy}
+						onclick={() => chooseMore(item.id, item)}
+					><span class="mc-menu-check" aria-hidden="true">{item.checked ? '✓' : ''}</span>{item.label}</button>
+				{:else}
+					<button
+						role="menuitem"
+						class="mc-menu-item"
+						class:danger={item.danger}
+						disabled={busy && item.id === 'cancel'}
+						onclick={() => chooseMore(item.id, item)}
+					>{item.label}</button>
+				{/if}
 			{/each}
 		</div>
 	{/if}
@@ -1433,6 +1629,94 @@
 		margin-top: var(--space-xs);
 	}
 
+	/* ---- Priority select and the in-place editor (M16) -------------------- */
+	.mc-x-field {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-sm);
+	}
+
+	.mc-x-label--inline {
+		flex: none;
+		color: var(--color-text-muted);
+	}
+
+	/* The roster's .rr-select / .rr-input: 3:1 border, the row's height. */
+	.mc-select,
+	.mc-input {
+		box-sizing: border-box;
+		height: var(--control-h-row);
+		padding: 0 var(--space-sm);
+		background: var(--color-bg);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font: inherit;
+		font-size: var(--roster-t-meta);
+	}
+
+	.mc-input {
+		width: 100%;
+		height: var(--control-h);
+		font-size: var(--roster-t-body);
+	}
+
+	textarea.mc-input {
+		height: auto;
+		padding: var(--space-xs) var(--space-sm);
+		resize: vertical;
+		line-height: 1.4;
+	}
+
+	.mc-select:focus-visible,
+	.mc-input:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -1px;
+		border-color: transparent;
+	}
+
+	.mc-input[aria-invalid='true'] {
+		border-color: var(--color-error-text);
+	}
+
+	.mc-edit {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-sm);
+	}
+
+	.mc-edit-field {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2xs);
+	}
+
+	.mc-edit-field .mc-x-label {
+		color: var(--color-text-muted);
+	}
+
+	.mc-edit .mc-x-meta {
+		margin: 0;
+	}
+
+	.mc-edit-error {
+		margin: 0;
+		font-size: var(--roster-t-meta);
+		color: var(--color-error-text);
+	}
+
+	/* The one primary on an open editor: Save (roster review §3.5). */
+	.btn-primary {
+		background: var(--color-accent-strong);
+		border-color: var(--color-accent-strong);
+		color: var(--color-on-accent);
+	}
+
+	.btn-primary:hover:not([aria-disabled='true']):not(:disabled) {
+		background: var(--color-accent-strong-hover);
+		border-color: var(--color-accent-strong-hover);
+	}
+
 	/* ---- ⋯ menu (top layer) ----------------------------------------------- */
 	.mc-menu {
 		position: fixed;
@@ -1480,6 +1764,22 @@
 		color: var(--color-error-text);
 	}
 
+	/* The ⋯ menu's Priority radios: a small heading, a check column. */
+	.mc-menu-group {
+		padding: var(--space-2xs) var(--space-sm);
+		font-size: var(--roster-t-tag);
+		font-weight: 600;
+		letter-spacing: var(--roster-tag-tracking);
+		text-transform: uppercase;
+		color: var(--color-text-muted);
+	}
+
+	.mc-menu-check {
+		width: 1em;
+		flex-shrink: 0;
+		text-align: center;
+	}
+
 	.mc-menu-sep {
 		height: 1px;
 		margin: var(--space-xs) 0;
@@ -1500,6 +1800,16 @@
 		.mc-menu-item,
 		.mc-x-option {
 			min-height: var(--control-h-coarse);
+		}
+
+		.mc-edit-keys {
+			display: none;
+		}
+
+		.mc-select,
+		.mc-input {
+			height: var(--control-h-coarse);
+			font-size: 1rem;
 		}
 
 		.mc-x-tag,

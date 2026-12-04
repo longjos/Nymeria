@@ -441,3 +441,92 @@ func TestHandleAssignMissionOperator_ClosedMissionConflict(t *testing.T) {
 		t.Errorf("assign to a cancelled mission = %d, want 409 (%s)", w.Code, w.Body.String())
 	}
 }
+
+// Editing a mission (title, description, location, priority) sends only the
+// edited fields: the server merges them onto the stored mission, so the
+// status, completedAt and the crew record are kept (review M16).
+func TestHandleUpdateMission_PartialEditKeepsLifecycle(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string // set before the edit
+		body   string
+	}{
+		{"rename an open mission", netcontrol.MissionOpen, `{"title":"Rider injured"}`},
+		{"escalate an in-progress mission", netcontrol.MissionActive, `{"priority":"emergency"}`},
+		{"fix a done mission's title", netcontrol.MissionComplete, `{"title":"Rider injured","description":"collarbone"}`},
+		{"move a cancelled mission", netcontrol.MissionCancelled, `{"location":"Rest Stop 3","lat":35.2,"lon":-82.5}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, netMgr, sessMgr := newTestNetServer(t)
+			_, token := userWithRole(t, sessMgr, "OP", session.RoleOperator)
+			n, _ := netMgr.CreateNet(store.Net{Name: "Net"})
+			netMgr.OpenNet(n.ID)
+			ci, _ := netMgr.CheckIn(n.ID, "N4MED", "", "")
+			m, _ := netMgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Flat tire", Description: "mile 41"})
+			if tt.status != netcontrol.MissionOpen {
+				if _, err := netMgr.AssignMission(n.ID, ci.ID, m.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.status == netcontrol.MissionComplete || tt.status == netcontrol.MissionCancelled {
+				cur := findMission(netMgr.GetMissions(n.ID), m.ID)
+				cur.Status = tt.status
+				if _, err := netMgr.UpdateMission(*cur); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := *findMission(netMgr.GetMissions(n.ID), m.ID)
+
+			r := httptest.NewRequest("PUT", "/api/nets/"+n.ID+"/missions/"+m.ID, strings.NewReader(tt.body))
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			if w.Code != 200 {
+				t.Fatalf("PUT %s = %d %s", tt.body, w.Code, w.Body.String())
+			}
+			after := *findMission(netMgr.GetMissions(n.ID), m.ID)
+			if after.Status != before.Status {
+				t.Errorf("status %q → %q", before.Status, after.Status)
+			}
+			switch {
+			case before.CompletedAt == nil && after.CompletedAt != nil:
+				t.Errorf("an edit stamped completedAt")
+			case before.CompletedAt != nil && (after.CompletedAt == nil || !after.CompletedAt.Equal(*before.CompletedAt)):
+				t.Errorf("completedAt %v → %v", before.CompletedAt, after.CompletedAt)
+			}
+			if strings.Join(after.WorkedBy, ",") != strings.Join(before.WorkedBy, ",") {
+				t.Errorf("workedBy %v → %v", before.WorkedBy, after.WorkedBy)
+			}
+			if !after.CreatedAt.Equal(before.CreatedAt) {
+				t.Errorf("createdAt moved")
+			}
+			// The fields the body did not name are untouched.
+			if !strings.Contains(tt.body, `"description"`) && after.Description != before.Description {
+				t.Errorf("description %q → %q", before.Description, after.Description)
+			}
+			if !strings.Contains(tt.body, `"title"`) && after.Title != before.Title {
+				t.Errorf("title %q → %q", before.Title, after.Title)
+			}
+		})
+	}
+}
+
+func TestHandleUpdateMission_EditValidation(t *testing.T) {
+	for _, body := range []string{`{"title":"  "}`, `{"priority":"urgent"}`} {
+		t.Run(body, func(t *testing.T) {
+			srv, netMgr, sessMgr := newTestNetServer(t)
+			_, token := userWithRole(t, sessMgr, "OP", session.RoleOperator)
+			n, _ := netMgr.CreateNet(store.Net{Name: "Net"})
+			netMgr.OpenNet(n.ID)
+			m, _ := netMgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Flat tire"})
+			r := httptest.NewRequest("PUT", "/api/nets/"+n.ID+"/missions/"+m.ID, strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			if w.Code != 400 {
+				t.Errorf("PUT %s = %d, want 400 (%s)", body, w.Code, w.Body.String())
+			}
+		})
+	}
+}

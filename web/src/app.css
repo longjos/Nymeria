@@ -3,6 +3,13 @@
 	--color-surface: #16213e;
 	--color-primary: #0f3460;
 	--color-accent: #e94560;
+	/* The accent as a fill behind text (a primary button's label): white on it
+	   is 4.57:1 (#e94560 gives 3.83:1), and the fill is 3.73:1 on --color-bg. */
+	--color-accent-strong: #d63a54;
+	/* Hover on a primary: darker, so the label gains contrast (5.50:1) rather
+	   than losing it to opacity. Every primary (Create, Save, the bars' +)
+	   uses this pair, so a view's primary looks the same wherever it sits. */
+	--color-accent-strong-hover: #c2304a;
 	--color-text: #eee;
 	--color-text-muted: #aaa;
 

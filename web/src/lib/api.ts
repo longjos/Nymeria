@@ -252,7 +252,7 @@ export const api = {
 	/** Check a checked-out station back in (a new check-in keeping its tactical call). */
 	reCheckIn: (netId: string, ciId: string) => post<NetCheckIn>(`/nets/${netId}/checkin/${ciId}/recheckin`, {}),
 	createMission: (netId: string, data: Partial<NetMission>) => post<CreateMissionResponse>(`/nets/${netId}/missions`, data),
-	updateMission: (netId: string, mId: string, data: Partial<NetMission>) => put<UpdateMissionResponse>(`/nets/${netId}/missions/${mId}`, data),
+	updateMission: (netId: string, mId: string, data: Omit<Partial<NetMission>, 'lat' | 'lon'> & { lat?: number | null; lon?: number | null }) => put<UpdateMissionResponse>(`/nets/${netId}/missions/${mId}`, data),
 	addNetNote: (netId: string, data: { checkInId?: string; missionId?: string; content: string; category?: string; severity?: string }) => post<NetNote>(`/nets/${netId}/notes`, data),
 	netEvents: (netId: string) => get<NetEvent[]>(`/nets/${netId}/events`),
 	netNotes: (netId: string) => get<NetNote[]>(`/nets/${netId}/notes`),

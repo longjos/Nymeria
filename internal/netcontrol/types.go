@@ -38,6 +38,16 @@ var validMissionStatuses = map[string]bool{
 // statuses. Matching is exact: the frontend sends the stored values.
 func ValidMissionStatus(s string) bool { return validMissionStatuses[s] }
 
+// ValidMissionPriority reports whether p is one of the four mission
+// priorities (the traffic words without "none").
+func ValidMissionPriority(p string) bool {
+	switch p {
+	case TrafficRoutine, TrafficPriority, TrafficWelfare, TrafficEmergency:
+		return true
+	}
+	return false
+}
+
 // MissionClosed reports whether a mission status is terminal (Done or
 // Cancelled): its stations are released and it no longer needs anyone.
 func MissionClosed(s string) bool { return s == MissionComplete || s == MissionCancelled }

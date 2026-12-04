@@ -4036,3 +4036,116 @@ func TestCreateMissionWithAssigneesHasNoUnassignedSince(t *testing.T) {
 		t.Errorf("stored unassignedSince = %v, want nil", got)
 	}
 }
+
+// An edit (title, description, location, priority) is a partial update: it
+// keeps the status, completedAt and the crew record, and the timeline says
+// what changed rather than "updated" (review M16).
+func TestMissionEditSummary(t *testing.T) {
+	base := store.NetMission{Title: "Flat tire", Priority: TrafficRoutine, Description: "mile 41", Location: "Rest Stop 2"}
+	with := func(f func(*store.NetMission)) store.NetMission {
+		m := base
+		f(&m)
+		return m
+	}
+	tests := []struct {
+		name string
+		to   store.NetMission
+		want string
+	}{
+		{"nothing changed", base, `Mission "Flat tire" updated`},
+		{"escalated", with(func(m *store.NetMission) { m.Priority = TrafficEmergency }), `Mission "Flat tire" priority Routine → Emergency`},
+		{"lowered", with(func(m *store.NetMission) { m.Priority = TrafficWelfare }), `Mission "Flat tire" priority Routine → Welfare`},
+		{"renamed", with(func(m *store.NetMission) { m.Title = "Rider injured" }), `Mission "Flat tire" renamed "Rider injured"`},
+		{"description", with(func(m *store.NetMission) { m.Description = "mile 42" }), `Mission "Flat tire" details edited`},
+		{"location", with(func(m *store.NetMission) { m.Location = "Rest Stop 3" }), `Mission "Flat tire" location Rest Stop 3`},
+		{"location cleared", with(func(m *store.NetMission) { m.Location = "" }), `Mission "Flat tire" location cleared`},
+		{"renamed and escalated", with(func(m *store.NetMission) {
+			m.Title = "Rider injured"
+			m.Priority = TrafficEmergency
+		}), `Mission "Flat tire" renamed "Rider injured"; priority Routine → Emergency`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := missionEditSummary(base, tt.to); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUpdateMissionEditValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		edit    func(*store.NetMission)
+		wantErr bool
+	}{
+		{"rename", func(m *store.NetMission) { m.Title = "Rider injured" }, false},
+		{"escalate", func(m *store.NetMission) { m.Priority = TrafficEmergency }, false},
+		{"every priority", func(m *store.NetMission) { m.Priority = TrafficWelfare }, false},
+		{"empty title", func(m *store.NetMission) { m.Title = "" }, true},
+		{"blank title", func(m *store.NetMission) { m.Title = "   " }, true},
+		{"unknown priority", func(m *store.NetMission) { m.Priority = "urgent" }, true},
+		{"none is a station's traffic, not a priority", func(m *store.NetMission) { m.Priority = TrafficNone }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := newTestManager(t)
+			n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+			mgr.OpenNet(n.ID)
+			m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Flat tire"})
+			ed := *m
+			tt.edit(&ed)
+			_, err := mgr.UpdateMission(ed)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("UpdateMission: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidMission) {
+				t.Fatalf("err = %v, want ErrInvalidMission", err)
+			}
+			if got := missionByID(t, mgr, n.ID, m.ID); got.Title != "Flat tire" || got.Priority != TrafficRoutine {
+				t.Errorf("rejected edit changed the mission: %+v", got)
+			}
+		})
+	}
+}
+
+// A mission stored with a legacy priority word keeps it through an edit
+// that does not touch the priority.
+func TestUpdateMissionKeepsLegacyPriority(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Old", Priority: "high"})
+	ed := *m
+	ed.Title = "Renamed"
+	if _, err := mgr.UpdateMission(ed); err != nil {
+		t.Fatalf("UpdateMission: %v", err)
+	}
+	if got := missionByID(t, mgr, n.ID, m.ID); got.Priority != "high" || got.Title != "Renamed" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestEditMissionTimelineSaysWhatChanged(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Flat tire"})
+	ed := *m
+	ed.Priority = TrafficEmergency
+	if _, err := mgr.UpdateMission(ed); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, e := range mustEvents(t, mgr, n.ID) {
+		if e.Type == "mission_updated" && e.Summary == `Mission "Flat tire" priority Routine → Emergency` {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no escalation line in the timeline: %+v", mustEvents(t, mgr, n.ID))
+	}
+}

@@ -2619,7 +2619,7 @@ func (s *Server) handleUpdateMission(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		code := http.StatusInternalServerError
 		switch {
-		case errors.Is(err, netcontrol.ErrInvalidMissionStatus):
+		case errors.Is(err, netcontrol.ErrInvalidMissionStatus), errors.Is(err, netcontrol.ErrInvalidMission):
 			code = http.StatusBadRequest
 		case errors.Is(err, netcontrol.ErrMissionNotFound):
 			code = http.StatusNotFound

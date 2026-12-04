@@ -31,7 +31,12 @@ import {
 	metricOpensClosed,
 	readMissionGroupOpen,
 	writeMissionGroupOpen,
-	MISSION_GROUP_OPEN_STORAGE_KEY
+	MISSION_GROUP_OPEN_STORAGE_KEY,
+	MISSION_PRIORITIES,
+	missionEditPatch,
+	resolveEditedLocation,
+	type EditPlace,
+	missionDraftExtras
 } from './missionRow';
 import { checkInsByMission } from './missionMeta';
 import { GROUP_OPEN_STORAGE_KEY } from './rosterGroups';
@@ -397,22 +402,39 @@ describe('missionAge (M9: the age says what it measures)', () => {
 
 describe('missionMenuItems (§3.4 ⋯ menu)', () => {
 	const ids = (items: { id: string }[]) => items.map((i) => i.id);
+	const prios = (items: { id: string; priority?: string; checked?: boolean }[]) =>
+		items.filter((i) => i.id === 'priority').map((i) => `${i.priority}${i.checked ? '*' : ''}`);
 
-	it('a live mission: assign, note, link, map, then Cancel mission last and dangerous', () => {
+	it('a live mission: assign, note, link, the four priorities, edit, map, then Cancel mission last and dangerous', () => {
 		const items = missionMenuItems(mission('a'), { canShowOnMap: true });
-		expect(ids(items)).toEqual(['assign', 'note', 'link', 'map', 'cancel']);
+		expect(ids(items)).toEqual(['assign', 'note', 'link', 'priority', 'priority', 'priority', 'priority', 'edit', 'map', 'cancel']);
 		const cancel = items.at(-1)!;
 		expect(cancel).toMatchObject({ label: 'Cancel mission', danger: true, separatorBefore: true });
 		expect(items.filter((i) => i.danger)).toHaveLength(1);
 	});
 
-	it('nothing to show on the map: no Show on map', () => {
-		expect(ids(missionMenuItems(mission('a', { status: 'active' }), { canShowOnMap: false }))).toEqual(['assign', 'note', 'link', 'cancel']);
+	it('priority is a radio group in the menu, the current one checked, headed once', () => {
+		const items = missionMenuItems(mission('a', { priority: 'welfare' }), { canShowOnMap: false });
+		expect(prios(items)).toEqual(['routine', 'priority', 'welfare*', 'emergency']);
+		const radios = items.filter((i) => i.id === 'priority');
+		expect(radios[0]).toMatchObject({ separatorBefore: true, groupLabel: 'Priority' });
+		expect(radios.slice(1).every((r) => !r.groupLabel)).toBe(true);
+		expect(radios.map((r) => r.label)).toEqual(['Routine', 'Priority', 'Welfare', 'Emergency']);
+		// The item after the group starts a new block.
+		expect(items[items.indexOf(radios[3]) + 1]).toMatchObject({ id: 'edit', separatorBefore: true });
 	});
 
-	it('a closed mission: only a note and the map (reopen is on the status pill)', () => {
-		expect(ids(missionMenuItems(mission('a', { status: 'complete' }), { canShowOnMap: true }))).toEqual(['note', 'map']);
-		expect(ids(missionMenuItems(mission('a', { status: 'cancelled' }), { canShowOnMap: false }))).toEqual(['note']);
+	it('a legacy priority word checks nothing but is still offered the four', () => {
+		expect(prios(missionMenuItems(mission('a', { priority: 'high' }), { canShowOnMap: false }))).toEqual(['routine', 'priority', 'welfare', 'emergency']);
+	});
+
+	it('nothing to show on the map: no Show on map', () => {
+		expect(ids(missionMenuItems(mission('a', { status: 'active' }), { canShowOnMap: false }))).toEqual(['assign', 'note', 'link', 'priority', 'priority', 'priority', 'priority', 'edit', 'cancel']);
+	});
+
+	it('a closed mission: a note, a fix to its title and details, and the map; its priority is history', () => {
+		expect(ids(missionMenuItems(mission('a', { status: 'complete' }), { canShowOnMap: true }))).toEqual(['note', 'edit', 'map']);
+		expect(ids(missionMenuItems(mission('a', { status: 'cancelled' }), { canShowOnMap: false }))).toEqual(['note', 'edit']);
 	});
 
 	it('one noun: location, and labels in sentence case', () => {
@@ -420,6 +442,119 @@ describe('missionMenuItems (§3.4 ⋯ menu)', () => {
 			expect(it.label).not.toMatch(/annotation/i);
 			expect(it.label.slice(1)).toBe(it.label.slice(1).toLowerCase());
 		}
+	});
+});
+
+describe('MISSION_PRIORITIES', () => {
+	it('the four, least urgent first (the create form and the select list them in this order)', () => {
+		expect(MISSION_PRIORITIES).toEqual(['routine', 'priority', 'welfare', 'emergency']);
+	});
+});
+
+describe('escalation (M16): Routine → Emergency moves the row up its group', () => {
+	it('to the top when no older emergency waits', () => {
+		const ms = [
+			mission('p', { priority: 'priority', createdAt: ago(30 * MIN) }),
+			mission('w', { priority: 'welfare', createdAt: ago(20 * MIN) }),
+			mission('r', { priority: 'routine', createdAt: ago(5 * MIN) })
+		];
+		expect(sortMissions(ms).map((m) => m.id)).toEqual(['p', 'w', 'r']);
+		const up = ms.map((m) => (m.id === 'r' ? { ...m, priority: 'emergency' as const } : m));
+		expect(sortMissions(up).map((m) => m.id)).toEqual(['r', 'p', 'w']);
+		// Same group: escalation never moves a mission between groups.
+		expect(missionGroup(up[2], 0)).toBe(missionGroup(ms[2], 0));
+	});
+
+	it('below an older emergency (oldest first inside a priority)', () => {
+		const ms = [mission('e', { priority: 'emergency', createdAt: ago(40 * MIN) }), mission('r', { createdAt: ago(5 * MIN) })];
+		const up = ms.map((m) => (m.id === 'r' ? { ...m, priority: 'emergency' as const } : m));
+		expect(sortMissions(up).map((m) => m.id)).toEqual(['e', 'r']);
+	});
+});
+
+describe('resolveEditedLocation (M16: where an edited location puts the mission on the map)', () => {
+	const places: EditPlace[] = [
+		{ label: 'Rest Stop 3 – Hooker Falls lot', point: { lat: 35.2, lon: -82.6 } },
+		{ label: 'Course route', point: null }
+	];
+	const ref = { lat: 35.3, lon: -82.4 };
+	it.each([
+		['a net location, by its label', 'Rest Stop 3 – Hooker Falls lot', { lat: 35.2, lon: -82.6, source: 'location' }],
+		['label match ignores case and spaces', '  rest stop 3 – hooker falls LOT ', { lat: 35.2, lon: -82.6, source: 'location' }],
+		['decimal coordinates', '35.25, -82.51', { lat: 35.25, lon: -82.51, source: 'coords' }],
+		['coordinates without a comma', '35.25 -82.51', { lat: 35.25, lon: -82.51, source: 'coords' }]
+	])('%s', (_, text, want) => {
+		const got = resolveEditedLocation(text, places, ref);
+		expect(got).not.toBeNull();
+		expect(got!.source).toBe(want.source);
+		expect(got!.lat).toBeCloseTo(want.lat as number, 5);
+		expect(got!.lon).toBeCloseTo(want.lon as number, 5);
+	});
+
+	it('a full Plus Code resolves to its cell', () => {
+		const got = resolveEditedLocation('867V6C22+22', places, ref);
+		expect(got?.source).toBe('pluscode');
+		expect(got!.lat).toBeGreaterThan(35);
+		expect(got!.lat).toBeLessThan(36);
+	});
+
+	it.each([
+		['free text', 'behind the fire station'],
+		['empty', '   '],
+		['a location with no point', 'Course route'],
+		['coordinates out of range', '135.2, -82.5']
+	])('%s: no map point', (_, text) => {
+		expect(resolveEditedLocation(text, places, ref)).toBeNull();
+	});
+});
+
+describe('missionEditPatch (M16: Edit sends only what changed)', () => {
+	const m = mission('a', { title: 'Flat tire', description: 'mile 41', location: 'Rest Stop 2', lat: 35.1, lon: -82.4, status: 'complete', completedAt: ago(MIN) });
+	const none = () => null;
+
+	it('nothing changed: an empty patch (no write)', () => {
+		expect(missionEditPatch(m, { title: 'Flat tire ', description: 'mile 41', location: 'Rest Stop 2' }, none)).toEqual({ ok: true, patch: {} });
+	});
+
+	it('a rename sends the title alone, never status or completedAt', () => {
+		const r = missionEditPatch(m, { title: 'Rider injured', description: 'mile 41', location: 'Rest Stop 2' }, none);
+		expect(r).toEqual({ ok: true, patch: { title: 'Rider injured' } });
+	});
+
+	it('a blank title is refused', () => {
+		expect(missionEditPatch(m, { title: '  ', description: '', location: '' }, none)).toEqual({ ok: false, error: 'A mission needs a title' });
+	});
+
+	it('a new location takes its point, or clears the old one when it has none', () => {
+		const at = () => ({ lat: 35.2, lon: -82.6, source: 'location' as const });
+		expect(missionEditPatch(m, { title: 'Flat tire', description: 'mile 41', location: 'Rest Stop 3' }, at)).toEqual({
+			ok: true, patch: { location: 'Rest Stop 3', lat: 35.2, lon: -82.6 }
+		});
+		expect(missionEditPatch(m, { title: 'Flat tire', description: 'mile 41', location: 'behind the barn' }, none)).toEqual({
+			ok: true, patch: { location: 'behind the barn', lat: null, lon: null }
+		});
+		expect(missionEditPatch(m, { title: 'Flat tire', description: 'mile 41', location: '' }, none)).toEqual({
+			ok: true, patch: { location: '', lat: null, lon: null }
+		});
+	});
+
+	it('description is trimmed and compared trimmed', () => {
+		expect(missionEditPatch(m, { title: 'Flat tire', description: '  mile 42 \n', location: 'Rest Stop 2' }, none)).toEqual({
+			ok: true, patch: { description: 'mile 42' }
+		});
+	});
+
+	it('compares with the values the editor opened on, so a concurrent change to an untouched field is kept', () => {
+		// Opened on Rest Stop 2; another operator moved it to Rest Stop 3 meanwhile.
+		const moved = { ...m, location: 'Rest Stop 3', lat: 35.2, lon: -82.6 };
+		const base = { title: 'Flat tire', description: 'mile 41', location: 'Rest Stop 2' };
+		expect(missionEditPatch(moved, { title: 'Rider injured', description: 'mile 41', location: 'Rest Stop 2', base }, none)).toEqual({
+			ok: true, patch: { title: 'Rider injured' }
+		});
+		// A field the NCS did change is still sent.
+		expect(missionEditPatch(moved, { title: 'Flat tire', description: 'mile 41', location: 'Rest Stop 4', base }, none)).toEqual({
+			ok: true, patch: { location: 'Rest Stop 4', lat: null, lon: null }
+		});
 	});
 });
 
@@ -637,5 +772,20 @@ describe('readMissionGroupOpen / writeMissionGroupOpen (Closed remembers its sta
 		const throwing = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
 		expect(readMissionGroupOpen('closed', throwing)).toBe(false);
 		expect(() => writeMissionGroupOpen('closed', true, throwing)).not.toThrow();
+	});
+});
+
+describe('missionDraftExtras (M20: what More holds beyond the title)', () => {
+	const empty = { priority: 'routine', location: '', description: '', assignees: 0, links: 0 };
+	it.each([
+		['nothing: Enter makes a plain Routine mission', empty, 0],
+		['a priority other than Routine', { ...empty, priority: 'emergency' }, 1],
+		['a location', { ...empty, location: 'Rest Stop 3' }, 1],
+		['blank text does not count', { ...empty, location: '  ', description: ' ' }, 0],
+		['a description', { ...empty, description: 'collarbone' }, 1],
+		['each station and each linked location', { ...empty, assignees: 2, links: 1 }, 3],
+		['all of it', { priority: 'welfare', location: 'x', description: 'y', assignees: 1, links: 2 }, 6]
+	])('%s', (_, d, n) => {
+		expect(missionDraftExtras(d)).toBe(n);
 	});
 });

@@ -12,6 +12,7 @@ import { stationIdentity, trafficLabel } from './rosterMeta';
 import { toggleRowOpen } from './rosterRow';
 import { readOpenState, writeOpenState, type KV } from './rosterGroups';
 import { minutesSince } from './staleness';
+import { detectFormat, parsePlusCode, parseMGRS, isGeocodeError, type RefPoint } from './geocodes';
 
 const MIN = 60_000;
 
@@ -381,26 +382,51 @@ export function missionAge(
 	return { text: duration(minutesSince(m.createdAt, now)), title: `Created ${fmt(m.createdAt)}` };
 }
 
-export type MissionMenuId = 'assign' | 'note' | 'link' | 'map' | 'cancel';
+export type MissionMenuId = 'assign' | 'note' | 'link' | 'priority' | 'edit' | 'map' | 'cancel';
+
+/** The four mission priorities, least urgent first (the create form, the
+ *  expanded row's select and the ⋯ menu list them in this order). */
+export const MISSION_PRIORITIES = ['routine', 'priority', 'welfare', 'emergency'] as const;
+export type MissionPriority = (typeof MISSION_PRIORITIES)[number];
 
 export interface MissionMenuItem {
 	id: MissionMenuId;
 	label: string;
 	danger?: boolean;
 	separatorBefore?: boolean;
+	/** 'priority' items: a menuitemradio for this priority. */
+	priority?: MissionPriority;
+	checked?: boolean;
+	/** Heading shown above the first item of a radio group. */
+	groupLabel?: string;
 }
 
 /**
- * The row's ⋯ menu (§3.4), in this order. A closed mission takes notes and
- * can be shown on the map; reopening it is the status pill's job. Cancel
+ * The row's ⋯ menu (§3.4), in this order: Assign station · Add note · Link
+ * location · Priority (four radios, the current one checked; M16) · Edit
+ * title and details · Show on map · Cancel mission. A closed mission takes
+ * notes and a fix to its title and details, and can be shown on the map; its
+ * priority is history, and reopening it is the status pill's job. Cancel
  * mission is last and the only dangerous item.
  */
-export function missionMenuItems(m: Pick<NetMission, 'status'>, o: { canShowOnMap: boolean }): MissionMenuItem[] {
+export function missionMenuItems(m: Pick<NetMission, 'status' | 'priority'>, o: { canShowOnMap: boolean }): MissionMenuItem[] {
 	const closed = isMissionClosed(m.status);
 	const items: MissionMenuItem[] = [];
 	if (!closed) items.push({ id: 'assign', label: 'Assign station' });
 	items.push({ id: 'note', label: 'Add note' });
-	if (!closed) items.push({ id: 'link', label: 'Link location' });
+	if (!closed) {
+		items.push({ id: 'link', label: 'Link location' });
+		MISSION_PRIORITIES.forEach((p, i) =>
+			items.push({
+				id: 'priority',
+				label: trafficLabel(p),
+				priority: p,
+				checked: m.priority === p,
+				...(i === 0 ? { separatorBefore: true, groupLabel: 'Priority' } : {})
+			})
+		);
+	}
+	items.push({ id: 'edit', label: 'Edit title and details', ...(closed ? {} : { separatorBefore: true }) });
 	if (o.canShowOnMap) items.push({ id: 'map', label: 'Show on map' });
 	if (!closed) items.push({ id: 'cancel', label: 'Cancel mission', danger: true, separatorBefore: true });
 	return items;
@@ -419,7 +445,7 @@ export function missionRowLabel(m: Pick<NetMission, 'title' | 'status' | 'priori
 // ---- One expanded mission (M18) --------------------------------------------
 
 /** What the one expanded mission shows: its details, or one editor in place. */
-export type MissionSection = 'details' | 'assign' | 'link' | 'note';
+export type MissionSection = 'details' | 'assign' | 'link' | 'note' | 'edit';
 
 export interface MissionOpen {
 	id: string;
@@ -455,4 +481,117 @@ export function missionJump(
 		// unsent text is kept for when that note is reopened, not thrown away.
 		keepDraftOf: cur && cur.id !== m.id && cur.section === 'note' && hasDraft ? cur.id : null
 	};
+}
+
+// ---- Editing in place (M16) ------------------------------------------------
+
+/** A net location an edited mission location can name: its label and the
+ *  point it puts the mission at (null for a location with no point). */
+export interface EditPlace {
+	label: string;
+	point: { lat: number; lon: number } | null;
+}
+
+export interface ResolvedPlace {
+	lat: number;
+	lon: number;
+	/** What the text was read as, for the hint under the field. */
+	source: 'location' | 'coords' | 'pluscode' | 'mgrs';
+}
+
+const COORDS_RE = /^\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d{1,3}(?:\.\d+)?)\s*$/;
+
+/**
+ * Where an edited location puts the mission on the map: a net location named
+ * by its label (case and outer spaces ignored), decimal "lat, lon", or a Plus
+ * Code / MGRS reference. Anything else is text only (null), and the edit
+ * clears the old point rather than leave the mission pinned somewhere its
+ * words no longer say. `ref` recovers a short Plus Code.
+ */
+export function resolveEditedLocation(text: string, places: readonly EditPlace[], ref: RefPoint | null): ResolvedPlace | null {
+	const t = text.trim();
+	if (!t) return null;
+	const key = t.toLowerCase();
+	const named = places.find((p) => p.label.trim().toLowerCase() === key);
+	if (named) return named.point ? { ...named.point, source: 'location' } : null;
+	const c = COORDS_RE.exec(t);
+	if (c) {
+		const lat = Number(c[1]);
+		const lon = Number(c[2]);
+		return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon, source: 'coords' } : null;
+	}
+	const format = detectFormat(t);
+	if (format === 'pluscode' || format === 'mgrs') {
+		const r = format === 'pluscode' ? parsePlusCode(t, ref) : parseMGRS(t);
+		if (!isGeocodeError(r)) return { lat: r.lat, lon: r.lon, source: format };
+	}
+	return null;
+}
+
+/** What an edit sends: only the fields that changed. Never status or
+ *  completedAt, so an edit can't move a mission through its lifecycle. */
+export interface MissionEditPatch {
+	title?: string;
+	description?: string;
+	location?: string;
+	lat?: number | null;
+	lon?: number | null;
+}
+
+export interface MissionEditDraft {
+	title: string;
+	description: string;
+	location: string;
+	/**
+	 * The values the editor opened on. A field is sent only if the draft
+	 * differs from these, so a field another operator changed while the
+	 * editor was open, and this NCS never touched, is not written back.
+	 */
+	base?: { title: string; description: string; location: string };
+}
+
+/**
+ * The PUT body for an in-place edit. Fields are trimmed and compared trimmed;
+ * an unchanged field is left out, and an empty patch means nothing to write.
+ * A changed location takes the point `resolve` finds for it, or clears the
+ * old point (null) when it has none.
+ */
+export function missionEditPatch(
+	m: Pick<NetMission, 'title' | 'description' | 'location'>,
+	draft: MissionEditDraft,
+	resolve: (location: string) => ResolvedPlace | null
+): { ok: true; patch: MissionEditPatch } | { ok: false; error: string } {
+	const title = draft.title.trim();
+	if (!title) return { ok: false, error: 'A mission needs a title' };
+	const was = draft.base ?? { title: m.title, description: m.description ?? '', location: m.location ?? '' };
+	const patch: MissionEditPatch = {};
+	if (title !== was.title.trim()) patch.title = title;
+	const description = draft.description.trim();
+	if (description !== was.description.trim()) patch.description = description;
+	const location = draft.location.trim();
+	if (location !== was.location.trim()) {
+		const at = location ? resolve(location) : null;
+		patch.location = location;
+		patch.lat = at ? at.lat : null;
+		patch.lon = at ? at.lon : null;
+	}
+	return { ok: true, patch };
+}
+
+// ---- Quick create (M20) ------------------------------------------------------
+
+/**
+ * How many things the folded "More" form holds beyond the title: a priority
+ * other than Routine, a location, a description, each station and each
+ * linked location. The More button shows it, so a fold never hides what
+ * Enter will send; 0 means Enter makes a plain Routine mission.
+ */
+export function missionDraftExtras(d: { priority: string; location: string; description: string; assignees: number; links: number }): number {
+	return (
+		(d.priority && d.priority !== 'routine' ? 1 : 0) +
+		(d.location.trim() ? 1 : 0) +
+		(d.description.trim() ? 1 : 0) +
+		d.assignees +
+		d.links
+	);
 }
