@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { timeAgo } from '#lib/utils.js';
 	import { api } from '#lib/api.js';
-	import type { NetCheckIn, NetMission } from '#lib/types.js';
+	import type { NetMission } from '#lib/types.js';
 	import {
 		activeNet, checkIns,
 		activeMissions, recentSignificantEvents,
@@ -12,10 +12,18 @@
 	import { tierRank } from '#lib/wxAlertMeta.js';
 	import { clock } from '#lib/wxAlertTime.js';
 	import { rideMode } from '#lib/stores/ride.js';
+	import { ageClock } from '#lib/stores/clock.js';
+	import { showToast } from '#lib/stores/toast.js';
+	import { canOperate } from '#lib/stores/session.js';
+	import { attentionItemTone, attentionTone } from '#lib/rosterOrder.js';
+	import { stationIdentity, trafficColor, trafficLabel } from '#lib/rosterMeta.js';
+	import { missionElapsed, checkInsByMission } from '#lib/missionMeta.js';
+	import { timelineIcon, timelineSummary } from '#lib/timelineMeta.js';
 	import RouteProgressBar from './RouteProgressBar.svelte';
 	import RideSituation from './RideSituation.svelte';
 	import WxAlertRow from './WxAlertRow.svelte';
 	import WxTierGlyph from './WxTierGlyph.svelte';
+	import RosterIcon from './RosterIcon.svelte';
 
 	let {
 		onNavigateTab,
@@ -30,43 +38,21 @@
 		isDesktop?: boolean;
 	} = $props();
 
-	const priorityColors: Record<string, string> = {
-		emergency: '#ef4444',
-		priority: '#f59e0b',
-		welfare: '#3b82f6',
-		routine: '#22c55e',
-	};
-
-	const reasonIcons: Record<string, string> = {
-		missing: '\u{1F534}',   // red circle
-		emergency: '\u{1F534}', // red circle
-		weather: '\u{1F329}',   // cloud with lightning
-		stale: '\u{26A0}\u{FE0F}',      // warning
-		rollcall: '\u{26A0}\u{FE0F}',   // warning
-	};
-
 	// Roster reasons plus weather, one item per station (stores/wxAlerts.ts
 	// netAttentionItems): the same list the metrics bar's Attention counts.
 	let mergedAttention = $derived($netAttentionItems);
+	// Red only when a row is Missing, emergency or overdue; amber otherwise
+	// (the roster's Needs attention count and the Attention metric agree).
+	let attnTone = $derived(attentionTone(mergedAttention, $ageClock));
 
 	// Advisory and up, IN the watch area — the standalone Weather section
-	// below "Needs Attention" (UX §8.2). Statements are noise for a net.
+	// below "Needs attention" (UX §8.2). Statements are noise for a net.
 	let wxRows = $derived($wxInAreaAlerts.filter((a) => tierRank(a.tier) <= tierRank('advisory')));
 	let wxHasWarning = $derived(wxRows.some((a) => a.tier === 'warning'));
 
-	function missionElapsed(m: NetMission): string {
-		const start = new Date(m.createdAt).getTime();
-		const end = m.completedAt ? new Date(m.completedAt).getTime() : Date.now();
-		const ms = end - start;
-		const h = Math.floor(ms / 3600000);
-		const min = Math.floor((ms % 3600000) / 60000);
-		if (h > 0) return `${h}h ${min}m`;
-		return `${min}m`;
-	}
-
-	function operatorsForMission(missionId: string): NetCheckIn[] {
-		return $checkIns.filter(ci => ci.missionIds?.includes(missionId) && ci.status !== 'released');
-	}
+	let activeCount = $derived($checkIns.filter((ci) => ci.status !== 'released').length);
+	// One pass over the roster for every mission row (review F29).
+	let opsByMission = $derived(checkInsByMission($checkIns));
 
 	async function handleAttentionAction(item: AttentionItem) {
 		if (!$activeNet) return;
@@ -93,75 +79,65 @@
 			case 'rollcall':
 				try {
 					await api.recordRollCallResponse($activeNet.id, ci.id);
+					showToast(`${ci.callsign} answered the roll call`, 'success');
 				} catch (e) {
 					console.error('Roll call response failed:', e);
+					showToast(`Could not record ${ci.callsign}'s roll-call answer`, 'error');
 				}
 				break;
 		}
 	}
 
-	function handleMissionClick(m: NetMission) {
+	function handleMissionClick(_m: NetMission) {
 		onNavigateTab('missions');
 	}
 
 	function handleViewTimeline() {
 		onNavigateTab('timeline');
 	}
-
-	const eventIcons: Record<string, string> = {
-		net_opened: '\u{1F4E1}',
-		net_closed: '\u{1F512}',
-		checkin: '\u{1F4E5}',
-		checkout: '\u{1F4E4}',
-		status_change: '\u{1F504}',
-		assignment: '\u{1F4CB}',
-		mission_created: '\u{1F3AF}',
-		mission_updated: '\u{2705}',
-		rollcall: '\u{1F4E2}',
-		note: '\u{1F4DD}',
-		ncs_transfer: '\u{1F500}',
-		wx_alert: '\u{1F329}',
-		tailgate_call: '\u{260E}',
-		tailgate_role: '\u{260E}',
-	};
 </script>
 
 <div class="sitboard">
 	<!-- NEEDS ATTENTION -->
 	{#if mergedAttention.length > 0}
-		<section class="sb-section sb-attention">
-			<h3 class="sb-heading sb-heading-alert">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-					<path d="M12 2L2 20h20L12 2zM12 10v4M12 17h.01"/>
-				</svg>
-				Needs Attention
+		<section class="sb-section sb-attention" class:sb-attention-alert={attnTone === 'alert'}>
+			<h3 class="sb-heading sb-heading-{attnTone}">
+				<RosterIcon name="warning" size={14} />
+				Needs attention
 				<span class="sb-count">{mergedAttention.length}</span>
 			</h3>
 			<div class="sb-items">
 				{#each mergedAttention as item (item.checkIn.id + item.reason)}
-					<div class="attn-item" class:attn-critical={item.reason === 'missing' || item.reason === 'emergency'}>
-						<span class="attn-icon">{reasonIcons[item.reason]}</span>
+					{@const tone = attentionItemTone(item, $ageClock)}
+					{@const id = stationIdentity(item.checkIn, $rideMode)}
+					<div class="attn-item attn-{tone}">
+						<span class="attn-icon">
+							<RosterIcon name={item.reason === 'weather' ? 'storm' : 'warning'} size={14} />
+						</span>
 						<div class="attn-info">
-							<span class="attn-callsign">{item.checkIn.callsign}</span>
-							{#if item.checkIn.tacticalCall}
-								<span class="attn-tactical">{item.checkIn.tacticalCall}</span>
+							<span class="attn-primary" class:attn-mono={id.primaryIsCallsign}>{id.primary}</span>
+							{#if id.secondary}
+								<span class="attn-secondary" class:attn-mono={!id.primaryIsCallsign}>{id.secondary}</span>
 							{/if}
 							<span class="attn-detail">{item.detail}</span>
 						</div>
-						<button class="attn-action" onclick={() => handleAttentionAction(item)}>
+						{#if item.reason !== 'rollcall' || $canOperate}
+						<button
+							class="btn"
+							aria-label="{item.action} {id.primary}{id.secondary ? ` (${id.secondary})` : ''}: {item.detail}"
+							onclick={() => handleAttentionAction(item)}
+						>
 							{item.action}
 						</button>
+						{/if}
 					</div>
 				{/each}
 			</div>
 		</section>
-	{:else if $checkIns.filter(ci => ci.status !== 'released').length > 0}
+	{:else if activeCount > 0}
 		<section class="sb-section sb-all-clear">
 			<div class="all-clear-indicator">
-				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.5">
-					<path d="M22 11.08V12a10 10 0 11-5.93-9.14"/>
-					<polyline points="22 4 12 14.01 9 11.01"/>
-				</svg>
+				<RosterIcon name="check" size={18} />
 				<span>All clear</span>
 			</div>
 		</section>
@@ -177,8 +153,8 @@
 			</h3>
 			<div class="sb-items" role="list">
 				{#if $wxLinkStatus.state === 'down'}
-					<div class="attn-item attn-critical">
-						<span class="attn-icon">{'\u{1F329}'}</span>
+					<div class="attn-item attn-alert">
+						<span class="attn-icon"><RosterIcon name="storm" size={14} /></span>
 						<span class="attn-detail">NWS link down since {clock($wxLinkStatus.lastSuccessAt)} — new warnings will NOT arrive</span>
 					</div>
 				{/if}
@@ -203,29 +179,29 @@
 	{#if $activeMissions.length > 0}
 		<section class="sb-section">
 			<h3 class="sb-heading">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<circle cx="12" cy="12" r="10"/>
-					<path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/>
-				</svg>
-				Active Missions
+				<RosterIcon name="flag" size={14} />
+				Active missions
 				<span class="sb-count">{$activeMissions.length}</span>
 			</h3>
 			<div class="sb-items">
 				{#each $activeMissions as mission (mission.id)}
-					{@const ops = operatorsForMission(mission.id)}
+					{@const ops = opsByMission.get(mission.id) ?? []}
 					<button class="mission-item" onclick={() => handleMissionClick(mission)}>
-						<span class="mission-prio-dot" style="background: {priorityColors[mission.priority] ?? '#6b7280'}"></span>
+						<span class="mission-prio-dot" style="background: {trafficColor(mission.priority)}" title="{trafficLabel(mission.priority)} priority"></span>
 						<div class="mission-info">
 							<div class="mission-title-row">
 								<span class="mission-title">{mission.title}</span>
-								<span class="mission-meta">{ops.length} assigned &middot; {missionElapsed(mission)}</span>
+								<span class="mission-meta">{ops.length} assigned &middot; {missionElapsed(mission, $ageClock)}</span>
 							</div>
 							{#if ops.length > 0}
 								<span class="mission-ops">
-									{ops.map(o => o.callsign).join(' \u00B7 ')}
+									{#each ops as o, i (o.callsign)}
+										{@const oid = stationIdentity(o, $rideMode)}
+										{#if i > 0}<span aria-hidden="true">{" \u00B7 "}</span>{/if}<span class:mono={oid.primaryIsCallsign}>{oid.primary}</span>{#if oid.secondary}&nbsp;<span class="mission-op-alt" class:mono={!oid.primaryIsCallsign}>{oid.secondary}</span>{/if}
+									{/each}
 								</span>
 							{:else}
-								<span class="mission-warning">No operators assigned</span>
+								<span class="mission-warning">No stations assigned</span>
 							{/if}
 						</div>
 					</button>
@@ -238,16 +214,14 @@
 	{#if $pinnedNotes.length > 0}
 		<section class="sb-section">
 			<h3 class="sb-heading">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<path d="M12 2v14M5 10l7 7 7-7"/>
-				</svg>
-				Pinned Notes
+				<RosterIcon name="pin" size={14} />
+				Pinned notes
 				<span class="sb-count">{$pinnedNotes.length}</span>
 			</h3>
 			<div class="sb-items">
 				{#each $pinnedNotes as note (note.id)}
 					<div class="note-item">
-						<span class="note-pin-icon">{'\u{1F4CC}'}</span>
+						<span class="note-pin-icon"><RosterIcon name="pin" size={14} /></span>
 						<div class="note-info">
 							<span class="note-content">{note.content}</span>
 							<span class="note-author">{note.authorName} &middot; {timeAgo(note.createdAt)}</span>
@@ -262,69 +236,83 @@
 	{#if $recentSignificantEvents.length > 0}
 		<section class="sb-section">
 			<h3 class="sb-heading">
-				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 					<circle cx="12" cy="12" r="10"/>
 					<polyline points="12 6 12 12 16 14"/>
 				</svg>
-				Recent Activity
+				Recent activity
 			</h3>
 			<div class="sb-items">
 				{#each $recentSignificantEvents as evt (evt.id)}
 					<div class="activity-item">
-						<span class="activity-icon">{eventIcons[evt.type] ?? '\u2022'}</span>
-						<span class="activity-summary">{evt.summary}</span>
+						<span class="activity-icon"><RosterIcon name={timelineIcon(evt.type)} size={14} /></span>
+						<span class="activity-summary">{timelineSummary(evt.type, evt.summary)}</span>
 						<span class="activity-time">{timeAgo(evt.createdAt)}</span>
 					</div>
 				{/each}
 			</div>
-			<button class="view-full-link" onclick={handleViewTimeline}>
-				View full log &rarr;
-			</button>
+			<div class="sb-footer">
+				<button class="btn" onclick={handleViewTimeline}>View full log</button>
+			</div>
 		</section>
 	{/if}
 
 	<!-- Empty state when net is open but nothing is happening yet -->
-	{#if mergedAttention.length === 0 && wxRows.length === 0 && $wxLinkStatus.state !== 'down' && $activeMissions.length === 0 && $pinnedNotes.length === 0 && $recentSignificantEvents.length === 0 && $checkIns.filter(ci => ci.status !== 'released').length === 0}
+	{#if mergedAttention.length === 0 && wxRows.length === 0 && $wxLinkStatus.state !== 'down' && $activeMissions.length === 0 && $pinnedNotes.length === 0 && $recentSignificantEvents.length === 0 && activeCount === 0}
 		<div class="sb-empty">
-			<p>No activity yet. Check in operators to get started.</p>
+			<p>No activity yet. Check in stations to get started.</p>
 		</div>
 	{/if}
 </div>
 
 <style>
+	/* Same rules as the roster (review §3.5): tokens only, the four-size type
+	   scale, three button variants, red only for Missing / emergency / overdue,
+	   the accent only for focus. */
 	.sitboard {
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
 	}
 
 	.sb-section {
-		border-bottom: 1px solid var(--color-primary);
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
+	/* Caps for group headers only (§3.5 copy). */
 	.sb-heading {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		font-size: 0.7rem;
+		gap: var(--space-sm);
+		font-size: var(--roster-t-tag);
 		font-weight: 700;
 		text-transform: uppercase;
-		letter-spacing: 0.06em;
+		letter-spacing: var(--roster-tag-tracking);
 		color: var(--color-text-muted);
-		padding: 10px var(--space-md) 6px;
+		padding: var(--space-sm) var(--space-md);
 		margin: 0;
 	}
 
 	.sb-heading-alert {
-		color: #ef4444;
+		color: var(--color-error-text);
+	}
+
+	.sb-heading-caution {
+		color: var(--color-warning);
 	}
 
 	.sb-count {
-		font-size: 0.65rem;
-		background: var(--color-primary);
-		padding: 1px 6px;
-		border-radius: 8px;
-		margin-left: 2px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 18px;
+		height: 18px;
+		padding: 0 var(--space-xs);
+		border-radius: var(--radius-full);
+		background: var(--color-raised-strong);
+		color: var(--color-text);
+		font-size: var(--roster-t-tag);
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0;
 	}
 
 	.sb-items {
@@ -332,22 +320,29 @@
 		flex-direction: column;
 	}
 
-	/* Needs Attention */
-	.sb-attention {
+	/* Needs attention: the slow pulse is kept for a red list only. */
+	.sb-attention-alert {
 		animation: pulse-attention 3s ease-in-out infinite;
 	}
 
 	@keyframes pulse-attention {
 		0%, 100% { background: transparent; }
-		50% { background: rgba(239, 68, 68, 0.04); }
+		50% { background: var(--status-missing-soft); }
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.sb-attention-alert { animation: none; }
 	}
 
 	.attn-item {
 		display: flex;
 		align-items: center;
-		gap: 10px;
-		padding: 8px var(--space-md);
-		border-top: 1px solid rgba(255, 255, 255, 0.04);
+		gap: var(--space-sm);
+		padding: var(--space-sm) var(--space-md);
+		border-top: 1px solid var(--color-hairline);
+		/* The roster's status edge: red for alert rows, amber for caution. */
+		border-left: var(--roster-edge-w) solid transparent;
+		padding-left: calc(var(--space-md) - var(--roster-edge-w));
 		transition: background var(--duration-fast);
 	}
 
@@ -356,95 +351,136 @@
 	}
 
 	.attn-item:hover {
-		background: rgba(255, 255, 255, 0.03);
+		background: var(--color-raised);
 	}
 
-	.attn-item.attn-critical {
-		border-left: 3px solid #ef4444;
+	.attn-alert {
+		border-left-color: var(--color-error);
+	}
+
+	.attn-caution {
+		border-left-color: var(--color-warning);
 	}
 
 	.attn-icon {
-		font-size: 0.9rem;
+		display: inline-flex;
 		flex-shrink: 0;
-		line-height: 1;
+	}
+
+	.attn-alert .attn-icon {
+		color: var(--color-error-text);
+	}
+
+	.attn-caution .attn-icon {
+		color: var(--color-warning);
 	}
 
 	.attn-info {
 		flex: 1;
 		display: flex;
 		align-items: baseline;
-		gap: 6px;
+		column-gap: var(--space-sm);
 		min-width: 0;
 		flex-wrap: wrap;
 	}
 
-	.attn-callsign {
-		font-family: monospace;
+	/* Identity as on a roster row: callsign monospace 700, tactical call
+	   --color-text 600 with no quotes and no accent (review F4, F19). */
+	.attn-primary {
+		font-size: var(--roster-t-body);
 		font-weight: 700;
-		font-size: 0.9rem;
+		color: var(--color-text);
 	}
 
-	.attn-tactical {
-		font-size: 0.8rem;
-		color: var(--color-accent);
+	.attn-secondary {
+		font-size: var(--roster-t-body);
+		font-weight: 600;
+		color: var(--color-text);
+	}
+
+	.attn-mono {
+		font-family: monospace;
+	}
+
+	.attn-primary.attn-mono {
+		font-size: var(--roster-t-call);
+	}
+
+	.attn-secondary.attn-mono {
+		color: var(--color-text-muted);
+		font-weight: 400;
 	}
 
 	.attn-detail {
-		font-size: 0.75rem;
+		font-size: var(--roster-t-meta);
 		color: var(--color-text-muted);
 	}
 
-	.attn-action {
+	/* ---- Buttons: the roster's default variant (review §3.5) ---- */
+	.btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-xs);
 		flex-shrink: 0;
-		font-size: 0.7rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.03em;
-		padding: 5px 12px;
-		background: rgba(239, 68, 68, 0.12);
-		border: 1px solid rgba(239, 68, 68, 0.35);
+		height: var(--control-h);
+		padding: 0 var(--space-sm);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		color: #ef4444;
+		color: var(--color-text);
+		font: inherit;
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
+		white-space: nowrap;
 		cursor: pointer;
-		transition: all var(--duration-fast);
-		min-height: 32px;
+		transition: background var(--duration-fast);
 	}
 
-	.attn-action:hover {
-		background: rgba(239, 68, 68, 0.22);
-		border-color: #ef4444;
+	.btn:hover {
+		background: var(--color-raised-strong);
 	}
 
-	/* All Clear */
-	.sb-all-clear {
-		border-bottom: 1px solid var(--color-primary);
+	.btn:focus-visible,
+	.mission-item:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
 	}
 
+	@media (pointer: coarse) {
+		.btn {
+			height: var(--control-h-coarse);
+			min-width: var(--control-h-coarse);
+		}
+	}
+
+	/* All clear */
 	.all-clear-indicator {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 12px var(--space-md);
-		font-size: 0.85rem;
-		color: #22c55e;
+		gap: var(--space-sm);
+		padding: var(--space-sm) var(--space-md);
+		font-size: var(--roster-t-body);
+		color: var(--color-success);
 		font-weight: 600;
 	}
 
-	/* Active Missions */
+	/* Active missions */
 	.mission-item {
 		display: flex;
 		align-items: flex-start;
-		gap: 10px;
-		padding: 10px var(--space-md);
+		gap: var(--space-sm);
+		padding: var(--space-sm) var(--space-md);
 		background: none;
 		border: none;
-		border-top: 1px solid rgba(255, 255, 255, 0.04);
+		border-top: 1px solid var(--color-hairline);
 		color: var(--color-text);
 		text-align: left;
 		cursor: pointer;
 		transition: background var(--duration-fast);
 		width: 100%;
 		min-height: 44px;
+		font: inherit;
 	}
 
 	.mission-item:first-child {
@@ -452,15 +488,15 @@
 	}
 
 	.mission-item:hover {
-		background: rgba(255, 255, 255, 0.03);
+		background: var(--color-raised);
 	}
 
 	.mission-prio-dot {
 		width: 10px;
 		height: 10px;
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		flex-shrink: 0;
-		margin-top: 3px;
+		margin-top: var(--space-xs);
 	}
 
 	.mission-info {
@@ -468,18 +504,18 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+		gap: var(--space-2xs);
 	}
 
 	.mission-title-row {
 		display: flex;
 		justify-content: space-between;
 		align-items: baseline;
-		gap: 8px;
+		gap: var(--space-sm);
 	}
 
 	.mission-title {
-		font-size: 0.85rem;
+		font-size: var(--roster-t-body);
 		font-weight: 600;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -487,31 +523,41 @@
 	}
 
 	.mission-meta {
-		font-size: 0.7rem;
+		font-size: var(--roster-t-meta);
 		color: var(--color-text-muted);
 		white-space: nowrap;
 		flex-shrink: 0;
+		font-variant-numeric: tabular-nums;
 	}
 
+	/* Each operator: the leading name, then the other name muted (the
+	   roster's identity rule). Callsigns are monospace, tactical calls not. */
 	.mission-ops {
-		font-size: 0.75rem;
+		font-size: var(--roster-t-meta);
+		color: var(--color-text);
+	}
+
+	.mission-ops .mono {
 		font-family: monospace;
+	}
+
+	.mission-op-alt {
 		color: var(--color-text-muted);
 	}
 
 	.mission-warning {
-		font-size: 0.75rem;
-		color: #f59e0b;
+		font-size: var(--roster-t-meta);
+		color: var(--color-warning);
 		font-weight: 600;
 	}
 
-	/* Pinned Notes */
+	/* Pinned notes */
 	.note-item {
 		display: flex;
 		align-items: flex-start;
-		gap: 8px;
-		padding: 8px var(--space-md);
-		border-top: 1px solid rgba(255, 255, 255, 0.04);
+		gap: var(--space-sm);
+		padding: var(--space-sm) var(--space-md);
+		border-top: 1px solid var(--color-hairline);
 	}
 
 	.note-item:first-child {
@@ -519,36 +565,37 @@
 	}
 
 	.note-pin-icon {
-		font-size: 0.85rem;
+		display: inline-flex;
 		flex-shrink: 0;
-		line-height: 1.3;
+		color: var(--color-text-muted);
+		padding-top: var(--space-2xs);
 	}
 
 	.note-info {
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+		gap: var(--space-2xs);
 		min-width: 0;
 	}
 
 	.note-content {
-		font-size: 0.82rem;
+		font-size: var(--roster-t-body);
 		line-height: 1.4;
 	}
 
 	.note-author {
-		font-size: 0.7rem;
+		font-size: var(--roster-t-meta);
 		color: var(--color-text-muted);
 	}
 
-	/* Recent Activity */
+	/* Recent activity */
 	.activity-item {
 		display: flex;
-		align-items: baseline;
-		gap: 8px;
-		padding: 6px var(--space-md);
-		border-top: 1px solid rgba(255, 255, 255, 0.04);
-		font-size: 0.8rem;
+		align-items: center;
+		gap: var(--space-sm);
+		padding: var(--space-xs) var(--space-md);
+		border-top: 1px solid var(--color-hairline);
+		font-size: var(--roster-t-meta);
 	}
 
 	.activity-item:first-child {
@@ -556,8 +603,9 @@
 	}
 
 	.activity-icon {
-		font-size: 0.75rem;
+		display: inline-flex;
 		flex-shrink: 0;
+		color: var(--color-text-muted);
 	}
 
 	.activity-summary {
@@ -566,33 +614,21 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		color: var(--color-text-muted);
+		color: var(--color-text);
 	}
 
 	.activity-time {
-		font-size: 0.7rem;
 		color: var(--color-text-muted);
-		opacity: 0.7;
 		white-space: nowrap;
 		flex-shrink: 0;
+		font-variant-numeric: tabular-nums;
 	}
 
-	.view-full-link {
-		display: block;
-		width: 100%;
-		padding: 8px var(--space-md);
-		background: none;
-		border: none;
-		border-top: 1px solid rgba(255, 255, 255, 0.04);
-		color: var(--color-accent);
-		font-size: 0.75rem;
-		text-align: right;
-		cursor: pointer;
-		transition: color var(--duration-fast);
-	}
-
-	.view-full-link:hover {
-		color: var(--color-text);
+	.sb-footer {
+		display: flex;
+		justify-content: flex-end;
+		padding: var(--space-sm) var(--space-md);
+		border-top: 1px solid var(--color-hairline);
 	}
 
 	/* Empty state */
@@ -600,6 +636,6 @@
 		padding: var(--space-lg) var(--space-md);
 		text-align: center;
 		color: var(--color-text-muted);
-		font-size: 0.85rem;
+		font-size: var(--roster-t-body);
 	}
 </style>

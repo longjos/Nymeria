@@ -144,3 +144,12 @@ export function stationIdentity(ci: { callsign: string; tacticalCall?: string | 
 		? { primary: tactical, secondary: ci.callsign, primaryIsCallsign: false }
 		: { primary: ci.callsign, secondary: tactical, primaryIsCallsign: true };
 }
+
+/**
+ * The colour token for a note's severity word, wherever a note is shown
+ * (roster row, mission card, timeline). Urgent and priority are amber;
+ * routine and info are muted. Never red: a note is not an alert.
+ */
+export function noteSeverityTextVar(severity: string | null | undefined): string {
+	return severity === 'urgent' || severity === 'priority' ? '--color-warning' : '--color-text-muted';
+}

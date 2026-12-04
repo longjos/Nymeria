@@ -16,7 +16,8 @@ import {
 	trafficColor,
 	trafficLabel,
 	cssVar,
-	stationIdentity
+	stationIdentity,
+	noteSeverityTextVar
 } from './rosterMeta';
 
 // Every custom property app.css defines on :root (the token sheet).
@@ -177,5 +178,19 @@ describe('stationIdentity: which name leads a row or chip', () => {
 	it('falls back to the callsign alone when there is no tactical call', () => {
 		expect(stationIdentity({ callsign: 'N4GEN', tacticalCall: '' }, true)).toEqual({ primary: 'N4GEN', secondary: '', primaryIsCallsign: true });
 		expect(stationIdentity({ callsign: 'N4GEN', tacticalCall: '   ' }, false)).toEqual({ primary: 'N4GEN', secondary: '', primaryIsCallsign: true });
+	});
+});
+
+describe('noteSeverityTextVar: one rule for note severity words (roster, missions, timeline)', () => {
+	it.each([
+		['urgent', '--color-warning'],
+		['priority', '--color-warning'],
+		['routine', '--color-text-muted'],
+		['info', '--color-text-muted'],
+		[undefined, '--color-text-muted'],
+		['nonsense', '--color-text-muted']
+	])('%s → %s (never red: a note is not an alert)', (sev, want) => {
+		expect(noteSeverityTextVar(sev)).toBe(want);
+		expect(definedTokens.has(want)).toBe(true);
 	});
 });

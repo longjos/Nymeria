@@ -55,7 +55,7 @@
 	import { ageShort, staleLevel } from '#lib/staleness.js';
 	import {
 		ROSTER_STATUSES, TRAFFIC_TYPES, STALE_META, cssVar, statusColor, statusLabel, statusTextColor,
-		trafficMeta, trafficLabel, trafficColor, stationIdentity
+		trafficMeta, trafficLabel, trafficColor, stationIdentity, noteSeverityTextVar
 	} from '#lib/rosterMeta.js';
 	import {
 		rowEdge, rowWhy, missionLine, rowMenuItems, phoneRoleRedundant, placeMenu, categoryTag,
@@ -368,7 +368,7 @@
 	}
 
 	function severityTone(sev: string | undefined): string {
-		return sev === 'urgent' || sev === 'priority' ? cssVar('--color-warning') : cssVar('--color-text-muted');
+		return cssVar(noteSeverityTextVar(sev));
 	}
 </script>
 

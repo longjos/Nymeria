@@ -115,11 +115,18 @@ export function mergeAttention(rosterItems: readonly AttentionItem[], weatherIte
  */
 export function attentionTone(items: readonly AttentionItem[], now: number): 'alert' | 'caution' | 'neutral' {
 	if (items.length === 0) return 'neutral';
-	const alert = items.some(
-		(i) =>
-			i.checkIn.status === 'missing' ||
-			i.checkIn.traffic === 'emergency' ||
-			staleLevel(i.checkIn.lastHeard, now) === 'overdue'
-	);
-	return alert ? 'alert' : 'caution';
+	return items.some((i) => attentionItemTone(i, now) === 'alert') ? 'alert' : 'caution';
+}
+
+/**
+ * One "needs attention" row's colour (SitBoard): red when its station is
+ * Missing, has emergency traffic or is overdue; amber for every other reason
+ * (stale, a missed roll call, inside a weather warning). Same rule as the
+ * roster's edge and the Attention metric.
+ */
+export function attentionItemTone(item: AttentionItem, now: number): 'alert' | 'caution' {
+	const c = item.checkIn;
+	return c.status === 'missing' || c.traffic === 'emergency' || staleLevel(c.lastHeard, now) === 'overdue'
+		? 'alert'
+		: 'caution';
 }

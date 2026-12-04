@@ -1,9 +1,10 @@
 <script lang="ts">
 	import type { NetCheckIn } from '#lib/types.js';
-	import { statusColor, statusLabel } from '#lib/rosterMeta.js';
+	import { statusColor, statusLabel, statusTextColor, stationIdentity } from '#lib/rosterMeta.js';
+	import RosterIcon from './RosterIcon.svelte';
 
 	/**
-	 * The one operator picker. Used from the mission card ("+ Assign", single
+	 * The one station picker. Used from the mission card ("Assign", single
 	 * pick) and from the mission create form (multi-select). Both render the
 	 * identical row, so picking an operator before the mission exists looks
 	 * exactly like picking one afterwards.
@@ -12,8 +13,9 @@
 		candidates,
 		selectedIds = [],
 		mode = 'single',
-		emptyLabel = 'No available operators',
-		ariaLabel = 'Assign operator',
+		emptyLabel = 'No available stations',
+		ariaLabel = 'Assign station',
+		leadTactical = false,
 		onSelect,
 		onHover,
 		onHoverEnd,
@@ -24,6 +26,8 @@
 		mode?: 'single' | 'multi';
 		emptyLabel?: string;
 		ariaLabel?: string;
+		/** Bike-ride nets lead with the tactical call (rosterMeta stationIdentity). */
+		leadTactical?: boolean;
 		onSelect: (ci: NetCheckIn) => void;
 		onHover?: (ci: NetCheckIn) => void;
 		onHoverEnd?: () => void;
@@ -102,6 +106,7 @@
 >
 	{#each rows as ci, i (ci.id)}
 		{@const selected = selectedIds.includes(ci.id)}
+		{@const id = stationIdentity(ci, leadTactical)}
 		<button
 			type="button"
 			class="assign-option"
@@ -114,14 +119,17 @@
 			onmouseenter={() => onHover?.(ci)}
 			onmouseleave={() => onHoverEnd?.()}
 		>
-			<span class="mission-op-dot" style="background: {statusColor(ci.status)}" title={statusLabel(ci.status)}></span>
-			{ci.callsign}
-			{#if ci.tacticalCall}
-				<span class="assign-option-tactical">"{ci.tacticalCall}"</span>
+			<span class="mission-op-dot" style="background: {statusColor(ci.status)}" aria-hidden="true"></span>
+			<span class="assign-option-primary" class:mono={id.primaryIsCallsign}>{id.primary}</span>
+			{#if id.secondary}
+				<span class="assign-option-secondary" class:mono={!id.primaryIsCallsign}>{id.secondary}</span>
 			{/if}
-			{#if ci.lat != null}<span class="assign-option-pos">GPS</span>{/if}
+			<span class="assign-option-status" style="color: {statusTextColor(ci.status)}">{statusLabel(ci.status)}</span>
+			{#if ci.lat != null}
+				<span class="assign-option-pos" title="Has a position"><RosterIcon name="mapPin" size={12} /><span class="sr-only">, has a position</span></span>
+			{/if}
 			{#if mode === 'multi'}
-				<span class="assign-option-check" aria-hidden="true">{selected ? '✓' : ''}</span>
+				<span class="assign-option-check" aria-hidden="true">{#if selected}<RosterIcon name="check" size={14} />{/if}</span>
 			{/if}
 		</button>
 	{/each}
@@ -136,7 +144,7 @@
 		flex-direction: column;
 		gap: 1px;
 		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
 		max-height: 160px;
 		overflow-y: auto;
@@ -146,20 +154,21 @@
 	.assign-option {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 10px 12px;
+		gap: var(--space-sm);
+		padding: 0 var(--space-sm);
 		background: none;
 		border: none;
-		border-bottom: 1px solid var(--color-primary);
+		border-bottom: 1px solid var(--color-hairline);
 		color: var(--color-text);
-		font-size: 0.8rem;
+		font: inherit;
+		font-size: var(--roster-t-body);
 		text-align: left;
 		cursor: pointer;
 		min-height: 44px;
 	}
 
 	.assign-option:hover {
-		background: var(--color-primary);
+		background: var(--color-raised-strong);
 	}
 
 	.assign-option:last-of-type {
@@ -171,8 +180,9 @@
 		outline-offset: -2px;
 	}
 
+	/* Selected: neutral fill, never the accent (review F4). */
 	.assign-option[aria-selected='true'] {
-		background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+		background: var(--color-raised-strong);
 	}
 
 	.assign-empty {
@@ -189,22 +199,53 @@
 		flex-shrink: 0;
 	}
 
-	.assign-option-tactical {
-		font-size: 0.7rem;
-		color: var(--color-accent);
+	/* The roster's identity treatment: callsign monospace 700, tactical call
+	   --color-text 600, no quotes, no accent (review F4, F19). */
+	.assign-option-primary {
+		font-weight: 700;
+	}
+
+	.assign-option-secondary {
+		font-weight: 600;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.mono {
+		font-family: monospace;
+	}
+
+	.assign-option-secondary.mono {
+		font-weight: 400;
+		color: var(--color-text-muted);
+	}
+
+	.assign-option-status {
+		margin-left: auto;
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
+		white-space: nowrap;
 	}
 
 	.assign-option-pos {
-		font-size: 0.6rem;
-		font-weight: 700;
-		color: #22c55e;
-		margin-left: auto;
-		letter-spacing: 0.04em;
+		display: inline-flex;
+		color: var(--color-text-muted);
 	}
 
 	.assign-option-check {
-		margin-left: 8px;
-		color: var(--color-accent);
-		font-weight: 700;
+		display: inline-flex;
+		width: 14px;
+		color: var(--color-text);
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
 	}
 </style>

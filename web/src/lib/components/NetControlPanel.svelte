@@ -43,7 +43,10 @@
 	import { staleClass, ageLabel, ageShort, isStaleCheckIn, staleLevel } from '#lib/staleness.js';
 	import { toggleRowOpen, type RowOpen, type RowSection } from '#lib/rosterRow.js';
 	import { ageClock } from '#lib/stores/clock.js';
-	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity } from '#lib/rosterMeta.js';
+	import { statusColor, statusLabel, statusTextColor, trafficLabel, trafficColor, stationIdentity, noteSeverityTextVar, cssVar } from '#lib/rosterMeta.js';
+	import { missionStatusMeta, missionElapsed as missionElapsedAt, checkInsByMission } from '#lib/missionMeta.js';
+	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
+	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
@@ -359,22 +362,6 @@
 	let openMissionCount = $derived($missions.filter((m) => m.status !== 'complete').length);
 	let openLocationCount = $derived($netAnnotations.filter((a) => !isTerminalStatus(a.status)).length);
 
-	const eventIcons: Record<string, string> = {
-		net_opened: '📡',
-		net_closed: '🔒',
-		checkin: '📥',
-		checkout: '📤',
-		status_change: '🔄',
-		assignment: '📋',
-		mission_created: '🎯',
-		mission_updated: '✅',
-		rollcall: '📢',
-		note: '📝',
-		ncs_transfer: '🔀',
-		wx_alert: '🌩',
-		tailgate_call: '☎',
-		tailgate_role: '☎'
-	};
 
 	onMount(() => {
 		// Restore a mission draft saved by openW3WSettings before Settings
@@ -2173,8 +2160,8 @@
 				assignedCount === 0
 					? ''
 					: assignedCount === 1
-						? ' — 1 operator assigned'
-						: ` — ${assignedCount} operators assigned`;
+						? ' — 1 station assigned'
+						: ` — ${assignedCount} stations assigned`;
 			showToast(
 				(w3wToastWords ? `Mission created at ${formatWords(w3wToastWords)}` : `Mission created: ${mission.title}`) + opPart,
 				'success'
@@ -2336,8 +2323,10 @@
 	}
 
 	// Operators assigned to each mission
+	// Stations on each mission, built in one pass per roster change (review F29).
+	let opsByMission = $derived(checkInsByMission($checkIns));
 	function operatorsForMission(missionId: string): NetCheckIn[] {
-		return $checkIns.filter((ci) => ci.missionIds?.includes(missionId) && ci.status !== 'released');
+		return opsByMission.get(missionId) ?? [];
 	}
 
 	// Sort missions: emergency > priority > welfare > routine, then active > open > complete
@@ -2624,14 +2613,9 @@
 		announce('Filter cleared');
 	}
 
+	// Ticks with the roster's shared clock (lib/missionMeta.ts).
 	function missionElapsed(m: NetMission): string {
-		const start = new Date(m.createdAt).getTime();
-		const end = m.completedAt ? new Date(m.completedAt).getTime() : Date.now();
-		const ms = end - start;
-		const h = Math.floor(ms / 3600000);
-		const min = Math.floor((ms % 3600000) / 60000);
-		if (h > 0) return `${h}h ${min}m`;
-		return `${min}m`;
+		return missionElapsedAt(m, $ageClock);
 	}
 
 	function handleFlyToMission(m: NetMission) {
@@ -2765,28 +2749,16 @@
 		}
 	}
 
-	let timelineFilter = $state('all');
+	let timelineFilter = $state<TimelineFilter>('all');
 	let timelineCallsignFilter = $state('');
 	// The Phone filter only appears once Tailgate has logged something here.
-	let timelineFilters = $derived.by(() => {
-		const base: [string, string][] = [['all', 'All'], ['checkins', 'Check-ins'], ['assignments', 'Status'], ['missions', 'Missions'], ['notes', 'Notes'], ['rollcalls', 'Roll Calls'], ['weather', 'Weather']];
-		if ($timeline.some((e) => e.type === 'tailgate_call' || e.type === 'tailgate_role')) base.push(['phone', 'Phone']);
-		return base;
-	});
+	let timelineFilters = $derived(buildTimelineFilters($timeline.some((e) => e.type === 'tailgate_call' || e.type === 'tailgate_role')));
 	let filteredTimeline = $derived(
 		$timeline.filter((e) => {
-			if (timelineFilter !== 'all') {
-				if (timelineFilter === 'checkins' && e.type !== 'checkin' && e.type !== 'checkout') return false;
-				if (timelineFilter === 'assignments' && e.type !== 'assignment' && e.type !== 'status_change') return false;
-				if (timelineFilter === 'missions' && e.type !== 'mission_created' && e.type !== 'mission_updated') return false;
-				if (timelineFilter === 'rollcalls' && e.type !== 'rollcall') return false;
-				if (timelineFilter === 'notes' && e.type !== 'note') return false;
-				if (timelineFilter === 'weather' && e.type !== 'wx_alert') return false;
-				if (timelineFilter === 'phone' && e.type !== 'tailgate_call' && e.type !== 'tailgate_role') return false;
-			}
+			if (!timelineFilterMatches(timelineFilter, e.type)) return false;
 			if (timelineCallsignFilter.trim()) {
 				const q = timelineCallsignFilter.trim().toUpperCase();
-				return e.callsign.toUpperCase().includes(q) || e.summary.toUpperCase().includes(q);
+				return e.callsign.toUpperCase().includes(q) || e.summary.toUpperCase().includes(q) || timelineSummary(e.type, e.summary).toUpperCase().includes(q);
 			}
 			return true;
 		}).reverse()
@@ -3630,14 +3602,14 @@
 			{:else if currentTab === 'missions'}
 				<!-- Mission toolbar -->
 				<div class="mission-toolbar">
-					{#if !showMissionForm}
-						<button class="btn-secondary btn-sm" onclick={() => (showMissionForm = true)}>+ Mission</button>
+					{#if !showMissionForm && $canOperate}
+						<button class="bar-btn" onclick={() => (showMissionForm = true)}><RosterIcon name="plus" size={14} />New mission</button>
 					{/if}
-					<div class="mission-filter-chips">
-						<button class="filter-chip" class:active={missionFilter === 'all'} onclick={() => (missionFilter = 'all')}>All {$missions.length}</button>
-						<button class="filter-chip" class:active={missionFilter === 'active'} onclick={() => (missionFilter = 'active')}>Active {activeMissionCount}</button>
+					<div class="mission-filter-chips" role="group" aria-label="Show missions">
+						<button class="cat-chip" class:active={missionFilter === 'all'} aria-pressed={missionFilter === 'all'} onclick={() => (missionFilter = 'all')}>All <span class="cat-chip-count">{$missions.length}</span></button>
+						<button class="cat-chip" class:active={missionFilter === 'active'} aria-pressed={missionFilter === 'active'} onclick={() => (missionFilter = 'active')}>Active <span class="cat-chip-count">{activeMissionCount}</span></button>
 						{#if completeMissionCount > 0}
-							<button class="filter-chip" class:active={missionFilter === 'complete'} onclick={() => (missionFilter = 'complete')}>Done {completeMissionCount}</button>
+							<button class="cat-chip" class:active={missionFilter === 'complete'} aria-pressed={missionFilter === 'complete'} onclick={() => (missionFilter = 'complete')}>Done <span class="cat-chip-count">{completeMissionCount}</span></button>
 						{/if}
 					</div>
 				</div>
@@ -3789,7 +3761,7 @@
 											class:highlight={locHighlight === 0}
 											onmousedown={() => startMapPick()}
 										>
-											📍 Choose on map
+											<RosterIcon name="mapPin" size={14} />Choose on map
 										</button>
 
 										{#if geocodeRowCount === 1 && locGeocode && !isGeocodeError(locGeocode)}
@@ -3932,7 +3904,7 @@
 
 						<div class="mission-assign-field">
 							<span class="mission-assign-label">
-								Assign operators
+								Assign stations
 								{#if newMissionAssigneeIds.length > 0}<span class="link-count">({newMissionAssigneeIds.length})</span>{/if}
 							</span>
 							{#if newMissionAssigneeIds.length > 0}
@@ -3942,6 +3914,8 @@
 										{#if pickedCi}
 											<MissionOpChip
 												callsign={pickedCi.callsign}
+												tacticalCall={pickedCi.tacticalCall}
+												leadTactical={$rideMode}
 												status={pickedCi.status}
 												removable
 												onRemove={() => toggleMissionAssignee(pickedCi.id)}
@@ -3954,8 +3928,9 @@
 								candidates={$activeCheckIns}
 								selectedIds={newMissionAssigneeIds}
 								mode="multi"
-								ariaLabel="Assign operators to this mission"
-								emptyLabel="No operators checked in"
+								ariaLabel="Assign stations to this mission"
+								leadTactical={$rideMode}
+								emptyLabel="No stations checked in"
 								onSelect={(ci) => toggleMissionAssignee(ci.id)}
 							/>
 						</div>
@@ -3975,7 +3950,7 @@
 								<textarea bind:value={newMissionDesc} rows="2" placeholder="Description (optional)"></textarea>
 								{#if linkableAnnotations.length > 0}
 									<div class="annotation-link-section">
-										<span class="field-label-sm">Link Annotations {#if selectedAnnotationIds.length > 0}<span class="link-count">({selectedAnnotationIds.length})</span>{/if}</span>
+										<span class="field-label-sm">Link locations {#if selectedAnnotationIds.length > 0}<span class="link-count">({selectedAnnotationIds.length})</span>{/if}</span>
 										<div class="annotation-chips-wrap">
 											{#each linkableAnnotations as ann}
 												{@const cat = ann.category || 'general'}
@@ -4021,6 +3996,7 @@
 						{@const missionAnns = annotationsForMission(m.id)}
 						<div
 							class="mission-card priority-{m.priority}"
+							style="--mission-edge: {trafficColor(m.priority)}"
 							class:complete={m.status === 'complete'}
 							class:just-moved={recentlyChangedMissionId === m.id}
 							role="article"
@@ -4032,18 +4008,15 @@
 							<div class="mission-body">
 								<div class="mission-header">
 									<span class="mission-title">{m.title}</span>
-									<span class="priority-badge priority-{m.priority}">{m.priority}</span>
+									<span class="m-traffic m-traffic--{m.priority}">{trafficLabel(m.priority)}</span>
 									<span class="mission-age">{missionElapsed(m)}</span>
 									<button
 										class="fly-to-btn"
 										onclick={() => handleFlyToMission(m)}
-										title="Fit map to mission area"
+										title="Show on map"
+										aria-label="Show {m.title} on map"
 									>
-										<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-											<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/>
-											<circle cx="8" cy="8" r="2" fill="currentColor"/>
-											<path d="M8 1v3M8 12v3M1 8h3M12 8h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-										</svg>
+										<RosterIcon name="target" size={14} />
 									</button>
 								</div>
 								{#if m.description}
@@ -4062,10 +4035,10 @@
 											{@const suffix = geocodeNearSuffix(m.location)}
 											{@const geoLabel = geo.format === 'mgrs' ? formatMGRSGroups(geo.code) : geo.code}
 											<div class="mission-location" aria-label={`${geo.format === 'mgrs' ? 'MGRS grid reference' : 'Plus Code'} ${geoLabel}`}>
-												📍 <span class="geocode-code" aria-hidden="true">{geoLabel}</span>{#if suffix}<span class="w3w-near" aria-hidden="true"> · near {suffix}</span>{/if}
+												<RosterIcon name="mapPin" size={14} /><span class="geocode-code" aria-hidden="true">{geoLabel}</span>{#if suffix}<span class="w3w-near" aria-hidden="true"> · near {suffix}</span>{/if}
 											</div>
 										{:else}
-											<div class="mission-location">📍 {m.location || formatCoord(m.lat ?? 0, m.lon ?? 0)}</div>
+											<div class="mission-location"><RosterIcon name="mapPin" size={14} /><span>{m.location || formatCoord(m.lat ?? 0, m.lon ?? 0)}</span></div>
 										{/if}
 									{/if}
 								{/if}
@@ -4075,13 +4048,15 @@
 									{#each assignedOps as op (op.id)}
 										<MissionOpChip
 											callsign={op.callsign}
+											tacticalCall={op.tacticalCall}
+											leadTactical={$rideMode}
 											status={op.status}
-											removable={m.status !== 'complete'}
+											removable={m.status !== 'complete' && $canOperate}
 											onRemove={() => unassignOperator(m.id, op.id)}
 										/>
 									{/each}
 									{#if hasNoOperators && m.status !== 'complete'}
-										<span class="mission-unassigned">No operators assigned</span>
+										<span class="mission-unassigned">No stations assigned</span>
 									{/if}
 								</div>
 
@@ -4095,8 +4070,8 @@
 													<path d={categoryMeta[annCat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
 												</svg>
 												<span class="mission-ann-label">{ann.label}</span>
-												{#if m.status !== 'complete'}
-													<button class="mission-ann-remove" title="Unlink" onclick={() => handleUnlinkAnnotationFromMission(ann.id, m.id)}>×</button>
+												{#if m.status !== 'complete' && $canOperate}
+													<button class="mission-ann-remove" title="Unlink" aria-label="Unlink {ann.label} from {m.title}" onclick={() => handleUnlinkAnnotationFromMission(ann.id, m.id)}><RosterIcon name="close" size={12} /></button>
 												{/if}
 											</div>
 										{/each}
@@ -4128,7 +4103,8 @@
 										candidates={$activeCheckIns}
 										selectedIds={$activeCheckIns.filter((ci) => ci.missionIds?.includes(m.id)).map((ci) => ci.id)}
 										mode="single"
-										ariaLabel="Assign operator to {m.title}"
+										ariaLabel="Assign a station to {m.title}"
+										leadTactical={$rideMode}
 										onSelect={(ci) => assignOperator(m.id, ci.id)}
 										onHover={(ci) => handleAssignPickerHover(m, ci)}
 										onHoverEnd={() => hoveredCheckInId.set(null)}
@@ -4142,7 +4118,7 @@
 									{@const mLatest = mNotes[0]}
 									{@const mNoteCat = noteCategoryMeta[mLatest.category as NoteCategory]}
 									<button class="note-preview" onclick={() => { expandedNotesMissionId = expandedNotesMissionId === m.id ? null : m.id; }}>
-										<span class="note-preview-cat" style="background: {mNoteCat?.color ?? 'var(--color-tag-neutral)'}">{mLatest.category}</span>
+										<span class="note-tag">{mNoteCat?.label ?? mLatest.category}</span>
 										<span class="note-preview-text">{mLatest.content}</span>
 										{#if mNotes.length > 1}
 											<span class="note-preview-count">+{mNotes.length - 1}</span>
@@ -4157,11 +4133,11 @@
 									<div class="note-history">
 										{#each mNotesAll as n}
 											{@const nCat = noteCategoryMeta[n.category as NoteCategory]}
-											<div class="note-history-item" style="--note-border-color: {nCat?.color ?? 'var(--color-tag-neutral)'}">
+											<div class="note-history-item">
 												<div class="note-history-header">
-													<span class="note-history-cat" style="background: {nCat?.color ?? 'var(--color-tag-neutral)'}">{n.category}</span>
+													<span class="note-tag">{nCat?.label ?? n.category}</span>
 													{#if n.severity && n.severity !== 'info'}
-														<span class="note-history-sev" style="color: {severityMeta[n.severity as NoteSeverity]?.color ?? 'var(--color-tag-neutral)'}">{n.severity}</span>
+														<span class="note-tag" style="color: {cssVar(noteSeverityTextVar(n.severity))}">{severityMeta[n.severity as NoteSeverity]?.label ?? n.severity}</span>
 													{/if}
 													<span class="note-history-author">{n.authorName}</span>
 													<span class="note-history-time">{timeAgo(n.createdAt)}</span>
@@ -4217,14 +4193,16 @@
 
 							</div>
 							<div class="mission-action-bar">
-								<span class="mission-status-badge mission-status-{m.status}">{m.status}</span>
+								<span class="mission-status-badge" style="color: {cssVar(missionStatusMeta(m.status).textVar)}">{missionStatusMeta(m.status).label}</span>
 								<span class="bar-spacer"></span>
-								{#if m.status !== 'complete'}
-									<button class="bar-btn" title="Link annotation" onclick={() => { linkingAnnotationMissionId = linkingAnnotationMissionId === m.id ? null : m.id; }}>+ Ann</button>
-									<button class="bar-btn" class:active={assigningMissionId === m.id} aria-expanded={assigningMissionId === m.id} title="Assign operator" onclick={() => { assigningMissionId = assigningMissionId === m.id ? null : m.id; }}>+ Assign</button>
-									<button class="bar-btn" title="Add note" onclick={() => { if (noteMissionId === m.id) { closeNoteComposer(); } else { openNoteComposer({ missionId: m.id }); } }}>+ Note</button>
+								{#if m.status !== 'complete' && $canOperate}
+									<button class="bar-btn" class:active={linkingAnnotationMissionId === m.id} aria-expanded={linkingAnnotationMissionId === m.id} aria-label="Link location to {m.title}" onclick={() => { linkingAnnotationMissionId = linkingAnnotationMissionId === m.id ? null : m.id; }}>Link location</button>
+									<button class="bar-btn" class:active={assigningMissionId === m.id} aria-expanded={assigningMissionId === m.id} aria-label="Assign a station to {m.title}" onclick={() => { assigningMissionId = assigningMissionId === m.id ? null : m.id; }}>Assign</button>
+									<button class="bar-btn" class:active={noteMissionId === m.id} aria-expanded={noteMissionId === m.id} aria-label="Add note to {m.title}" onclick={() => { if (noteMissionId === m.id) { closeNoteComposer(); } else { openNoteComposer({ missionId: m.id }); } }}>Add note</button>
 								{/if}
-								{#if m.status === 'open'}
+								{#if !$canOperate}
+									<!-- Observers read missions; the server rejects their writes. -->
+								{:else if m.status === 'open'}
 									<button class="bar-btn" onclick={() => handleMissionStatusChange(m, 'active')}>Start</button>
 								{:else if m.status === 'active'}
 									<button class="bar-btn" onclick={() => handleMissionStatusChange(m, 'complete')}>Complete</button>
@@ -4234,7 +4212,7 @@
 					{/each}
 					{#if filteredMissions.length === 0}
 						{#if $missions.length === 0}
-							<p class="empty">No missions. Create one above.</p>
+							<p class="empty">{$canOperate ? "No missions yet. Use New mission above." : "No missions yet."}</p>
 						{:else}
 							<p class="empty">No {missionFilter} missions.</p>
 						{/if}
@@ -4298,19 +4276,26 @@
 				{/if}
 
 				<!-- Timeline filters -->
-				<div class="timeline-filters">
-					{#each timelineFilters as [value, label]}
-						<button
-							class="filter-chip"
-							class:active={timelineFilter === value}
-							onclick={() => (timelineFilter = value)}
-						>{label}</button>
-					{/each}
+				<!-- One filter row, as on the roster: chips scroll sideways, search stays put. -->
+				<div class="timeline-filters filter-row">
+					<div class="filter-scroll" role="group" aria-label="Show events">
+						{#each timelineFilters as [value, label]}
+							<button
+								class="cat-chip"
+								class:active={timelineFilter === value}
+								aria-pressed={timelineFilter === value}
+								onclick={() => (timelineFilter = value)}
+							>{label}</button>
+						{/each}
+					</div>
 					<input
 						type="text"
 						class="timeline-search"
 						bind:value={timelineCallsignFilter}
-						placeholder="Filter by callsign..."
+						aria-label="Filter events by callsign"
+						placeholder="Callsign…"
+						autocapitalize="characters"
+						spellcheck="false"
 					/>
 				</div>
 
@@ -4319,11 +4304,11 @@
 					{#each filteredTimeline as evt (evt.id)}
 						{@const noteCat = evt.type === 'note' ? parseNoteCategory(evt.summary) : null}
 						{#if evt.type === 'note' && noteCat}
-							<div class="timeline-entry timeline-note" style="--note-border-color: {noteCategoryMeta[noteCat]?.color ?? 'var(--color-tag-neutral)'}">
-								<span class="tl-icon">{eventIcons[evt.type] ?? '•'}</span>
+							<div class="timeline-entry timeline-note">
+								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type)} size={14} /></span>
 								<div class="tl-content">
 									<div class="tl-note-header">
-										<span class="tl-note-cat" style="background: {noteCategoryMeta[noteCat]?.color ?? 'var(--color-tag-neutral)'}">{noteCat}</span>
+										<span class="note-tag">{noteCategoryMeta[noteCat]?.label ?? noteCat}</span>
 									</div>
 									<span class="tl-summary">{evt.summary.replace(/^\[\w+\]\s*/, '')}</span>
 									<span class="tl-time">{timeAgo(evt.createdAt)}</span>
@@ -4331,9 +4316,9 @@
 							</div>
 						{:else}
 							<div class="timeline-entry">
-								<span class="tl-icon">{eventIcons[evt.type] ?? '•'}</span>
+								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type)} size={14} /></span>
 								<div class="tl-content">
-									<span class="tl-summary">{evt.summary}</span>
+									<span class="tl-summary">{timelineSummary(evt.type, evt.summary)}</span>
 									<span class="tl-time">{timeAgo(evt.createdAt)}</span>
 								</div>
 							</div>
@@ -4533,13 +4518,13 @@
 		min-height: 24px;
 		padding: 0 var(--space-sm);
 		background: var(--color-bg);
-		border: 1px solid var(--color-accent);
+		border: 1px solid var(--color-tag-border);
 		border-radius: var(--radius-full);
 		font-size: 0.65rem;
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
-		color: var(--color-accent);
+		color: var(--color-text-muted);
 	}
 	.net-state-chip.state-open .chip-state { color: #22c55e; }
 	.net-state-chip.state-closed .chip-state { color: var(--color-text-muted); }
@@ -4617,7 +4602,7 @@
 	}
 
 	.action-btn:hover {
-		border-color: var(--color-accent);
+		background: var(--color-raised-strong);
 		color: var(--color-text);
 	}
 
@@ -5557,24 +5542,43 @@
 
 	.note-cat-row::-webkit-scrollbar { display: none; }
 
+	/* Same chip as the roster's category filter (.cat-chip): radius-sm, 3:1
+	   outline, neutral selected state. The category colour is a dot only. */
 	.note-cat-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
 		flex-shrink: 0;
-		min-height: 36px;
-		padding: 6px 12px;
+		min-height: 32px;
+		padding: 0 var(--space-sm);
 		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 		font-weight: 600;
 		cursor: pointer;
-		transition: all var(--duration-fast);
+		transition: background var(--duration-fast), border-color var(--duration-fast);
+	}
+
+	.note-cat-chip::before {
+		content: '';
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--cat-color);
+		flex-shrink: 0;
+	}
+
+	.note-cat-chip:hover {
+		background: var(--color-raised-strong);
+		color: var(--color-text);
 	}
 
 	.note-cat-chip.active {
-		background: var(--cat-color);
-		border-color: var(--cat-color);
-		color: #fff;
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
+		color: var(--color-text);
 	}
 
 	.note-textarea {
@@ -5676,30 +5680,47 @@
 		}
 	}
 
+	/* The roster's default button variant (review §3.5), used by the Missions
+	   tab: 3:1 border, text colour, neutral hover; open = the same fill with a
+	   text-colour border. Never the accent. */
 	.bar-btn {
-		background: none;
-		border: 1px solid var(--color-primary);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
-		font-size: 0.72rem;
-		padding: 4px 8px;
+		color: var(--color-text);
+		font: inherit;
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
+		gap: var(--space-xs);
+		padding: 0 var(--space-sm);
 		cursor: pointer;
-		min-height: 32px;
-		display: flex;
+		height: var(--control-h);
+		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		transition: all var(--duration-fast);
+		transition: background var(--duration-fast);
 		white-space: nowrap;
 	}
 
 	.bar-btn:hover {
-		border-color: var(--color-accent);
-		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
 	.bar-btn.active {
-		border-color: var(--color-accent);
-		color: var(--color-accent);
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
+	}
+
+	.bar-btn:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+	}
+
+	@media (pointer: coarse) {
+		.bar-btn {
+			height: var(--control-h-coarse);
+			min-width: var(--control-h-coarse);
+		}
 	}
 
 	.bar-spacer {
@@ -5768,7 +5789,7 @@
 	.loc-trigger:hover { border-color: var(--color-text-muted); color: var(--color-text); }
 	.loc-trigger .chev { margin-left: auto; opacity: 0.6; }
 	.loc-trigger.picking {
-		border-color: var(--color-accent); color: var(--color-accent);
+		border-color: var(--color-text); color: var(--color-text); background: var(--color-raised-strong);
 		animation: locPulse 1.4s ease-in-out infinite;
 	}
 	@keyframes locPulse { 0%,100% { opacity: 1 } 50% { opacity: 0.55 } }
@@ -5778,7 +5799,7 @@
 		display: flex; align-items: center; gap: var(--space-sm);
 		min-height: 44px; padding: 6px 8px 6px 10px;
 		background: var(--color-bg);
-		border: 1px solid var(--color-accent); border-radius: var(--radius-sm);
+		border: 1px solid var(--color-control-border); border-radius: var(--radius-sm);
 	}
 	/* A what3words resolve hasn't been visually confirmed on the map yet —
 	   the map fly-to is the safety check, not a nicety, so this stays
@@ -5879,7 +5900,7 @@
 		transition: background var(--duration-fast);
 	}
 	.loc-opt:hover, .loc-opt.highlight { background: rgba(255,255,255,0.06); }
-	.loc-opt-map { color: var(--color-accent); font-weight: 600; border-bottom: 1px solid var(--color-primary); }
+	.loc-opt-map { display: flex; align-items: center; gap: var(--space-sm); color: var(--color-text); font-weight: 600; border-bottom: 1px solid var(--color-primary); }
 	.loc-opt-icon { flex: 0 0 16px; color: var(--loc-cat-color, var(--color-tag-neutral)); }
 	.loc-opt-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.loc-opt-short {
@@ -5907,7 +5928,7 @@
 
 	/* ---- Offline geocode resolve row + error (#94) ---- */
 	.loc-opt-geocode { align-items: center; gap: var(--space-sm); min-height: 44px; }
-	.loc-opt-geocode-icon { flex: 0 0 14px; color: var(--color-accent); }
+	.loc-opt-geocode-icon { flex: 0 0 14px; color: var(--color-text-muted); }
 	.loc-opt-geocode-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 	.loc-opt-geocode-line1 {
 		font-size: 0.8rem; color: var(--color-text);
@@ -5933,25 +5954,27 @@
 	.loc-w3w-hint p { margin: 0 0 2px; }
 	.loc-w3w-hint-title { color: var(--color-text); font-weight: 600; }
 	.loc-w3w-hint-link {
-		background: none; border: none; padding: 0; color: var(--color-accent);
-		font-size: inherit; cursor: pointer; text-decoration: underline;
+		background: none; border: none; padding: 0; color: var(--color-text); text-decoration: underline;
+		font-size: inherit; cursor: pointer;
 	}
 
 	/* ---- Priority chips (same geometry as .annotation-chip) ---- */
 	.mission-priority-group { display: flex; gap: 6px; }
+	/* Priority picker: the roster's chip shape (radius-sm, 3:1 border) and its
+	   traffic colours from rosterMeta (welfare is blue, routine neutral). */
 	.priority-chip {
-		flex: 1; min-height: 40px; padding: 6px 10px;
-		background: none; border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full); color: var(--color-text-muted);
-		font-size: 0.75rem; font-weight: 600; cursor: pointer;
-		transition: all var(--duration-fast);
+		flex: 1; min-height: var(--control-h); padding: 0 var(--space-sm);
+		background: none; border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm); color: var(--color-text-muted);
+		font: inherit; font-size: 0.75rem; font-weight: 600; cursor: pointer;
+		transition: background var(--duration-fast);
 	}
-	.priority-chip:hover { border-color: var(--color-text-muted); color: var(--color-text); }
-	.priority-chip[aria-checked='true'] { color: var(--color-text); }
-	.priority-chip.priority-routine[aria-checked='true']   { border-color: var(--color-text-muted); background: rgba(255,255,255,0.06); }
-	.priority-chip.priority-priority[aria-checked='true']  { border-color: var(--color-warning); color: var(--color-warning); }
-	.priority-chip.priority-welfare[aria-checked='true']   { border-color: var(--color-success); color: var(--color-success); }
-	.priority-chip.priority-emergency[aria-checked='true'] { border-color: var(--color-error);   color: var(--color-error-text); background: rgba(233,69,96,0.08); }
+	.priority-chip:hover { background: var(--color-raised-strong); color: var(--color-text); }
+	.priority-chip[aria-checked='true'] { color: var(--color-text); background: var(--color-raised-strong); border-color: var(--color-text); }
+	.priority-chip.priority-priority[aria-checked='true']  { border-color: var(--traffic-priority); color: var(--traffic-priority-text); }
+	.priority-chip.priority-welfare[aria-checked='true']   { border-color: var(--traffic-welfare-text); color: var(--traffic-welfare-text); }
+	.priority-chip.priority-emergency[aria-checked='true'] { border-color: var(--traffic-emergency); color: var(--traffic-emergency-text); background: var(--traffic-emergency-soft); }
+	@media (pointer: coarse) { .priority-chip { min-height: var(--control-h-coarse); } }
 
 	/* ---- Details disclosure ---- */
 	.details-toggle {
@@ -5961,17 +5984,17 @@
 		font-size: 0.75rem; cursor: pointer;
 	}
 	.details-toggle:hover { color: var(--color-text); }
-	.details-badge { color: var(--color-accent); }
+	.details-badge { color: var(--color-text-muted); }
 	.mission-details { display: flex; flex-direction: column; gap: var(--space-sm); }
 
 	.btn-mini {
 		flex: 0 0 auto; min-height: 32px; padding: 4px 10px;
-		background: none; border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm); color: var(--color-text-muted);
+		background: none; border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm); color: var(--color-text);
 		font-size: 0.75rem; cursor: pointer;
 		transition: all var(--duration-fast);
 	}
-	.btn-mini:hover { border-color: var(--color-accent); color: var(--color-text); }
+	.btn-mini:hover { background: var(--color-raised-strong); color: var(--color-text); }
 
 	/* ---- Feedback ---- */
 	.form-error { font-size: 0.75rem; color: var(--color-error-text); }
@@ -5997,7 +6020,7 @@
 
 	.mission-filter-chips {
 		display: flex;
-		gap: 6px;
+		gap: var(--space-sm);
 		margin-left: auto;
 	}
 
@@ -6054,57 +6077,32 @@
 	.mission-card {
 		display: flex;
 		flex-direction: column;
-		margin-bottom: 6px;
-		border-radius: 6px;
-		border: 1px solid rgba(255, 255, 255, 0.06);
-		transition: background var(--duration-fast), border-color var(--duration-fast), box-shadow var(--duration-fast);
-		border-left: 4px solid transparent;
+		margin-bottom: var(--space-sm);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-hairline);
+		/* Priority edge from rosterMeta's traffic colours (red only for
+		   emergency, amber priority, blue welfare, muted routine). */
+		border-left: var(--roster-edge-w) solid var(--mission-edge, var(--color-tag-border));
+		transition: background var(--duration-fast), border-color var(--duration-fast);
 	}
 
 	.mission-card:hover {
-		border-color: rgba(255, 255, 255, 0.15);
-		box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25);
+		background: var(--color-raised);
 	}
 
-	/* Priority tint backgrounds */
+	/* As on a roster row, emergency is the only priority that tints the card. */
 	.mission-card.priority-emergency {
-		background: linear-gradient(to right, rgba(239, 68, 68, 0.12), rgba(239, 68, 68, 0.04));
-		border-left-color: #ef4444;
+		background: var(--traffic-emergency-soft);
 	}
 
-	.mission-card.priority-emergency:hover {
-		background: linear-gradient(to right, rgba(239, 68, 68, 0.2), rgba(239, 68, 68, 0.08));
-	}
-
-	.mission-card.priority-priority {
-		background: linear-gradient(to right, rgba(245, 158, 11, 0.1), rgba(245, 158, 11, 0.03));
-		border-left-color: #f59e0b;
-	}
-
-	.mission-card.priority-priority:hover {
-		background: linear-gradient(to right, rgba(245, 158, 11, 0.18), rgba(245, 158, 11, 0.07));
-	}
-
-	.mission-card.priority-welfare {
-		background: linear-gradient(to right, rgba(59, 130, 246, 0.08), rgba(59, 130, 246, 0.02));
-		border-left-color: #3b82f6;
-	}
-
-	.mission-card.priority-welfare:hover {
-		background: linear-gradient(to right, rgba(59, 130, 246, 0.16), rgba(59, 130, 246, 0.06));
-	}
-
-	.mission-card.priority-routine {
-		background: linear-gradient(to right, rgba(34, 197, 94, 0.06), rgba(34, 197, 94, 0.02));
-		border-left-color: #22c55e;
-	}
-
-	.mission-card.priority-routine:hover {
-		background: linear-gradient(to right, rgba(34, 197, 94, 0.14), rgba(34, 197, 94, 0.06));
-	}
-
+	/* Done: muted words, not opacity (review §3.5). */
 	.mission-card.complete {
-		opacity: 0.45;
+		border-left-color: var(--color-tag-border);
+	}
+
+	.mission-card.complete .mission-title,
+	.mission-card.complete .mission-desc {
+		color: var(--color-text-muted);
 	}
 
 	.mission-card.just-moved {
@@ -6129,18 +6127,33 @@
 		border: none;
 		color: var(--color-text-muted);
 		cursor: pointer;
-		padding: 4px;
+		padding: 0;
 		display: flex;
 		align-items: center;
 		flex-shrink: 0;
 		transition: color var(--duration-fast);
-		min-width: 28px;
-		min-height: 28px;
+		width: var(--control-h);
+		height: var(--control-h);
+		border-radius: var(--radius-sm);
 		justify-content: center;
 	}
 
 	.fly-to-btn:hover {
-		color: var(--color-accent);
+		color: var(--color-text);
+		background: var(--color-raised-strong);
+	}
+
+	.fly-to-btn:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+	}
+
+	@media (pointer: coarse) {
+		.fly-to-btn,
+		.mission-ann-remove {
+			width: var(--control-h-coarse);
+			height: var(--control-h-coarse);
+		}
 	}
 
 	.mission-header {
@@ -6162,19 +6175,36 @@
 		flex-shrink: 0;
 	}
 
-	.priority-badge {
-		font-size: 0.65rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		padding: 2px 8px;
-		border-radius: 3px;
+	/* The roster's traffic chip: the full word, outlined; only emergency is red. */
+	.m-traffic {
+		display: inline-flex;
+		align-items: center;
+		line-height: 1.5;
+		padding: 0 var(--space-sm);
+		border: 1px solid var(--color-tag-border);
+		border-radius: var(--radius-sm);
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
+		white-space: nowrap;
 		flex-shrink: 0;
+		color: var(--traffic-routine-text);
 	}
 
-	.priority-badge.priority-routine { background: #22c55e; color: #000; }
-	.priority-badge.priority-priority { background: #f59e0b; color: #000; }
-	.priority-badge.priority-welfare { background: #3b82f6; color: #fff; }
-	.priority-badge.priority-emergency { background: #ef4444; color: #fff; }
+	.m-traffic--priority {
+		border-color: var(--traffic-priority);
+		color: var(--traffic-priority-text);
+	}
+
+	.m-traffic--welfare {
+		border-color: var(--traffic-welfare-text);
+		color: var(--traffic-welfare-text);
+	}
+
+	.m-traffic--emergency {
+		border-color: var(--traffic-emergency);
+		color: var(--traffic-emergency-text);
+		background: var(--traffic-emergency-soft);
+	}
 
 	.mission-desc {
 		font-size: 0.8rem;
@@ -6183,9 +6213,12 @@
 	}
 
 	.mission-location {
-		font-size: 0.8rem;
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs);
+		font-size: var(--roster-t-meta);
 		color: var(--color-text-muted);
-		margin-top: 3px;
+		margin-top: var(--space-xs);
 	}
 
 	/* A w3w-sourced mission is instantly identifiable in a scrolling list —
@@ -6275,24 +6308,10 @@
 		padding: 4px var(--space-sm) 8px var(--space-sm);
 	}
 
+	/* Status word, sentence case, colour from lib/missionMeta.ts. */
 	.mission-status-badge {
-		font-size: 0.7rem;
+		font-size: var(--roster-t-meta);
 		font-weight: 600;
-		text-transform: uppercase;
-		padding: 2px 8px;
-		border-radius: 3px;
-	}
-
-	.mission-status-open {
-		color: var(--color-text-muted);
-	}
-
-	.mission-status-active {
-		color: #22c55e;
-	}
-
-	.mission-status-complete {
-		color: #6b7280;
 	}
 
 	/* Annotation linking in mission form */
@@ -6309,7 +6328,7 @@
 	}
 
 	.link-count {
-		color: var(--color-accent);
+		color: var(--color-text-muted);
 	}
 
 	.annotation-chips-wrap {
@@ -6326,8 +6345,8 @@
 		gap: 4px;
 		padding: 6px 12px;
 		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 		cursor: pointer;
@@ -6340,10 +6359,11 @@
 		color: var(--color-text);
 	}
 
+	/* Selected: neutral fill, text-colour border (review F4). */
 	.annotation-chip.selected {
-		border-color: var(--color-accent);
-		color: var(--color-accent);
-		background: rgba(230, 57, 70, 0.08);
+		border-color: var(--color-text);
+		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
 	/* Annotation chips on mission cards */
@@ -6358,8 +6378,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
+		border: 1px solid var(--color-tag-border);
 		border-radius: var(--radius-sm);
 		padding: 6px 10px;
 		font-size: 0.75rem;
@@ -6390,34 +6409,15 @@
 	}
 
 	.mission-ann-remove:hover {
-		color: #ef4444;
+		color: var(--color-text);
+		background: var(--color-raised-strong);
+		border-radius: var(--radius-sm);
 	}
 
 	/* Timeline */
-	.timeline-filters {
-		display: flex;
-		gap: 6px;
+	.timeline-filters.filter-row {
 		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		flex-wrap: wrap;
-	}
-
-	.filter-chip {
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full);
-		color: var(--color-text-muted);
-		font-size: 0.75rem;
-		padding: 6px 12px;
-		cursor: pointer;
-		transition: all var(--duration-fast);
-		min-height: 32px;
-	}
-
-	.filter-chip.active {
-		background: var(--color-accent);
-		border-color: var(--color-accent);
-		color: white;
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	.timeline-search {
@@ -6429,10 +6429,10 @@
 		font-family: monospace;
 		padding: 6px 10px;
 		outline: none;
-		width: 110px;
+		width: 7.5rem;
 		text-transform: uppercase;
-		margin-left: auto;
-		min-height: 32px;
+		height: var(--control-h);
+		flex-shrink: 0;
 	}
 
 	.timeline-search:focus {
@@ -6442,6 +6442,13 @@
 	.timeline-search::placeholder {
 		text-transform: none;
 		color: var(--color-text-muted);
+	}
+
+	/* After the base rule so the 44 px touch height wins (same specificity). */
+	@media (pointer: coarse) {
+		.timeline-search {
+			height: var(--control-h-coarse);
+		}
 	}
 
 	.timeline-feed {
@@ -6456,15 +6463,16 @@
 	}
 
 	.timeline-entry.timeline-note {
-		background: rgba(255, 255, 255, 0.02);
-		border-left: 3px solid var(--note-border-color, var(--color-tag-neutral));
+		background: var(--color-raised);
 	}
 
 	.tl-icon {
-		font-size: 0.85rem;
+		display: inline-flex;
+		justify-content: center;
 		flex-shrink: 0;
 		width: 22px;
-		text-align: center;
+		padding-top: var(--space-2xs);
+		color: var(--color-text-muted);
 	}
 
 	.tl-content {
@@ -6494,14 +6502,22 @@
 		margin-bottom: 2px;
 	}
 
-	.tl-note-cat {
-		font-size: 0.65rem;
-		font-weight: 700;
+	/* A note's category and severity: the roster's neutral tag (outline + word),
+	   never white on a colour fill (review F16). */
+	.note-tag {
+		display: inline-flex;
+		align-items: center;
+		padding: 0 var(--space-xs);
+		border: 1px solid var(--color-tag-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-muted);
+		font-size: var(--roster-t-tag);
+		font-weight: 600;
+		letter-spacing: var(--roster-tag-tracking);
 		text-transform: uppercase;
-		padding: 2px 8px;
-		border-radius: 3px;
-		color: #fff;
-		letter-spacing: 0.04em;
+		line-height: 1.5;
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 
 	/* Empty state */
@@ -6665,11 +6681,12 @@
 	.btn-primary:hover { opacity: 0.9; }
 	.btn-primary:disabled { opacity: 0.4; cursor: default; }
 
+	/* Default variant colours (review §3.5); keeps its 44 px size beside btn-primary. */
 	.btn-secondary {
-		background: none;
-		border: 1px solid var(--color-primary);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
+		color: var(--color-text);
 		font-size: 0.85rem;
 		padding: 10px 20px;
 		cursor: pointer;
@@ -6678,8 +6695,7 @@
 	}
 
 	.btn-secondary:hover {
-		border-color: var(--color-text-muted);
-		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
 	/* --- Note preview (inline on cards) --- */
@@ -6705,17 +6721,6 @@
 		background: var(--color-raised-strong);
 	}
 
-	.note-preview-cat {
-		font-size: 0.6rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		padding: 1px 5px;
-		border-radius: 3px;
-		color: #fff;
-		flex-shrink: 0;
-		letter-spacing: 0.03em;
-	}
-
 	.note-preview-text {
 		flex: 1;
 		min-width: 0;
@@ -6729,7 +6734,7 @@
 	.note-preview-count {
 		font-size: 0.7rem;
 		font-weight: 600;
-		color: var(--color-accent);
+		color: var(--color-text-muted);
 		flex-shrink: 0;
 	}
 
@@ -6751,7 +6756,7 @@
 	.note-history-item {
 		padding: 8px 10px;
 		background: var(--color-raised);
-		border-left: 3px solid var(--note-border-color, var(--color-text-muted));
+		border-left: 3px solid var(--color-tag-border);
 		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 	}
 
@@ -6760,22 +6765,6 @@
 		align-items: center;
 		gap: 6px;
 		margin-bottom: 3px;
-	}
-
-	.note-history-cat {
-		font-size: 0.6rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		padding: 1px 5px;
-		border-radius: 3px;
-		color: #fff;
-		letter-spacing: 0.03em;
-	}
-
-	.note-history-sev {
-		font-size: 0.65rem;
-		font-weight: 600;
-		text-transform: uppercase;
 	}
 
 	.note-history-author {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { NetCheckIn, NetMission } from './types';
-import { computeNetMetrics, attentionItemsAt, rosterSortNow, mergeAttention, attentionTone, type AttentionItem } from './rosterOrder';
+import { computeNetMetrics, attentionItemsAt, rosterSortNow, mergeAttention, attentionTone, attentionItemTone, type AttentionItem } from './rosterOrder';
 import { groupRoster } from './rosterGroups';
 
 const NOW = Date.parse('2026-12-04T15:00:00Z');
@@ -172,5 +172,25 @@ describe('attentionTone: red only for missing, emergency and overdue', () => {
 	it('a weather item alone is caution', () => {
 		const c = ci('W');
 		expect(attentionTone([{ checkIn: c, reason: 'weather', detail: '', action: '' }], NOW)).toBe('caution');
+	});
+});
+
+describe('attentionItemTone: one SitBoard row, the same rule as the Attention metric', () => {
+	const item = (reason: AttentionItem['reason'], c: NetCheckIn): AttentionItem => ({ checkIn: c, reason, detail: '', action: '' });
+	it.each([
+		['missing', item('missing', ci('M', { status: 'missing' })), 'alert'],
+		['emergency traffic', item('emergency', ci('E', { traffic: 'emergency' })), 'alert'],
+		['stale 23m', item('stale', ci('S', { lastHeard: ago(23 * MIN) })), 'caution'],
+		['stale but overdue (31m)', item('stale', ci('O', { lastHeard: ago(31 * MIN) })), 'alert'],
+		['missed roll call', item('rollcall', ci('R', { missedRollCalls: 1 })), 'caution'],
+		['in a weather warning', item('weather', ci('W')), 'caution']
+	] as const)('%s', (_name, it_, want) => {
+		expect(attentionItemTone(it_, NOW)).toBe(want);
+	});
+
+	it('the list tone is red exactly when some row is', () => {
+		const rows = [item('stale', ci('S', { lastHeard: ago(23 * MIN) })), item('missing', ci('M', { status: 'missing' }))];
+		expect(attentionTone(rows, NOW)).toBe('alert');
+		expect(attentionTone(rows.slice(0, 1), NOW)).toBe('caution');
 	});
 });
