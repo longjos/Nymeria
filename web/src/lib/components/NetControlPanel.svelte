@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { api, ApiError } from '#lib/api.js';
 	import { timeAgo } from '#lib/utils.js';
 	import { openICS309, openSettings, openConversation, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
@@ -47,6 +47,7 @@
 	import { ageClock } from '#lib/stores/clock.js';
 	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity } from '#lib/rosterMeta.js';
 	import { missionStatusMeta, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
+	import { openMissionCounts, holdPickerSections, type PickerSectionId } from '#lib/stationPicker.js';
 	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, type MissionGroup, type MissionOpen, type MissionSection } from '#lib/missionRow.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
@@ -933,7 +934,7 @@
 	}
 
 	/** The status pill shows the stored value, so a failed change needs no revert: the toast says it didn't save. */
-	async function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus): Promise<boolean> {
+	async function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus, opts: { from?: 'roster' | 'missions' } = {}): Promise<boolean> {
 		const net = $activeNet;
 		if (!net || newStatus === ci.status) return false;
 		// The neighbour below (or above) takes focus if a filter hides the moved row.
@@ -947,7 +948,9 @@
 			okAnnounce: `${ciLabel(ci)}: ${statusLabel(newStatus)}`
 		});
 		if (r.status !== 'ok') return false;
-		startFollow({ id: ci.id, status: newStatus, neighbourId, checkout: false });
+		// From a mission's station list the row stays put (same mission, same
+		// station) and its pill keeps focus; the roster row follows by itself.
+		if (opts.from !== 'missions') startFollow({ id: ci.id, status: newStatus, neighbourId, checkout: false });
 		return true;
 	}
 
@@ -2208,7 +2211,10 @@
 	// never on a status or action button, so a repeated Enter can't close a
 	// second mission. Focus only moves if the NCS hasn't moved on: it is on <body>
 	// or still inside the card.
-	type MissionFocus = 'status' | 'assign';
+	// 'pick' lands on the picked station's row in the open station picker
+	// (the picker stays open between picks, M18), so the next pick is one
+	// arrow key away even when the row moved group and remounted.
+	type MissionFocus = 'status' | 'assign' | { pick: string };
 	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean };
 	let missionFollow = $state<MissionFollow | null>(null);
 	let missionFollowTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2281,6 +2287,17 @@
 	 */
 	function missionFocusTarget(card: HTMLElement | null, focus: MissionFocus): HTMLElement | null {
 		if (!card) return null;
+		if (typeof focus === 'object') {
+			// Where the NCS was in the picker (they may have arrowed on while the
+			// pick was in flight), else the picked row.
+			const pf = pickerFocus;
+			const at = pf && pf.missionId === card.dataset.missionId ? pf.checkInId : focus.pick;
+			const opt =
+				card.querySelector<HTMLElement>(`.mc-x-editor [role="option"][data-id="${CSS.escape(at)}"]`) ??
+				card.querySelector<HTMLElement>(`.mc-x-editor [role="option"][data-id="${CSS.escape(focus.pick)}"]`);
+			if (opt) return opt;
+			focus = 'assign';
+		}
 		const el = card.querySelector<HTMLElement>(`[data-mission-focus="${focus}"]`);
 		const target = el && !el.matches('button') ? el.querySelector<HTMLElement>('button') : el;
 		return target ?? card.querySelector<HTMLElement>('.mc-title') ?? card;
@@ -2298,8 +2315,19 @@
 			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
 			if (card && !f.leave) {
 				if (free) {
-					const target = revealMissionCard(card, missionFocusTarget(card, f.focus), behavior);
-					target?.focus({ preventScroll: true });
+					const target = missionFocusTarget(card, f.focus);
+					if (typeof f.focus === 'object' && target?.matches('[role="option"]')) {
+						// Picking in an open picker: focus only comes back to the
+						// picked row if the move remounted the picker (focus fell to
+						// <body>); if the NCS has already arrowed on, leave it there.
+						const inPicker = a instanceof HTMLElement && a.closest('.mc-x-editor') && card.contains(a);
+						if (!inPicker) {
+							target.focus({ preventScroll: true });
+							target.scrollIntoView({ behavior, block: 'nearest' });
+						}
+					} else {
+						revealMissionCard(card, target, behavior)?.focus({ preventScroll: true });
+					}
 				}
 				void flashMission(f.id);
 				return;
@@ -2396,7 +2424,7 @@
 	// Assignment is ONE operation, addressable from either object: the
 	// mission card, the roster row and the command bar all land here, through
 	// rosterAction keyed by the mission and the station (review M19).
-	function assignStation(m: NetMission, ci: NetCheckIn, opts: { from: 'missions' | 'roster' | 'command' }) {
+	function assignStation(m: NetMission, ci: NetCheckIn, opts: { from: 'missions' | 'roster' | 'command'; pick?: boolean }) {
 		const net = $activeNet;
 		if (!net) return;
 		const label = missionStationLabel(ci, $rideMode);
@@ -2411,12 +2439,14 @@
 			okAnnounce: `${label} assigned to ${m.title}`,
 			onSuccess: () => {
 				if (opts.from === 'missions') {
-					if (missionOpen?.id === m.id && missionOpen.section === 'assign') missionOpen = { id: m.id, section: 'details' };
+					// From the picker it stays open for the next pick (M18); from
+					// anywhere else the editor folds back to the details.
+					if (!opts.pick && missionOpen?.id === m.id && missionOpen.section === 'assign') missionOpen = { id: m.id, section: 'details' };
 					// The station on it moves the row to Working, and the first one
 					// starts the mission. Land once both have arrived over the socket
 					// (either may come first), so the row is scrolled to where it ends up.
 					const wasOpen = m.status === 'open';
-					followMission(m.id, (x) => (!wasOpen || x.status !== 'open') && stationOnMission(x.id, ci.id), 'assign', { neighbourId });
+					followMission(m.id, (x) => (!wasOpen || x.status !== 'open') && stationOnMission(x.id, ci.id), opts.pick ? { pick: ci.id } : 'assign', { neighbourId });
 				}
 				if (rowOpen?.id === ci.id && rowOpen.section === 'assign') rowOpen = { id: ci.id, section: 'details' };
 			}
@@ -2428,7 +2458,7 @@
 	 * Undo assigns the same mission again and puts back the working status
 	 * the unassign took away, unless someone has changed the station since.
 	 */
-	function unassignStation(ci: NetCheckIn, m: NetMission, opts: { from: 'missions' | 'roster' }) {
+	function unassignStation(ci: NetCheckIn, m: NetMission, opts: { from: 'missions' | 'roster'; pick?: boolean }) {
 		const net = $activeNet;
 		if (!net) return;
 		const label = missionStationLabel(ci, $rideMode);
@@ -2444,7 +2474,7 @@
 				if (opts.from === 'missions') {
 					// The last station off puts an in-progress mission back to Open.
 					const settles = lastStation && m.status === 'active';
-					followMission(m.id, (x) => (!settles || x.status === 'open') && !stationOnMission(x.id, ci.id), 'assign', { neighbourId });
+					followMission(m.id, (x) => (!settles || x.status === 'open') && !stationOnMission(x.id, ci.id), opts.pick ? { pick: ci.id } : 'assign', { neighbourId });
 				}
 				const undo = (): unknown =>
 					undoOrSayBusy(m.title, undo, {
@@ -2829,6 +2859,100 @@
 		return (m.lat != null && m.lon != null) || stations.some((s) => s.lat != null && s.lon != null) || links.some((a) => !!a.geometry);
 	}
 
+	/** The create form has its own station picker: an open mission editor folds
+	 *  back to its details so two pickers never stack (M18). */
+	function openNewMissionForm() {
+		if (missionOpen && missionOpen.section !== 'details') setMissionOpen({ id: missionOpen.id, section: 'details' });
+		showMissionForm = true;
+	}
+
+	// ---- The station picker (review M17, M18) --------------------------------
+	// Multi-select: each pick toggles the station on the mission and the
+	// picker stays open. Picks on one mission run one after another, so three
+	// quick picks are three assigns rather than one assign and two "busy"
+	// skips; each reads the mission and station as they are when it runs.
+	const pickChains = new Map<string, Promise<unknown>>();
+	function pickStation(missionId: string, checkInId: string) {
+		const run = async () => {
+			const m = $missions.find((x) => x.id === missionId);
+			const ci = $checkIns.find((c) => c.id === checkInId);
+			if (!m || !ci || isMissionClosed(m.status)) return;
+			if (stationOnMission(m.id, ci.id)) await unassignStation(ci, m, { from: 'missions', pick: true });
+			else await assignStation(m, ci, { from: 'missions', pick: true });
+		};
+		const next = (pickChains.get(missionId) ?? Promise.resolve()).then(run, run);
+		pickChains.set(missionId, next);
+		void next.finally(() => { if (pickChains.get(missionId) === next) pickChains.delete(missionId); });
+	}
+
+	/** The picker row the NCS was last on: a remounted row (it moved group
+	 *  mid-pick) puts focus back there. Cleared when the picker closes. */
+	let pickerFocus = $state<{ missionId: string; checkInId: string } | null>(null);
+
+	/** The mission whose station picker is open, if any: the create form
+	 *  folds its own picker while it is, so two never stack (M18). */
+	let assigningMission = $derived(
+		missionOpen?.section === 'assign' ? ($missions.find((x) => x.id === missionOpen?.id) ?? null) : null
+	);
+
+	/** Fold the open mission's picker and put focus in the create form's. */
+	function pickForNewMission() {
+		closeMissionEditor();
+		void tick().then(() => document.querySelector<HTMLElement>('.mission-form .assign-picker [role="option"][tabindex="0"]')?.focus());
+	}
+
+	/** Open missions per station, for the picker's "· 2 missions". */
+	let pickerMissionCounts = $derived(openMissionCounts($checkIns, $missions));
+
+	// The picker's sections are held from when it opens until it closes, so a
+	// picked station keeps its place while it turns Assigned. Held here, not in
+	// the picker: the first pick moves the mission to Working and remounts it.
+	let pickerHeld = $state<{ missionId: string; held: Map<string, PickerSectionId> } | null>(null);
+	$effect(() => {
+		const id = missionOpen?.section === 'assign' ? missionOpen.id : null;
+		if (!id) {
+			if (pickerHeld) pickerHeld = null;
+			if (untrack(() => pickerFocus)) pickerFocus = null;
+			return;
+		}
+		if (pickerHeld?.missionId === id) return;
+		pickerFocus = null;
+		pickerHeld = untrack(() => ({
+			missionId: id,
+			held: holdPickerSections($activeCheckIns, { now: $ageClock, warningIds: $weatherCheckInIds })
+		}));
+	});
+
+	// An open picker stays still on screen while picks land (M18). A pick adds
+	// a station row above the picker and can move the mission to another
+	// group; without this the list slides under the pointer and the next click
+	// lands on the row above the one aimed at (often the station just picked,
+	// so it unassigns it). Before each update the picker's top is measured,
+	// after it the list is scrolled by however far the picker moved.
+	let pickerAnchor: { id: string; top: number } | null = null;
+	function openPickerEl(id: string): HTMLElement | null {
+		return missionCardEl(id)?.querySelector<HTMLElement>('.mc-x-editor .assign-picker') ?? null;
+	}
+	$effect.pre(() => {
+		void $missions;
+		void $checkIns;
+		const id = missionOpen?.section === 'assign' ? missionOpen.id : null;
+		const el = id ? openPickerEl(id) : null;
+		pickerAnchor = id && el ? { id, top: el.getBoundingClientRect().top } : null;
+	});
+	$effect(() => {
+		void $missions;
+		void $checkIns;
+		const a = pickerAnchor;
+		pickerAnchor = null;
+		if (!a) return;
+		const el = openPickerEl(a.id);
+		const port = el?.closest<HTMLElement>('.tab-content');
+		if (!el || !port) return;
+		const moved = el.getBoundingClientRect().top - a.top;
+		if (Math.abs(moved) >= 1) port.scrollTop += moved;
+	});
+
 	function missionCardActions(m: NetMission): MissionCardActions {
 		return {
 			toggle: (section: MissionSection) => setMissionOpen(toggleMissionOpen(missionOpen, m.id, section)),
@@ -2837,6 +2961,9 @@
 			setStatus: async (st) => (await handleMissionStatusChange(m, st))?.status === 'ok',
 			assign: (ci) => void assignStation(m, ci, { from: 'missions' }),
 			unassign: (ci) => void unassignStation(ci, m, { from: 'missions' }),
+			pick: (ci) => pickStation(m.id, ci.id),
+			pickerActive: (ci) => { pickerFocus = { missionId: m.id, checkInId: ci.id }; },
+			setStationStatus: (ci, st) => handleStatusChange(ci, st, { from: 'missions' }),
 			link: (annId) => void handleLinkAnnotationToMission(m.id, annId),
 			unlink: (annId) => void handleUnlinkAnnotationFromMission(annId, m.id),
 			showOnMap: () => handleFlyToMission(m),
@@ -3912,7 +4039,7 @@
 				<!-- Mission toolbar -->
 				{#if !showMissionForm && $canOperate}
 					<div class="mission-toolbar">
-						<button class="bar-btn" onclick={() => (showMissionForm = true)}><RosterIcon name="plus" size={14} />New mission</button>
+						<button class="bar-btn" onclick={openNewMissionForm}><RosterIcon name="plus" size={14} />New mission</button>
 					</div>
 				{/if}
 
@@ -4226,15 +4353,26 @@
 									{/each}
 								</div>
 							{/if}
-							<OperatorPicker
-								candidates={$activeCheckIns}
-								selectedIds={newMissionAssigneeIds}
-								mode="multi"
-								ariaLabel="Assign stations to this mission"
-								leadTactical={$rideMode}
-								emptyLabel="No stations checked in"
-								onSelect={(ci) => toggleMissionAssignee(ci.id)}
-							/>
+							{#if assigningMission}
+								<!-- A mission's own picker is open below: one station picker
+								     on screen at a time (M18). -->
+								<p class="form-picker-held">
+									<span>Picking stations for {assigningMission.title}.</span>
+									<button type="button" class="btn-mini" onclick={pickForNewMission}>Pick for this mission</button>
+								</p>
+							{:else}
+								<OperatorPicker
+									candidates={$activeCheckIns}
+									selectedIds={newMissionAssigneeIds}
+									ariaLabel="Assign stations to this mission"
+									leadTactical={$rideMode}
+									now={$ageClock}
+									warningIds={$weatherCheckInIds}
+									missionCounts={pickerMissionCounts}
+									emptyLabel="No stations checked in"
+									onSelect={(ci) => toggleMissionAssignee(ci.id)}
+								/>
+							{/if}
 						</div>
 
 						<button type="button" class="details-toggle" onclick={() => (detailsOpen = !detailsOpen)} aria-expanded={detailsOpen}>
@@ -4300,6 +4438,11 @@
 						{links}
 						linkable={missionOpen?.id === m.id && missionOpen.section === 'link' ? linkableAnnotations : NO_ANNOTATIONS}
 						candidates={missionOpen?.id === m.id && missionOpen.section === 'assign' ? $activeCheckIns : NO_CHECKINS}
+						pickerHeld={pickerHeld?.missionId === m.id ? pickerHeld.held : undefined}
+						pickerFocusId={pickerFocus?.missionId === m.id ? pickerFocus.checkInId : undefined}
+						missionCounts={pickerMissionCounts}
+						warningIds={$weatherCheckInIds}
+						busyIds={rosterBusy}
 						notes={$notesByMission.get(m.id) ?? NO_NOTES}
 						workedBy={isMissionClosed(m.status) ? workedByLine(m.workedBy, $checkIns, $rideMode) : ''}
 						leadTactical={$rideMode}
@@ -6213,6 +6356,20 @@
 		font-family: 'SF Mono','Fira Code',monospace; color: var(--color-text);
 		letter-spacing: 0.02em;
 	}
+
+	/* The create form's picker, folded while a mission's own is open. */
+	.form-picker-held {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-xs) var(--space-sm);
+		margin: var(--space-xs) 0 0;
+		font-size: var(--roster-t-meta);
+		color: var(--color-text-muted);
+	}
+	.form-picker-held .btn-mini { min-height: var(--control-h); }
+	.form-picker-held .btn-mini:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+	@media (pointer: coarse) { .form-picker-held .btn-mini { min-height: var(--control-h-coarse); } }
 
 	/* Stations picked in the create form */
 	.mission-operators {

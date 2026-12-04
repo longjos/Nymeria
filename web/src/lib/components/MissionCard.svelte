@@ -1,6 +1,7 @@
 <script lang="ts" module>
-	import type { Annotation, MissionStatus, NetCheckIn, NetMission, NetNote, NoteCategory, NoteSeverity } from '#lib/types.js';
+	import type { Annotation, MissionStatus, NetCheckIn, NetMission, NetNote, NoteCategory, NoteSeverity, OperatorStatus } from '#lib/types.js';
 	import type { MissionSection } from '#lib/missionRow.js';
+	import type { PickerSectionId } from '#lib/stationPicker.js';
 
 	/** What a mission row asks the Missions tab to do. Writes settle before they return. */
 	export interface MissionCardActions {
@@ -13,12 +14,18 @@
 		setStatus(status: MissionStatus): Promise<boolean>;
 		assign(ci: NetCheckIn): void;
 		unassign(ci: NetCheckIn): void;
+		/** A pick in the station picker: assign, or unassign when it is already on (the picker stays open). */
+		pick(ci: NetCheckIn): void;
+		/** A station's status from its row in the expanded mission (the roster's setStatus). */
+		setStationStatus(ci: NetCheckIn, status: OperatorStatus): Promise<boolean>;
 		link(annotationId: string): void;
 		unlink(annotationId: string): void;
 		showOnMap(): void;
 		/** The row is hovered or holds focus: its stations and locations light up (hoveredMissionId). */
 		hover(on: boolean): void;
 		pickerHover(ci: NetCheckIn): void;
+		/** The picker row the NCS is on: focus returns there if the row remounts mid-pick. */
+		pickerActive(ci: NetCheckIn): void;
 		pickerHoverEnd(): void;
 	}
 </script>
@@ -47,7 +54,8 @@
 	import { ageShort, staleLevel } from '#lib/staleness.js';
 	import { MISSION_STATUSES, missionStatusMeta, isMissionClosed } from '#lib/missionMeta.js';
 	import {
-		cssVar, trafficLabel, stationIdentity, statusColor, statusLabel, statusTextColor, noteSeverityTextVar, STALE_META
+		cssVar, trafficLabel, stationIdentity, statusColor, statusLabel, statusTextColor, noteSeverityTextVar, STALE_META,
+		ROSTER_STATUSES
 	} from '#lib/rosterMeta.js';
 	import {
 		missionEdge, missionWhy, stationSummary, missionLocationSummary, missionAge, missionMenuItems, missionRowLabel,
@@ -62,6 +70,11 @@
 		links = [],
 		linkable = [],
 		candidates = [],
+		pickerHeld,
+		pickerFocusId,
+		missionCounts,
+		warningIds,
+		busyIds,
 		notes = [],
 		workedBy = '',
 		leadTactical = false,
@@ -84,6 +97,16 @@
 		linkable?: Annotation[];
 		/** Stations the station picker offers. */
 		candidates?: NetCheckIn[];
+		/** The picker's sections, held by the tab while it is open (survives the row moving group). */
+		pickerHeld?: ReadonlyMap<string, PickerSectionId>;
+		/** The picker row the NCS was last on: focus goes back there when the row remounts. */
+		pickerFocusId?: string;
+		/** Open missions per check-in id, shown on picker rows. */
+		missionCounts?: ReadonlyMap<string, number>;
+		/** Check-in ids inside an NWS warning (the picker's Needs attention). */
+		warningIds?: ReadonlySet<string>;
+		/** Busy keys (check-in ids): a station's status pill or pick in flight. */
+		busyIds?: ReadonlySet<string>;
 		/** Latest first. */
 		notes?: NetNote[];
 		/** "Worked by Medic 1, W4RST" once closed (missionMeta.workedByLine). */
@@ -307,7 +330,19 @@
 			if (!rowEl) return;
 			if (cur === 'assign' || cur === 'link') {
 				const ed = rowEl.querySelector<HTMLElement>('.mc-x-editor');
-				ed?.querySelector<HTMLElement>('[role="option"][tabindex="0"], button[tabindex="0"]')?.focus();
+				// A remount (the row moved group after a pick) may already have
+				// put focus back on the picked station: keep it there.
+				if (ed && ed.contains(document.activeElement)) return;
+				const back = cur === 'assign' && pickerFocusId ? ed?.querySelector<HTMLElement>(`[role="option"][data-id="${CSS.escape(pickerFocusId)}"]`) : null;
+				if (back) {
+					back.focus();
+					return;
+				}
+				// A fresh open: bring the whole editor (list and its Done) into
+				// view, not just its first row, which on a phone would sit at
+				// the bottom edge with the rest below the fold.
+				ed?.scrollIntoView({ block: 'nearest', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+				ed?.querySelector<HTMLElement>('[role="option"][tabindex="0"], button[tabindex="0"]')?.focus({ preventScroll: true });
 			} else if (cur === 'note') {
 				rowEl.querySelector<HTMLElement>('.mc-x-editor textarea')?.focus();
 			} else if (cur === 'details' && (prev === 'assign' || prev === 'link' || prev === 'note')) {
@@ -561,7 +596,7 @@
 					{/if}
 				</div>
 				{#if stations.length}
-					<ul class="mc-x-list">
+					<ul class="mc-x-list mc-x-stations">
 						{#each stations as s (s.id)}
 							{@const id = stationIdentity(s, leadTactical)}
 							{@const heard = ageShort(s.lastHeard, now)}
@@ -571,7 +606,20 @@
 									{#if id.secondary}<span class="mc-x-secondary" class:mono={!id.primaryIsCallsign}>{id.secondary}</span>{/if}
 								</span>
 								<span class="mc-x-state">
-									<span class="mc-x-status" style="--dot: {statusColor(s.status)}; color: {statusTextColor(s.status)}"><span class="mc-dot" aria-hidden="true"></span>{statusLabel(s.status)}</span>
+									<!-- The roster's pill and menu: "Medic 1 on scene" is
+									     recorded here without leaving the tab (M22). -->
+									<StatusPill
+										value={s.status}
+										options={ROSTER_STATUSES}
+										label={statusLabel}
+										dotColor={statusColor}
+										wordColor={statusTextColor}
+										interactive={canOperate}
+										busy={busyIds?.has(s.id) ?? false}
+										ariaLabel="Status: {statusLabel(s.status)}. Change status for {s.callsign}"
+										menuLabel="Status for {s.callsign}"
+										onChoose={(st) => actions.setStationStatus(s, st)}
+									/>
 									{#if heard}<span class="mc-x-heard" style="color: {cssVar(STALE_META[staleLevel(s.lastHeard, now)].textVar)}" title="Last heard {timeAgo(s.lastHeard)}">{heard}</span>{/if}
 								</span>
 								{#if canOperate}
@@ -585,17 +633,30 @@
 				{/if}
 				{#if section === 'assign'}
 					<div class="mc-x-editor">
+						<!-- Multi-select that stays open (M18): each pick assigns, or
+						     unassigns a checked one; Escape or Done folds it. -->
 						<OperatorPicker
 							{candidates}
 							selectedIds={stations.map((s) => s.id)}
-							mode="single"
-							ariaLabel="Assign a station to {m.title}"
+							selectedOnMission
+							ariaLabel="Assign stations to {m.title}"
+							emptyLabel="No stations checked in"
 							{leadTactical}
-							onSelect={(ci) => actions.assign(ci)}
+							{now}
+							{warningIds}
+							{missionCounts}
+							held={pickerHeld}
+							{busyIds}
+							onSelect={(ci) => actions.pick(ci)}
+							onActive={(ci) => actions.pickerActive(ci)}
 							onHover={(ci) => actions.pickerHover(ci)}
 							onHoverEnd={() => actions.pickerHoverEnd()}
 							onClose={() => actions.open('details')}
 						/>
+						<div class="mc-x-pickfoot">
+							<span class="mc-x-meta" aria-live="polite">{count === 0 ? 'Pick one or more' : `${count} on this mission`}</span>
+							<button class="btn" onclick={() => actions.open('details')}>Done</button>
+						</div>
 					</div>
 				{/if}
 			{/if}
@@ -1181,27 +1242,19 @@
 		text-overflow: ellipsis;
 	}
 
-	.mc-x-status {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-xs);
-		font-size: var(--roster-t-meta);
-		font-weight: 600;
-		white-space: nowrap;
-	}
-
-	.mc-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: var(--radius-full);
-		background: var(--dot);
-		flex-shrink: 0;
-	}
-
 	.mc-x-heard {
 		font-size: var(--roster-t-meta);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+	}
+
+	/* Under the picker: how many are on it, and the way out besides Escape. */
+	.mc-x-pickfoot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-sm);
+		margin-top: var(--space-xs);
 	}
 
 	/* Linked locations: 28 px tags with the full label (M8). */
@@ -1499,6 +1552,10 @@
 
 		.mc-info {
 			flex-basis: 100%;
+		}
+
+		.mc-x-stations {
+			gap: var(--space-sm);
 		}
 
 		/* A station: name over status and age, Unassign beside both. */
