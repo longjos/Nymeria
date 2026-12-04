@@ -27,6 +27,8 @@ var (
 	ErrNotCheckedOut     = errors.New("station is still checked in")
 	ErrAlreadyCheckedIn  = errors.New("station is already checked in again")
 	ErrCheckInNotFound   = errors.New("check-in not found")
+	ErrRollCallOpen      = errors.New("a roll call is already open")
+	ErrNoRollCall        = errors.New("no roll call is open")
 )
 
 // trackedRef maps a tracked station callsign back to its check-in.
@@ -214,6 +216,17 @@ func (m *Manager) CloseNet(id string) (*store.Net, *NetSummary, error) {
 		return nil, nil, fmt.Errorf("net %q not found", id)
 	}
 
+	// A roll call still open when the net ends is dropped, not scored:
+	// nobody is marked missed or Missing by closing the net.
+	var rc rollCallResult
+	if n.RollCallOpen() {
+		var err error
+		if n, rc, err = m.closeRollCallLocked(id, false); err != nil {
+			m.mu.Unlock()
+			return nil, nil, err
+		}
+	}
+
 	now := time.Now().UTC()
 	n.Status = StatusClosed
 	n.ClosedAt = &now
@@ -222,6 +235,10 @@ func (m *Manager) CloseNet(id string) (*store.Net, *NetSummary, error) {
 	cis := m.checkIns[id]
 	missions := m.missions[id]
 	m.mu.Unlock()
+
+	for _, ci := range rc.updated {
+		m.emit(Event{Type: EventCheckInUpdated, Data: ci})
+	}
 
 	if err := m.store.SaveNet(n); err != nil {
 		return nil, nil, fmt.Errorf("persist net: %w", err)
@@ -460,6 +477,11 @@ func (m *Manager) UpdateCheckIn(ci store.NetCheckIn) (*store.NetCheckIn, error) 
 		if existing.ID == ci.ID {
 			// Preserve immutable fields.
 			ci.CheckedInAt = existing.CheckedInAt
+			// Roll-call state is the server's (StartRollCall, CloseRollCall,
+			// RecordRollCallResponse): a client's older copy must not undo it.
+			ci.RollCallPending = existing.RollCallPending
+			ci.RollCallAnsweredAt = existing.RollCallAnsweredAt
+			ci.MissedRollCalls = existing.MissedRollCalls
 			if ci.Callsign == "" {
 				ci.Callsign = existing.Callsign
 			}
@@ -542,6 +564,9 @@ func (m *Manager) ReCheckIn(netID, checkInID string) (*store.NetCheckIn, error) 
 	if err != nil {
 		return nil, err
 	}
+	if rc := m.carryRollCall(netID, ci.ID, *old); rc != nil {
+		ci = rc
+	}
 	changed := false
 	if ci.TacticalCall == "" && old.TacticalCall != "" {
 		ci.TacticalCall = old.TacticalCall
@@ -555,6 +580,41 @@ func (m *Manager) ReCheckIn(netID, checkInID string) (*store.NetCheckIn, error) 
 		return ci, nil
 	}
 	return m.UpdateCheckIn(*ci)
+}
+
+// carryRollCall gives a station checked back in (ReCheckIn, the check-out
+// undo) its place in the roll call still open: its answer if it answered
+// this one, otherwise the wait, so it stays in the "N of M" and is scored on
+// close. Nil when nothing changed (no roll call open, or it began after the
+// old row checked out).
+func (m *Manager) carryRollCall(netID, newID string, old store.NetCheckIn) *store.NetCheckIn {
+	m.mu.Lock()
+	n := m.nets[netID]
+	if !n.RollCallOpen() || (old.CheckedOutAt != nil && old.CheckedOutAt.Before(*n.RollCallStartedAt)) {
+		m.mu.Unlock()
+		return nil
+	}
+	cis := m.checkIns[netID]
+	for i := range cis {
+		if cis[i].ID != newID {
+			continue
+		}
+		if old.RollCallAnsweredAt != nil && !old.RollCallAnsweredAt.Before(*n.RollCallStartedAt) {
+			cis[i].RollCallAnsweredAt = old.RollCallAnsweredAt
+		} else {
+			cis[i].RollCallPending = true
+		}
+		if err := m.store.SaveNetCheckIn(cis[i]); err != nil {
+			log.Printf("netcontrol: persist roll call carry for %s: %v", cis[i].Callsign, err)
+		}
+		c := cis[i]
+		m.checkIns[netID] = cis
+		m.mu.Unlock()
+		m.emit(Event{Type: EventCheckInUpdated, Data: c})
+		return &c
+	}
+	m.mu.Unlock()
+	return nil
 }
 
 // CheckOut releases an operator from the net.
@@ -572,6 +632,8 @@ func (m *Manager) CheckOut(netID, checkInID string) error {
 			now := time.Now().UTC()
 			cis[i].Status = OpReleased
 			cis[i].CheckedOutAt = &now
+			// A station that leaves is no longer awaited by a roll call.
+			cis[i].RollCallPending = false
 
 			// Remove tracked stations from index.
 			for _, ts := range cis[i].TrackedStations {
@@ -902,46 +964,193 @@ noteEmit:
 	return &note, nil
 }
 
-// InitiateRollCall logs a roll call event.
-func (m *Manager) InitiateRollCall(netID string) error {
-	m.mu.RLock()
+// StartRollCall opens a roll call: every station on the roster is awaited
+// (RollCallPending) until it answers. Starting one never counts a miss and
+// never marks anyone Missing; misses are counted only when a roll call is
+// closed (CloseRollCall), or when the next one is started over it. While
+// one is open, a start is refused with ErrRollCallOpen unless force is set,
+// in which case the open one is closed first (its misses counted).
+func (m *Manager) StartRollCall(netID string, force bool) (*store.Net, error) {
+	m.mu.Lock()
 	n, ok := m.nets[netID]
-	m.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("net %q not found", netID)
+		m.mu.Unlock()
+		return nil, fmt.Errorf("net %q not found", netID)
+	}
+	if n.Status != StatusOpen {
+		m.mu.Unlock()
+		return nil, ErrNetClosed
+	}
+	if n.RollCallOpen() && !force {
+		m.mu.Unlock()
+		return nil, ErrRollCallOpen
 	}
 
-	// Increment missed roll calls for all active check-ins.
-	m.mu.Lock()
+	var res rollCallResult
+	if n.RollCallOpen() {
+		var err error
+		if n, res, err = m.closeRollCallLocked(netID, true); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
+	}
+
+	now := time.Now().UTC()
+	n.RollCallStartedAt = &now
+	n.RollCallClosedAt = nil
+	if err := m.store.SaveNet(n); err != nil {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("persist net: %w", err)
+	}
+	m.nets[netID] = n
+
 	cis := m.checkIns[netID]
-	var updated []store.NetCheckIn
+	awaited := 0
 	for i := range cis {
 		if cis[i].Status == OpReleased {
 			continue
 		}
-		cis[i].MissedRollCalls++
-
-		// Auto-mark missing after threshold.
-		if cis[i].MissedRollCalls >= MissedRollCallThreshold && cis[i].Status != OpMissing {
-			cis[i].Status = OpMissing
+		awaited++
+		if cis[i].RollCallPending {
+			continue
 		}
-		m.store.SaveNetCheckIn(cis[i])
-		updated = append(updated, cis[i])
+		cis[i].RollCallPending = true
+		if err := m.store.SaveNetCheckIn(cis[i]); err != nil {
+			log.Printf("netcontrol: persist roll call wait for %s: %v", cis[i].Callsign, err)
+		}
+		res.updated = upsertCheckIn(res.updated, cis[i])
 	}
 	m.checkIns[netID] = cis
 	m.mu.Unlock()
 
-	// Emit updates outside the lock so WebSocket listeners see the changes.
-	for _, ci := range updated {
-		m.emit(Event{Type: EventCheckInUpdated, Data: ci})
-	}
-
-	m.logEvent(netID, "rollcall", n.NCSCallsign, "Roll call initiated")
-
-	return nil
+	m.emitRollCall(netID, n, res)
+	m.emit(Event{Type: EventNetUpdated, Data: n})
+	m.logEvent(netID, "rollcall", n.NCSCallsign, fmt.Sprintf("Roll call started: %d station%s", awaited, plural(awaited)))
+	return &n, nil
 }
 
-// RecordRollCallResponse records that an operator responded to roll call.
+// CloseRollCall ends the open roll call: each station still awaited counts
+// one missed roll call, and a station reaching MissedRollCallThreshold
+// consecutive misses is marked Missing. ErrNoRollCall when none is open.
+func (m *Manager) CloseRollCall(netID string) (*store.Net, error) {
+	m.mu.Lock()
+	if _, ok := m.nets[netID]; !ok {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("net %q not found", netID)
+	}
+	n, res, err := m.closeRollCallLocked(netID, true)
+	m.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	m.emitRollCall(netID, n, res)
+	m.emit(Event{Type: EventNetUpdated, Data: n})
+	return &n, nil
+}
+
+// rollCallResult is what closing a roll call changed, for events and the log
+// once the lock is released.
+type rollCallResult struct {
+	closed   bool
+	answered int
+	total    int
+	missed   []string // callsigns
+	missing  []string // callsigns newly marked Missing
+	updated  []store.NetCheckIn
+}
+
+// closeRollCallLocked stamps the net's open roll call closed and, when
+// countMisses, turns every remaining wait into a miss. Without countMisses
+// (the net is closing) the waits are just dropped. Caller holds m.mu.
+func (m *Manager) closeRollCallLocked(netID string, countMisses bool) (store.Net, rollCallResult, error) {
+	n := m.nets[netID]
+	var res rollCallResult
+	if !n.RollCallOpen() {
+		return n, res, ErrNoRollCall
+	}
+	started := *n.RollCallStartedAt
+	now := time.Now().UTC()
+	n.RollCallClosedAt = &now
+	if err := m.store.SaveNet(n); err != nil {
+		return n, res, fmt.Errorf("persist net: %w", err)
+	}
+	m.nets[netID] = n
+	res.closed = true
+
+	cis := m.checkIns[netID]
+	for i := range cis {
+		ci := &cis[i]
+		if ci.Status != OpReleased && ci.RollCallAnsweredAt != nil && !ci.RollCallAnsweredAt.Before(started) {
+			res.total++
+			res.answered++
+		}
+		if !ci.RollCallPending {
+			continue
+		}
+		ci.RollCallPending = false
+		if countMisses && ci.Status != OpReleased {
+			res.total++
+			ci.MissedRollCalls++
+			res.missed = append(res.missed, ci.Callsign)
+			if ci.MissedRollCalls >= MissedRollCallThreshold && ci.Status != OpMissing {
+				ci.Status = OpMissing
+				res.missing = append(res.missing, ci.Callsign)
+			}
+		}
+		if err := m.store.SaveNetCheckIn(*ci); err != nil {
+			log.Printf("netcontrol: persist roll call close for %s: %v", ci.Callsign, err)
+		}
+		res.updated = append(res.updated, *ci)
+	}
+	m.checkIns[netID] = cis
+	if !countMisses {
+		res.missed, res.missing = nil, nil
+	}
+	return n, res, nil
+}
+
+// emitRollCall broadcasts the check-ins a roll call changed and logs how a
+// closed one ended. Called without the lock.
+func (m *Manager) emitRollCall(netID string, n store.Net, res rollCallResult) {
+	for _, ci := range res.updated {
+		m.emit(Event{Type: EventCheckInUpdated, Data: ci})
+	}
+	if !res.closed {
+		return
+	}
+	summary := fmt.Sprintf("Roll call closed: %d of %d answered", res.answered, res.total)
+	if len(res.missed) > 0 {
+		summary += "; missed: " + strings.Join(res.missed, ", ")
+	}
+	m.logEvent(netID, "rollcall", n.NCSCallsign, summary)
+	for _, cs := range res.missing {
+		m.logEvent(netID, "status_change", cs,
+			fmt.Sprintf("%s marked missing after %d missed roll calls", cs, MissedRollCallThreshold))
+	}
+}
+
+// upsertCheckIn replaces the entry with ci's ID, or appends it.
+func upsertCheckIn(list []store.NetCheckIn, ci store.NetCheckIn) []store.NetCheckIn {
+	for i := range list {
+		if list[i].ID == ci.ID {
+			list[i] = ci
+			return list
+		}
+	}
+	return append(list, ci)
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// RecordRollCallResponse records that a station answered: it is no longer
+// awaited, its consecutive-miss count resets, and it counts as heard. It
+// works with no roll call open too, to clear misses carried over from
+// earlier ones.
 func (m *Manager) RecordRollCallResponse(netID, checkInID string) error {
 	m.mu.Lock()
 	cis, ok := m.checkIns[netID]
@@ -952,8 +1161,11 @@ func (m *Manager) RecordRollCallResponse(netID, checkInID string) error {
 
 	for i, ci := range cis {
 		if ci.ID == checkInID {
+			now := time.Now().UTC()
 			cis[i].MissedRollCalls = 0
-			cis[i].LastHeard = time.Now().UTC()
+			cis[i].RollCallPending = false
+			cis[i].RollCallAnsweredAt = &now
+			cis[i].LastHeard = now
 
 			if err := m.store.SaveNetCheckIn(cis[i]); err != nil {
 				m.mu.Unlock()
@@ -969,7 +1181,7 @@ func (m *Manager) RecordRollCallResponse(netID, checkInID string) error {
 	}
 
 	m.mu.Unlock()
-	return fmt.Errorf("check-in %q not found", checkInID)
+	return fmt.Errorf("check-in %q: %w", checkInID, ErrCheckInNotFound)
 }
 
 // SearchOperators performs a fuzzy substring match on tracked stations.

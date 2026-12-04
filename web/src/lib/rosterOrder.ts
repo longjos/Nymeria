@@ -6,6 +6,7 @@
 // without any check-in being written.
 import type { NetCheckIn, NetMission } from './types';
 import { isStaleCheckIn, minutesSince, staleLevel } from './staleness';
+import { ROLL_CALL_ATTENTION_MISSES } from './rollCall';
 
 /**
  * The `now` the roster sorts by. While the operator is working inside the
@@ -81,8 +82,9 @@ export function attentionItemsAt(cis: readonly NetCheckIn[], now: number): Atten
 			items.push({ checkIn: ci, reason: 'emergency', detail: 'Emergency traffic', action: 'Respond' });
 		} else if (isStaleCheckIn(ci, now)) {
 			items.push({ checkIn: ci, reason: 'stale', detail: `Stale position (${minutesSince(ci.lastHeard, now)}m)`, action: 'Check' });
-		} else if (ci.missedRollCalls >= 2) {
-			items.push({ checkIn: ci, reason: 'rollcall', detail: `${ci.missedRollCalls} missed roll calls`, action: 'Call' });
+		} else if (ci.missedRollCalls >= ROLL_CALL_ATTENTION_MISSES) {
+			const n = ci.missedRollCalls;
+			items.push({ checkIn: ci, reason: 'rollcall', detail: `${n} missed roll call${n === 1 ? '' : 's'}`, action: 'Call' });
 		}
 	}
 	items.sort((a, b) => ATTENTION_REASON_ORDER[a.reason] - ATTENTION_REASON_ORDER[b.reason]);

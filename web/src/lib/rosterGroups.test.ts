@@ -63,7 +63,9 @@ describe('rosterGroupOf', () => {
 		['overdue', { status: 'brb', lastHeard: ago(45 * MIN) }, false, 'attention'],
 		['inside an NWS warning', {}, true, 'attention'],
 		['two missed roll calls', { missedRollCalls: 2 }, false, 'attention'],
-		['one missed roll call stays in its group', { missedRollCalls: 1 }, false, 'available']
+		['one completed missed roll call needs attention', { missedRollCalls: 1 }, false, 'attention'],
+		['awaiting the open roll call stays in its group', { rollCallPending: true }, false, 'available'],
+		['awaiting while working stays in Working', { status: 'enroute', rollCallPending: true }, false, 'working']
 	];
 	it.each(cases)('%s', (_name, over, inWarning, want) => {
 		expect(rosterGroupOf(ci('X', over), NOW, inWarning)).toBe(want);
@@ -72,7 +74,8 @@ describe('rosterGroupOf', () => {
 	it('matches the Attention metric: every SitBoard reason is Needs attention', () => {
 		const list = [
 			ci('A', { status: 'missing' }), ci('B', { traffic: 'emergency' }), ci('C', { lastHeard: ago(25 * MIN) }),
-			ci('D', { missedRollCalls: 2 }), ci('E'), ci('F', { status: 'brb' })
+			ci('D', { missedRollCalls: 2 }), ci('E'), ci('F', { status: 'brb' }),
+			ci('G', { missedRollCalls: 1 }), ci('H', { rollCallPending: true })
 		];
 		const sitboard = new Set(attentionItemsAt(list, NOW).map((i) => i.checkIn.id));
 		for (const c of list) expect(rosterGroupOf(c, NOW, false) === 'attention').toBe(sitboard.has(c.id));

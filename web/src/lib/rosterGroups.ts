@@ -8,6 +8,7 @@
 import type { NetCheckIn } from './types';
 import { stationIdentity } from './rosterMeta';
 import { isStaleCheckIn, staleLevel } from './staleness';
+import { ROLL_CALL_ATTENTION_MISSES } from './rollCall';
 
 export type RosterGroupId = 'attention' | 'available' | 'working' | 'standby' | 'out';
 
@@ -34,8 +35,9 @@ const META = new Map(ROSTER_GROUPS.map((g) => [g.id, g]));
 /**
  * Needs attention holds exactly SitBoard's "Needs attention" stations (and
  * so the Attention metric): Missing, emergency traffic, stale (20 min+),
- * inside an NWS warning, or two missed roll calls. A checked-out station is
- * always Checked out.
+ * inside an NWS warning, or a completed missed roll call. A station the open
+ * roll call is still waiting on stays in its own group (it is awaiting, not
+ * missed). A checked-out station is always Checked out.
  */
 export function rosterGroupOf(ci: NetCheckIn, now: number, inWarning: boolean): RosterGroupId {
 	if (ci.status === 'released') return 'out';
@@ -44,7 +46,7 @@ export function rosterGroupOf(ci: NetCheckIn, now: number, inWarning: boolean): 
 		ci.traffic === 'emergency' ||
 		isStaleCheckIn(ci, now) ||
 		inWarning ||
-		ci.missedRollCalls >= 2
+		ci.missedRollCalls >= ROLL_CALL_ATTENTION_MISSES
 	) return 'attention';
 	switch (ci.status) {
 		case 'available': return 'available';

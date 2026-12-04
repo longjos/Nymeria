@@ -105,6 +105,11 @@ describe('attentionItemsAt', () => {
 		expect(items.map((i) => i.checkIn.callsign)).toEqual(['MISS', 'EMRG', 'STALE', 'RC']);
 		expect(items[0].detail).toBe('Last heard 5m ago');
 	});
+
+	it('one completed missed roll call is listed; awaiting the open one is not', () => {
+		const items = attentionItemsAt([ci('ONE', { missedRollCalls: 1 }), ci('WAIT', { rollCallPending: true })], NOW);
+		expect(items.map((i) => [i.checkIn.callsign, i.reason, i.detail])).toEqual([['ONE', 'rollcall', '1 missed roll call']]);
+	});
 });
 
 describe('rosterSortNow: a clock tick never moves the row the operator is working on', () => {

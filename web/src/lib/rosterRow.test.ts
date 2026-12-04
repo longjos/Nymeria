@@ -46,6 +46,14 @@ describe('rowEdge', () => {
 	] as const)('%s', (_n, over, wx, want) => {
 		expect(rowEdge(ci('X', over as Partial<NetCheckIn>), NOW, wx)).toEqual(want);
 	});
+
+	it.each([
+		['awaiting a roll call answer is amber, never red', {}, { tone: 'caution', colorVar: '--color-warning', tint: false }],
+		['awaiting does not soften an alert', { status: 'missing' }, { tone: 'alert', colorVar: '--color-error', tint: false }],
+		['a checked-out row ignores the roll call', { status: 'released' }, { tone: 'status', colorVar: '--status-released', tint: false }]
+	] as const)('%s', (_n, over, want) => {
+		expect(rowEdge(ci('X', over as Partial<NetCheckIn>), NOW, false, true)).toEqual(want);
+	});
 });
 
 describe('rowWhy', () => {
@@ -69,19 +77,66 @@ describe('rowWhy', () => {
 
 	it('emergency traffic', () => {
 		const w = rowWhy(ci('E', { traffic: 'emergency', lat: 1, lon: 2 }), NOW, false)!;
-		expect(w).toEqual({ tone: 'alert', text: 'Emergency traffic', action: 'map' });
+		expect(w).toMatchObject({ tone: 'alert', text: 'Emergency traffic', action: 'map' });
 	});
 
 	it('stale is caution and has no resolving button without a position', () => {
-		expect(rowWhy(ci('S', { lastHeard: ago(23 * MIN) }), NOW, false)).toEqual({ tone: 'caution', text: 'Not heard for 23m', action: null });
+		expect(rowWhy(ci('S', { lastHeard: ago(23 * MIN) }), NOW, false)).toMatchObject({ tone: 'caution', text: 'Not heard for 23m', action: null });
 	});
 
 	it('one missed roll call shows, in caution, with Responded', () => {
-		expect(rowWhy(ci('R', { missedRollCalls: 1 }), NOW, false)).toEqual({ tone: 'caution', text: 'Missed 1 roll call', action: 'responded' });
+		expect(rowWhy(ci('R', { missedRollCalls: 1 }), NOW, false)).toMatchObject({ tone: 'caution', text: 'Missed 1 roll call', action: 'responded', rollCall: 'missed' });
+	});
+
+	it('awaiting a roll call answer is amber, with Responded', () => {
+		expect(rowWhy(ci('A'), NOW, false, true)).toMatchObject({ tone: 'caution', text: 'Roll call: awaiting', action: 'responded', rollCall: 'awaiting' });
+	});
+
+	it('awaiting folds in an earlier miss and comes after other reasons', () => {
+		expect(rowWhy(ci('A', { missedRollCalls: 1 }), NOW, false, true)!.text).toBe('Roll call: awaiting, missed 1 before');
+		const stale = rowWhy(ci('S', { lastHeard: ago(23 * MIN) }), NOW, false, true)!;
+		expect(stale).toMatchObject({ tone: 'caution', text: 'Not heard for 23m · roll call: awaiting', action: 'responded', rollCall: 'awaiting' });
+	});
+
+	it('the wait stays amber on a red row; the alert reasons stay red', () => {
+		const w = rowWhy(ci('LOST', { status: 'missing', lastHeard: ago(47 * MIN), missedRollCalls: 2 }), NOW, false, true)!;
+		expect(w.tone).toBe('alert');
+		expect(w.segments).toEqual([
+			{ text: 'Not heard for 47m', tone: 'alert' },
+			{ text: 'no position', tone: 'alert' },
+			{ text: 'roll call: awaiting, missed 2 before', tone: 'caution' }
+		]);
+	});
+
+	it('a station marked missing by hand keeps its red reason while awaited', () => {
+		const w = rowWhy(ci('M', { status: 'missing', lat: 1, lon: 1 }), NOW, false, true)!;
+		expect(w.segments).toEqual([
+			{ text: 'Marked missing', tone: 'alert' },
+			{ text: 'roll call: awaiting', tone: 'caution' }
+		]);
+		expect(w.tone).toBe('alert');
+	});
+
+	it('a station marked missing with no position keeps both while awaited', () => {
+		const w = rowWhy(ci('M', { status: 'missing', missedRollCalls: 0 }), NOW, false, true)!;
+		expect(w.text).toBe('Marked missing · no position · roll call: awaiting');
+	});
+
+	it('a missing station with earlier misses folds them into the wait', () => {
+		const w = rowWhy(ci('M', { status: 'missing', lat: 1, lon: 1, missedRollCalls: 2 }), NOW, false, true)!;
+		expect(w.text).toBe('Marked missing · roll call: awaiting, missed 2 before');
+	});
+
+	it('a missed roll call is marked as missed, not awaiting', () => {
+		expect(rowWhy(ci('R', { missedRollCalls: 1 }), NOW, false)!.rollCall).toBe('missed');
+	});
+
+	it('a checked-out station is never awaited', () => {
+		expect(rowWhy(ci('OUT', { status: 'released' }), NOW, false, true)).toBeNull();
 	});
 
 	it('weather', () => {
-		expect(rowWhy(ci('W', { lat: 1, lon: 1 }), NOW, true)).toEqual({ tone: 'caution', text: 'Inside an NWS warning', action: 'map' });
+		expect(rowWhy(ci('W', { lat: 1, lon: 1 }), NOW, true)).toMatchObject({ tone: 'caution', text: 'Inside an NWS warning', action: 'map' });
 	});
 
 	it('hours read as hours', () => {

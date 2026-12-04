@@ -257,7 +257,10 @@ export const api = {
 	netEvents: (netId: string) => get<NetEvent[]>(`/nets/${netId}/events`),
 	netNotes: (netId: string) => get<NetNote[]>(`/nets/${netId}/notes`),
 	toggleNotePin: (netId: string, noteId: string) => patch<NetNote>(`/nets/${netId}/notes/${noteId}/pin`),
-	initiateRollCall: (netId: string) => post<{ status: string }>(`/nets/${netId}/rollcall`, {}),
+	/** Open a roll call. 409 (ApiError body.code 'rollcall_open') while one is open, unless `force`. */
+	startRollCall: (netId: string, force = false) => post<Net>(`/nets/${netId}/rollcall`, { force }),
+	/** Close the open roll call; stations still awaited count one miss. */
+	closeRollCall: (netId: string) => post<Net>(`/nets/${netId}/rollcall/close`, {}),
 	recordRollCallResponse: (netId: string, ciId: string) => post<{ status: string }>(`/nets/${netId}/rollcall/${ciId}`, {}),
 	searchOperators: (q: string) => get<Station[]>(`/nets/search?q=${encodeURIComponent(q)}`),
 	assignMission: (netId: string, ciId: string, missionId: string) =>

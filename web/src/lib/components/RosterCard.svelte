@@ -76,6 +76,7 @@
 		notes = [],
 		pinned = false,
 		inWarning = false,
+		awaiting = false,
 		busy = false,
 		highlighted = false,
 		missionHighlighted = false,
@@ -105,6 +106,8 @@
 		notes?: NetNote[];
 		pinned?: boolean;
 		inWarning?: boolean;
+		/** The open roll call is still waiting on this station (lib/rollCall.ts): amber, never red. */
+		awaiting?: boolean;
 		busy?: boolean;
 		highlighted?: boolean;
 		missionHighlighted?: boolean;
@@ -120,8 +123,8 @@
 
 	const released = $derived(ci.status === 'released');
 	const id = $derived(stationIdentity(ci, leadTactical));
-	const edge = $derived(rowEdge(ci, now, inWarning));
-	const why = $derived(rowWhy(ci, now, inWarning));
+	const edge = $derived(rowEdge(ci, now, inWarning, awaiting));
+	const why = $derived(rowWhy(ci, now, inWarning, awaiting));
 	const missionText = $derived(missionLine(ci.missionIds ?? [], new Map(missions.map((m) => [m.id, m]))));
 	const level = $derived(staleLevel(ci.lastHeard, now));
 	const age = $derived(ageShort(ci.lastHeard, now));
@@ -526,9 +529,14 @@
 		{#if why}
 			<div class="rr-line rr-why rr-why--{why.tone}">
 				<RosterIcon name="warning" size={14} />
-				<span class="rr-why-text">{why.text}</span>
+				<span class="rr-why-text">{#each why.segments as seg, i (i)}{#if i > 0}{" · "}{/if}<span class="rr-why-seg rr-why-seg--{seg.tone}">{seg.text}</span>{/each}</span>
 				{#if why.action === 'responded' && canOperate}
-					<button class="btn" aria-label="Mark {ci.callsign} as responded to roll call" aria-disabled={busy} onclick={actions.rollCallResponded}>Responded</button>
+					<button
+						class="btn rr-responded"
+						aria-label={why.rollCall === 'awaiting' ? `${ci.callsign} answered the roll call` : `Mark ${ci.callsign} as responded to roll call, clearing missed roll calls`}
+						aria-disabled={busy}
+						onclick={actions.rollCallResponded}
+					>Responded</button>
 				{:else if why.action === 'map'}
 					<button class="btn" aria-label="Show {ci.callsign} on the map" onclick={actions.showOnMap}>Show on map</button>
 				{/if}
@@ -1118,8 +1126,28 @@
 		min-width: 0;
 	}
 
+	/* Each reason keeps its own colour: the roll-call wait is amber even on
+	   a red (Missing / emergency / overdue) row. */
+	.rr-why-seg--alert {
+		color: var(--color-error-text);
+	}
+
+	.rr-why-seg--caution {
+		color: var(--color-warning);
+	}
+
 	.rr-why .btn {
 		color: var(--color-text);
+	}
+
+	/* The roll-call answer is the one tap the NCS makes per station during a
+	   roll call: a full 44 px target at every size (review F8). */
+	.rr-why .rr-responded {
+		height: auto;
+		min-height: var(--control-h-coarse);
+		min-width: var(--control-h-coarse);
+		padding-inline: var(--space-md);
+		font-size: var(--roster-t-body);
 	}
 
 	/* ---- Checked out: one line ------------------------------------------ */

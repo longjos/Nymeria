@@ -707,6 +707,9 @@ export interface Net {
 	wxInterruptEvents: string[];
 	/** Selects the net-control vocabulary set (internal/netprofile). */
 	profile: NetProfileID;
+	/** Roll call: open while started is set and closed is not (lib/rollCall.ts). */
+	rollCallStartedAt?: string;
+	rollCallClosedAt?: string;
 }
 
 // --- Net profile / ride config (internal/netprofile) ---
@@ -1446,7 +1449,12 @@ export interface NetCheckIn {
 	checkedInAt: string;
 	checkedOutAt?: string;
 	lastHeard: string;
+	/** Completed roll calls missed in a row; an open roll call never counts. */
 	missedRollCalls: number;
+	/** The open roll call is still waiting on this station. */
+	rollCallPending?: boolean;
+	/** When the station last answered a roll call. */
+	rollCallAnsweredAt?: string;
 }
 
 export interface NetMission {

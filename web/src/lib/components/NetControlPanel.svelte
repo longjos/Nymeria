@@ -30,6 +30,10 @@
 	import { rosterSortNow, attentionTone } from '#lib/rosterOrder.js';
 	import { groupRoster, groupTone, readGroupOpen, writeGroupOpen, rosterGroupOf, type RosterGroupId } from '#lib/rosterGroups.js';
 	import {
+		rollCallOpen, awaitingIds, rollCallProgress, rollCallProgressText, rollCallRestartPrompt, rollCallClosedText,
+		rollCallMetaText
+	} from '#lib/rollCall.js';
+	import {
 		NO_FILTER, isFiltered, toggleStatusFilter, toggleCategoryFilter, statusFilterFromSitBoard,
 		applyRosterFilter, filterCount, filterDescription, categoryChips, showCategoryRow,
 		needsUnfilterToShow, pinnedNotesLabel, pinStripOrder, STATUS_FILTER_LABEL, type RosterFilter, type StatusFilter
@@ -326,6 +330,13 @@
 	let popTop = $state(0);
 	let popLeft = $state(0);
 	let closeDialogEl = $state<HTMLDialogElement | null>(null);
+	// Roll call (review F8): confirm before a new one replaces an open one.
+	let showRollCallDialog = $state(false);
+	let rollCallDialogEl = $state<HTMLDialogElement | null>(null);
+	let rollCallCancelEl = $state<HTMLButtonElement | null>(null);
+	let rollCallInvoker: HTMLElement | null = null;
+	let rollCallPending = $state(false);
+	let rollCallError = $state<string | null>(null);
 	let closeCancelEl = $state<HTMLButtonElement | null>(null);
 	/** Captured before the dialog mounts — showModal() moves focus, so
 	    document.activeElement is no longer the invoker by the time effects run. */
@@ -1178,26 +1189,142 @@
 		return $activeNet?.pinnedStations?.includes(callsign) ?? false;
 	}
 
-	async function handleRollCall() {
-		if (!$activeNet) return;
+	// ---- Roll call (review F8) -----------------------------------------------
+	// Starting a roll call marks nobody missed: every station is "awaiting"
+	// (amber) until it answers. Misses are counted when the roll call is
+	// closed, or when a new one replaces it, which asks first.
+	let rollCallIsOpen = $derived(rollCallOpen($activeNet));
+	let rollCallAwaiting = $derived(awaitingIds($activeNet, $checkIns));
+	let rollCallNow = $derived(rollCallProgress($activeNet, $checkIns));
+
+	/** Keep the net we hold in step with a roll-call response (the WebSocket echo follows). */
+	function adoptNet(n: Net) {
+		if ($activeNet && n && n.id === $activeNet.id) activeNet.set(n);
+	}
+
+	function handleRollCall() {
+		if (!$activeNet || rollCallPending) return;
+		if (rollCallIsOpen) {
+			openRollCallDialog();
+			return;
+		}
+		void startRollCall(false);
+	}
+
+	async function startRollCall(force: boolean) {
+		const net = $activeNet;
+		if (!net || rollCallPending) return;
+		const before = rollCallNow;
+		rollCallPending = true;
+		rollCallError = null;
 		try {
-			await api.initiateRollCall($activeNet.id);
-			showToast('Roll call started.', 'info');
+			const n = await api.startRollCall(net.id, force);
+			adoptNet(n);
+			const awaited = $activeCheckIns.length;
+			const started = `Roll call started: ${awaited} station${awaited === 1 ? '' : 's'} awaiting.`;
+			showToast(force && before ? `${rollCallClosedText(before)} ${started}` : started, 'info');
+			showRollCallDialog = false;
 		} catch (e) {
-			showToast(actionErrorMessage('start the roll call', e), 'error', ROSTER_ERROR_TOAST_MS);
+			if (e instanceof ApiError && e.status === 409 && e.body.code === 'rollcall_open') {
+				// Someone else started one first: ask, as for our own.
+				openRollCallDialog();
+			} else if (showRollCallDialog) {
+				rollCallError = actionErrorMessage('start the roll call', e);
+			} else {
+				showToast(actionErrorMessage('start the roll call', e), 'error', ROSTER_ERROR_TOAST_MS);
+			}
+		} finally {
+			rollCallPending = false;
 		}
 	}
+
+	async function closeRollCall() {
+		const net = $activeNet;
+		if (!net || rollCallPending) return;
+		const before = rollCallNow;
+		rollCallPending = true;
+		try {
+			const n = await api.closeRollCall(net.id);
+			adoptNet(n);
+			const msg = before ? rollCallClosedText(before) : 'Roll call closed.';
+			showToast(msg, 'info');
+			announce(msg);
+			// The progress line (and its Close button) unmounts: hold the place on Roll call.
+			await tick();
+			const a = document.activeElement;
+			if (!a || a === document.body) document.querySelector<HTMLElement>('.rc-btn')?.focus();
+		} catch (e) {
+			showToast(actionErrorMessage('close the roll call', e), 'error', ROSTER_ERROR_TOAST_MS);
+		} finally {
+			rollCallPending = false;
+		}
+	}
+
+	function openRollCallDialog() {
+		rollCallError = null;
+		rollCallInvoker = document.activeElement as HTMLElement | null;
+		closePopovers();
+		showRollCallDialog = true;
+	}
+
+	function cancelRollCallDialog() {
+		if (rollCallPending) return;
+		showRollCallDialog = false;
+	}
+
+	// Cancel takes initial focus; focus goes back to the invoker on close.
+	$effect(() => {
+		if (!rollCallDialogEl) return;
+		rollCallCancelEl?.focus();
+		return () => {
+			const back = rollCallInvoker;
+			rollCallInvoker = null;
+			if (back?.isConnected) back.focus();
+		};
+	});
 
 	function handleRollCallResponse(ci: NetCheckIn) {
 		const net = $activeNet;
 		if (!net) return;
+		// During a roll call the NCS answers row after row: the next station
+		// still awaited (in screen order) is where focus goes once this
+		// row's Responded button is gone.
+		const order = rosterRowOrder.map((c) => c.id);
+		const at = order.indexOf(ci.id);
+		const nextId = [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0))]
+			.find((id) => id !== ci.id && rollCallAwaiting.has(id)) ?? null;
 		return rosterAction({
 			key: ci.id,
 			what: `record ${ci.callsign}'s roll-call response`,
 			run: () => api.recordRollCallResponse(net.id, ci.id),
-			okAnnounce: `${ciLabel(ci)} responded to roll call`
+			okAnnounce: rollCallNow
+				? `${ciLabel(ci)} answered. ${rollCallNow.answered + (rollCallAwaiting.has(ci.id) ? 1 : 0)} of ${rollCallNow.total} answered`
+				: `${ciLabel(ci)} responded to roll call`,
+			onSuccess: () => { followAnswer = { id: ci.id, nextId }; }
 		});
 	}
+
+	// After a Responded press, once the row no longer offers the button (the
+	// WebSocket echo), keep the keyboard place: the next awaited row's
+	// Responded button, or this row's status pill.
+	let followAnswer = $state<{ id: string; nextId: string | null } | null>(null);
+	$effect(() => {
+		const f = followAnswer;
+		if (!f) return;
+		const ci = $checkIns.find((c) => c.id === f.id);
+		if (!ci || ci.rollCallPending || ci.missedRollCalls > 0) return;
+		followAnswer = null;
+		void tick().then(() => {
+			if (!focusIsFree(f.id)) return;
+			const rowOf = (id: string) => document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(id)}"]`);
+			const next = f.nextId ? rowOf(f.nextId)?.querySelector<HTMLElement>('.rr-responded') : null;
+			const target = next ?? rowOf(f.id)?.querySelector<HTMLElement>('button.rr-pill') ?? null;
+			if (!target) return;
+			target.focus({ preventScroll: true });
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			target.closest('.operator-card')?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+		});
+	});
 
 	function requestCloseNet() {
 		if (!$activeNet) return;
@@ -1313,7 +1440,7 @@
 	function handleWindowKeydown(e: KeyboardEvent) {
 		// The close-net dialog is a native modal: the UA closes it on Escape and
 		// traps Tab inside it, so there is nothing to do here.
-		if (showCloseDialog) return;
+		if (showCloseDialog || showRollCallDialog) return;
 		if ((lifecycleOpen || moreOpen) && e.key === 'Escape') {
 			e.preventDefault();
 			const back = lifecycleOpen ? stateChipEl : moreBtnEl;
@@ -2843,11 +2970,19 @@
 			<div class="header-actions" role="group" aria-label="Net actions">
 				<!-- Roll call and notes are Operator writes; Observers keep the ⋯ menu. -->
 				{#if $canOperate}
-				<button class="action-btn labelled" onclick={handleRollCall} title="Roll call" aria-label="Start roll call">
+				<button
+					class="action-btn labelled rc-btn"
+					class:rc-btn--open={rollCallIsOpen}
+					onclick={handleRollCall}
+					title={rollCallIsOpen ? 'Roll call open' : 'Roll call'}
+					aria-label={rollCallNow ? `Roll call open, ${rollCallNow.answered} of ${rollCallNow.total} answered. Start a new roll call` : 'Start roll call'}
+					aria-busy={rollCallPending}
+				>
 					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 						<path d="M1 8h3l2-5 3 10 2-5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 					</svg>
 					<span class="action-text">Roll call</span>
+					{#if rollCallNow}<span class="rc-badge" aria-hidden="true">{rollCallNow.answered}/{rollCallNow.total}</span>{/if}
 				</button>
 
 				<button class="action-btn labelled" onclick={() => openNoteComposer({})} title="Log note" aria-label="Log a note to the net log">
@@ -3344,6 +3479,26 @@
 				<!-- E: Tailgate degraded mode (#131), said once above the roster -->
 				<TailgateDegradedLine />
 
+				<!-- Roll call in progress (review F8): how many have answered, and
+				     the way to end it. Unanswered rows say "Roll call: awaiting". -->
+				{#if rollCallNow}
+					{@const pct = rollCallNow.total === 0 ? 100 : Math.round((rollCallNow.answered / rollCallNow.total) * 100)}
+					<div class="rc-line" role="group" aria-label="Roll call in progress">
+						<svg class="rc-glyph" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M1 8h3l2-5 3 10 2-5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+						</svg>
+						<span class="rc-text">
+							<span class="rc-count">{rollCallProgressText(rollCallNow)}</span>
+							<span class="rc-meta">{rollCallMetaText(rollCallNow, $ageClock)}</span>
+						</span>
+						{#if $canOperate}
+							<button class="rc-close" onclick={closeRollCall} aria-disabled={rollCallPending} aria-describedby="rc-close-help">Close roll call</button>
+							<span class="sr-only" id="rc-close-help">Stations that have not answered are recorded as missed.</span>
+						{/if}
+						<span class="rc-meter" aria-hidden="true"><span class="rc-meter-fill" style="width: {pct}%"></span></span>
+					</div>
+				{/if}
+
 				<!-- Roster -->
 				<!-- The roster's note composer, rendered inside the open row (one expanded row per roster). -->
 				{#snippet rowNoteComposer()}
@@ -3405,6 +3560,7 @@
 						notes={$notesByCheckIn.get(ci.id) ?? NO_NOTES}
 						pinned={isPinned(ci.callsign)}
 						inWarning={$weatherCheckInIds.has(ci.id)}
+						awaiting={rollCallAwaiting.has(ci.id)}
 						busy={rosterBusy.has(ci.id)}
 						highlighted={highlightedCheckInId === ci.id}
 						missionHighlighted={$highlightedCheckIns.has(ci.id)}
@@ -4263,6 +4419,41 @@
 			</div>
 		</dialog>
 	{/if}
+
+	<!-- Start-a-new-roll-call confirm (review F8): a new roll call closes the
+	     open one and records its unanswered stations as missed. Same native
+	     modal pattern as the close-net dialog. -->
+	{#if showRollCallDialog && $activeNet}
+		<dialog
+			class="cn-dialog"
+			bind:this={rollCallDialogEl}
+			use:modalDialog
+			role="alertdialog"
+			data-blocks-escape="true"
+			aria-labelledby="rc-dialog-title"
+			aria-describedby="rc-dialog-body"
+			oncancel={(e) => { e.preventDefault(); cancelRollCallDialog(); }}
+			onmousedown={(e) => { if (e.target === e.currentTarget) cancelRollCallDialog(); }}
+		>
+			<div class="cn-grab" aria-hidden="true"></div>
+			<div class="cn-header">
+				<span class="cn-title" id="rc-dialog-title">Start a new roll call?</span>
+				<button class="cn-x" onclick={cancelRollCallDialog} disabled={rollCallPending} aria-label="Close">&times;</button>
+			</div>
+			<div class="cn-body">
+				<p class="rc-dialog-body" id="rc-dialog-body">
+					{rollCallNow ? rollCallRestartPrompt(rollCallNow) : 'A roll call is still open. Starting a new one closes it.'}
+				</p>
+				{#if rollCallError}<div class="cn-error" role="alert">{rollCallError}</div>{/if}
+			</div>
+			<div class="cn-footer">
+				<button class="cn-btn" bind:this={rollCallCancelEl} onclick={cancelRollCallDialog} disabled={rollCallPending}>Keep this roll call</button>
+				<button class="cn-btn cn-btn-strong" onclick={() => startRollCall(true)} disabled={rollCallPending} aria-busy={rollCallPending}>
+					{rollCallPending ? 'Starting…' : 'Start new roll call'}
+				</button>
+			</div>
+		</dialog>
+	{/if}
 </div>
 
 <style>
@@ -4713,6 +4904,126 @@
 		background: color-mix(in srgb, var(--color-error) 85%, black);
 		border-color: color-mix(in srgb, var(--color-error) 85%, black);
 		color: #fff;
+	}
+
+	/* Roll-call confirm: the default outline, in full-strength text. Not the
+	   accent fill (review §3.5 keeps that for submit/Save) and not red. */
+	.cn-btn-strong {
+		color: var(--color-text);
+		border-color: rgba(255, 255, 255, 0.25);
+		font-weight: 600;
+	}
+
+	.rc-dialog-body {
+		margin: 0;
+		font-size: var(--roster-t-body);
+		line-height: 1.5;
+	}
+
+	/* ---- Roll call (review F8) ------------------------------------------- */
+	/* Header button: the open roll call's answered count, amber. */
+	.rc-btn {
+		position: relative;
+	}
+
+	.rc-badge {
+		font-size: var(--roster-t-meta);
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		color: var(--color-warning);
+	}
+
+	.rc-btn--open {
+		border-color: var(--color-warning);
+	}
+
+	/* Progress line above the roster: amber, one line, with a thin meter. */
+	.rc-line {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		min-height: var(--control-h-coarse);
+		padding: var(--space-xs) var(--space-md);
+		border-bottom: 1px solid var(--color-hairline);
+		background: color-mix(in srgb, var(--color-warning) 8%, transparent);
+		color: var(--color-warning);
+	}
+
+	.rc-glyph {
+		flex-shrink: 0;
+	}
+
+	.rc-text {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: var(--space-sm);
+	}
+
+	.rc-count {
+		font-size: var(--roster-t-body);
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.rc-meta {
+		font-size: var(--roster-t-meta);
+		color: var(--color-text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.rc-close {
+		flex-shrink: 0;
+		height: var(--control-h);
+		padding: 0 var(--space-sm);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font: inherit;
+		font-size: var(--roster-t-body);
+		font-weight: 600;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.rc-close:hover:not([aria-disabled='true']) {
+		background: var(--color-raised-strong);
+	}
+
+	.rc-close[aria-disabled='true'] {
+		opacity: 0.55;
+		cursor: progress;
+	}
+
+	.rc-close:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+	}
+
+	.rc-meter {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: -1px;
+		height: 2px;
+		background: transparent;
+	}
+
+	.rc-meter-fill {
+		display: block;
+		height: 100%;
+		background: var(--color-warning);
+		transition: width var(--duration-fast);
+	}
+
+	@media (pointer: coarse) {
+		.rc-close {
+			height: var(--control-h-coarse);
+		}
 	}
 
 	/* After-action card: "Duration 3m · 0 check-ins" makes an accidental end
@@ -6904,6 +7215,12 @@
 
 		.action-btn.labelled .action-text {
 			display: none;
+		}
+
+		/* An open roll call keeps its answered count beside the icon. */
+		.action-btn.labelled.rc-btn--open {
+			width: auto;
+			padding: 0 var(--space-xs);
 		}
 
 		.metrics-bar {

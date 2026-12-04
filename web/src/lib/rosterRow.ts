@@ -22,20 +22,25 @@ function isAlert(ci: NetCheckIn, now: number): boolean {
 	return ci.status === 'missing' || ci.traffic === 'emergency' || staleLevel(ci.lastHeard, now) === 'overdue';
 }
 
-/** Needs the NCS but is not an alert: stale, any roll call missed (so the edge matches the why line), inside a warning. */
-function isCaution(ci: NetCheckIn, now: number, inWarning: boolean): boolean {
-	return staleLevel(ci.lastHeard, now) === 'stale' || ci.missedRollCalls > 0 || inWarning;
+/**
+ * Needs the NCS but is not an alert: stale, any roll call missed (so the
+ * edge matches the why line), inside a warning, or awaited by the open roll
+ * call (review §3.5: roll call awaiting is caution, never red).
+ */
+function isCaution(ci: NetCheckIn, now: number, inWarning: boolean, awaiting: boolean): boolean {
+	return staleLevel(ci.lastHeard, now) === 'stale' || ci.missedRollCalls > 0 || inWarning || awaiting;
 }
 
 /**
  * The row's edge: red for an alert, amber for any other "needs attention"
  * row, otherwise the status colour. A checked-out row is always neutral.
+ * `awaiting`: the open roll call still waits on this station (lib/rollCall.ts).
  */
-export function rowEdge(ci: NetCheckIn, now: number, inWarning: boolean): RowEdge {
+export function rowEdge(ci: NetCheckIn, now: number, inWarning: boolean, awaiting = false): RowEdge {
 	const own = { tone: 'status' as const, colorVar: (STATUS_META[ci.status] ?? STATUS_META.released).colorVar, tint: false };
 	if (ci.status === 'released') return own;
 	if (isAlert(ci, now)) return { tone: 'alert', colorVar: '--color-error', tint: ci.traffic === 'emergency' };
-	if (isCaution(ci, now, inWarning)) return { tone: 'caution', colorVar: '--color-warning', tint: false };
+	if (isCaution(ci, now, inWarning, awaiting)) return { tone: 'caution', colorVar: '--color-warning', tint: false };
 	return own;
 }
 
@@ -45,6 +50,14 @@ export interface RowWhy {
 	text: string;
 	/** The one button that resolves it: Responded, or Show on map. */
 	action: 'responded' | 'map' | null;
+	/** Why Responded is offered: the open roll call awaits it, or it missed one. */
+	rollCall?: 'awaiting' | 'missed';
+	/**
+	 * `text` in pieces, each in its own tone, for the row to colour: the roll
+	 * call wait stays amber even on a red row (red is only for Missing,
+	 * emergency and overdue).
+	 */
+	segments: { text: string; tone: 'alert' | 'caution' }[];
 }
 
 function hasPosition(ci: Pick<NetCheckIn, 'lat' | 'lon'>): boolean {
@@ -60,22 +73,33 @@ function duration(mins: number): string {
 /**
  * The third line of a row that needs the NCS: every reason, most urgent
  * first, in words. Null for a healthy row (and always for a checked-out one).
- * One missed roll call shows too, so the NCS can clear it.
+ * One missed roll call shows too, so the NCS can clear it. A station the
+ * open roll call still awaits says so last, in amber: "Roll call: awaiting".
  */
-export function rowWhy(ci: NetCheckIn, now: number, inWarning: boolean): RowWhy | null {
+export function rowWhy(ci: NetCheckIn, now: number, inWarning: boolean, awaiting = false): RowWhy | null {
 	if (ci.status === 'released') return null;
 	const parts: string[] = [];
 	const level = staleLevel(ci.lastHeard, now);
 	if (ci.traffic === 'emergency') parts.push('Emergency traffic');
 	if (level === 'stale' || level === 'overdue') parts.push(`Not heard for ${duration(minutesSince(ci.lastHeard, now))}`);
 	if (inWarning) parts.push('Inside an NWS warning');
-	if (ci.missedRollCalls > 0) parts.push(`Missed ${ci.missedRollCalls} roll call${ci.missedRollCalls === 1 ? '' : 's'}`);
+	const missed = ci.missedRollCalls;
+	if (missed > 0 && !awaiting) parts.push(`Missed ${missed} roll call${missed === 1 ? '' : 's'}`);
 	if (ci.status === 'missing' && parts.length === 0) parts.push('Marked missing');
-	if (parts.length === 0) return null;
-	if (ci.status === 'missing' && !hasPosition(ci)) parts.push('no position');
-	const text = parts.map((p, i) => (i === 0 ? p : p[0].toLowerCase() + p.slice(1))).join(' · ');
-	const action = ci.missedRollCalls > 0 ? 'responded' : hasPosition(ci) ? 'map' : null;
-	return { tone: isAlert(ci, now) ? 'alert' : 'caution', text, action };
+	if (ci.status === 'missing' && !hasPosition(ci) && parts.length > 0) parts.push('no position');
+	// The wait goes last and keeps its own (amber) tone.
+	const wait = awaiting ? (missed > 0 ? `Roll call: awaiting, missed ${missed} before` : 'Roll call: awaiting') : null;
+	if (parts.length === 0 && !wait) return null;
+	const tone = isAlert(ci, now) ? 'alert' : 'caution';
+	const segments: RowWhy['segments'] = parts.map((p) => ({ text: p, tone }));
+	if (wait) segments.push({ text: wait, tone: 'caution' });
+	segments.forEach((seg, i) => { if (i > 0) seg.text = seg.text[0].toLowerCase() + seg.text.slice(1); });
+	const text = segments.map((seg) => seg.text).join(' · ');
+	const rollCall = awaiting ? 'awaiting' : missed > 0 ? 'missed' : undefined;
+	const action = rollCall ? 'responded' : hasPosition(ci) ? 'map' : null;
+	const why: RowWhy = { tone, text, action, segments };
+	if (rollCall) why.rollCall = rollCall;
+	return why;
 }
 
 /** The collapsed row's mission text: the first assigned mission that exists, and how many more. */

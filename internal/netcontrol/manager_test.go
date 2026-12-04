@@ -415,43 +415,6 @@ func TestNoteValidation(t *testing.T) {
 	}
 }
 
-func TestRollCall(t *testing.T) {
-	mgr := newTestManager(t)
-
-	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
-	mgr.OpenNet(n.ID)
-
-	ci1, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
-	ci2, _ := mgr.CheckIn(n.ID, "W1AW", "", "")
-
-	// Initiate roll call — should increment missed count for all active.
-	if err := mgr.InitiateRollCall(n.ID); err != nil {
-		t.Fatalf("InitiateRollCall failed: %v", err)
-	}
-
-	cis := mgr.GetCheckIns(n.ID)
-	for _, ci := range cis {
-		if ci.MissedRollCalls != 1 {
-			t.Errorf("%s missed roll calls: got %d, want 1", ci.Callsign, ci.MissedRollCalls)
-		}
-	}
-
-	// Record response from KD7BBC only.
-	if err := mgr.RecordRollCallResponse(n.ID, ci1.ID); err != nil {
-		t.Fatalf("RecordRollCallResponse failed: %v", err)
-	}
-
-	cis = mgr.GetCheckIns(n.ID)
-	for _, ci := range cis {
-		if ci.ID == ci1.ID && ci.MissedRollCalls != 0 {
-			t.Errorf("KD7BBC missed should be 0 after response, got %d", ci.MissedRollCalls)
-		}
-		if ci.ID == ci2.ID && ci.MissedRollCalls != 1 {
-			t.Errorf("W1AW missed should still be 1, got %d", ci.MissedRollCalls)
-		}
-	}
-}
-
 func TestTransferNCS(t *testing.T) {
 	mgr := newTestManager(t)
 
@@ -582,60 +545,6 @@ func TestLoadPersistence(t *testing.T) {
 	}
 
 	s.Close()
-}
-
-func TestAutoMarkMissingAfterTwoRollCalls(t *testing.T) {
-	mgr := newTestManager(t)
-
-	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
-	mgr.OpenNet(n.ID)
-
-	ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
-	drainEvents(mgr)
-
-	// Two roll calls without response.
-	mgr.InitiateRollCall(n.ID)
-	mgr.InitiateRollCall(n.ID)
-	drainEvents(mgr)
-
-	cis := mgr.GetCheckIns(n.ID)
-	for _, c := range cis {
-		if c.ID == ci.ID {
-			if c.Status != OpMissing {
-				t.Errorf("expected status %q after 2 missed roll calls, got %q", OpMissing, c.Status)
-			}
-			if c.MissedRollCalls != 2 {
-				t.Errorf("expected 2 missed roll calls, got %d", c.MissedRollCalls)
-			}
-		}
-	}
-}
-
-func TestAutoMarkMissingSkipsReleased(t *testing.T) {
-	mgr := newTestManager(t)
-
-	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
-	mgr.OpenNet(n.ID)
-
-	ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
-	mgr.CheckOut(n.ID, ci.ID)
-	drainEvents(mgr)
-
-	// Two roll calls — released operator should not be affected.
-	mgr.InitiateRollCall(n.ID)
-	mgr.InitiateRollCall(n.ID)
-
-	cis := mgr.GetCheckIns(n.ID)
-	for _, c := range cis {
-		if c.ID == ci.ID {
-			if c.Status != OpReleased {
-				t.Errorf("released operator status changed: got %q", c.Status)
-			}
-			if c.MissedRollCalls != 0 {
-				t.Errorf("released operator missed roll calls should be 0, got %d", c.MissedRollCalls)
-			}
-		}
-	}
 }
 
 func TestCheckInSourceAprs(t *testing.T) {
