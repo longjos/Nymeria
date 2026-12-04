@@ -57,7 +57,7 @@
 	import LocationManager from './LocationManager.svelte';
 	import SituationBoard from './SituationBoard.svelte';
 	import SagPanel from './ride/SagPanel.svelte';
-	import { rideMode, rideOpenItems, sagComposerSeed } from '#lib/stores/ride.js';
+	import { rideMode, rideOpenItems, rideProfile, sagComposerSeed } from '#lib/stores/ride.js';
 	import WxWatchAreaSheet from './WxWatchAreaSheet.svelte';
 	import WxTierGlyph from './WxTierGlyph.svelte';
 	import { wxActiveWarningIn, wxUnackedWarningsIn, wxIsNcs, openWxAlert, weatherCheckInIds, wxClock, netAttentionItems } from '#lib/stores/wxAlerts.js';
@@ -65,6 +65,7 @@
 	import CoursePanel from './course/CoursePanel.svelte';
 	import RideConfigSheet from './RideConfigSheet.svelte';
 	import { netProfiles, loadNetProfiles } from '#lib/stores/netProfile.js';
+	import { netSummaryLines, popoverLeft } from '#lib/netHeader.js';
 	import { closeStationChecked, plannedShutoffCount, stationsAwaitingSweep } from '#lib/stores/course.js';
 	import TailgateNetBanner from './tailgate/TailgateNetBanner.svelte';
 	import TailgateDegradedLine from './tailgate/TailgateDegradedLine.svelte';
@@ -98,6 +99,7 @@
 		onSetMissionDraftPoint,
 		getMapCenter,
 		isDesktop = false,
+		onClose,
 	}: {
 		onFlyTo?: (lat: number, lon: number, zoom?: number) => void;
 		onFlyToBounds?: (coords: Array<{ lat: number; lon: number }>) => void;
@@ -129,6 +131,10 @@
 		/** Passed down to SituationBoard so it can suppress its own route rail
 		 * when the desktop ride strip already owns it (spec §0). */
 		isDesktop?: boolean;
+		/** Bottom sheet only: the panel draws its own close button at the start
+		 * of the one-row net header, in place of the sheet's "Net Control" bar
+		 * (review F27, §3.6). */
+		onClose?: () => void;
 	} = $props();
 
 	type Tab = 'situation' | 'roster' | 'missions' | 'locations' | 'timeline' | 'sag' | 'course';
@@ -1234,7 +1240,13 @@
 		if (!anchor) return;
 		const r = anchor.getBoundingClientRect();
 		popTop = r.bottom + 6;
-		popLeft = align === 'left' ? r.left : Math.max(8, r.right - 240);
+		popLeft = popoverLeft(r, align, window.innerWidth);
+		// Once the menu is drawn, place it by its real width so it sits
+		// against its anchor rather than where the widest menu would.
+		void tick().then(() => {
+			const menu = document.querySelector<HTMLElement>('.pop-menu');
+			if (menu) popLeft = popoverLeft(r, align, window.innerWidth, menu.offsetWidth);
+		});
 	}
 
 	function closePopovers() {
@@ -2764,7 +2776,20 @@
 	{:else}
 		<!-- Active net header. The net's lifecycle belongs to the status chip, not to
 		     the action row: ending a net is not a sibling of logging a note. -->
-		<div class="panel-header" data-net-header bind:this={headerEl} tabindex="-1">
+		<!-- The registry loads only for the create form; the active net's own
+		     profile view (stores/ride) carries the label otherwise. -->
+		{@const profileLabel = $netProfiles.find((p) => p.id === $activeNet?.profile)?.label ?? ($rideProfile?.netId === $activeNet?.id ? $rideProfile?.profile.label : undefined)}
+		{@const netFacts = netSummaryLines($activeNet, profileLabel)}
+		<div class="panel-header" class:has-close={!!onClose} data-net-header bind:this={headerEl} tabindex="-1">
+			{#if onClose}
+				<!-- Bottom sheet: the sheet's own "Net Control" bar is hidden while a
+				     net is open, so its close button lives here (review §3.6). -->
+				<button class="action-btn header-close" onclick={onClose} aria-label="Close Net Control">
+					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+						<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+					</svg>
+				</button>
+			{/if}
 			<div class="header-info">
 				<div class="header-title-row">
 					<span class="title">{$activeNet.name}</span>
@@ -2779,7 +2804,7 @@
 						}}
 						aria-haspopup="menu"
 						aria-expanded={lifecycleOpen}
-						aria-label="Net status: {$activeNet.status}{elapsed ? `, open ${elapsed}` : ''}. Net lifecycle actions."
+						aria-label="Net status: {$activeNet.status}{elapsed ? `, open ${elapsed}` : ''}. Net details and lifecycle actions."
 					>
 						<span class="chip-state">{$activeNet.status}</span>
 						{#if elapsed}<span class="chip-elapsed">{elapsed}</span>{/if}
@@ -2788,7 +2813,7 @@
 						</svg>
 					</button>
 					{#if $activeNet.profile !== 'general'}
-						<span class="net-profile-chip">{$netProfiles.find((p) => p.id === $activeNet?.profile)?.label ?? $activeNet.profile}</span>
+						<span class="net-profile-chip">{profileLabel ?? $activeNet.profile}</span>
 					{/if}
 					{#if $wxActiveWarningIn}
 						{@const wxWarn = $wxActiveWarningIn}
@@ -2818,19 +2843,19 @@
 			<div class="header-actions" role="group" aria-label="Net actions">
 				<!-- Roll call and notes are Operator writes; Observers keep the ⋯ menu. -->
 				{#if $canOperate}
-				<button class="action-btn labelled" onclick={handleRollCall} title="Roll Call" aria-label="Start roll call">
+				<button class="action-btn labelled" onclick={handleRollCall} title="Roll call" aria-label="Start roll call">
 					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 						<path d="M1 8h3l2-5 3 10 2-5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 					</svg>
-					<span class="action-text">Roll Call</span>
+					<span class="action-text">Roll call</span>
 				</button>
 
-				<button class="action-btn labelled" onclick={() => openNoteComposer({})} title="Log Note" aria-label="Log a note to the net log">
+				<button class="action-btn labelled" onclick={() => openNoteComposer({})} title="Log note" aria-label="Log a note to the net log">
 					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 						<path d="M12 2l2 2-8 8H4v-2l8-8z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 						<path d="M2 14h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
 					</svg>
-					<span class="action-text">Log Note</span>
+					<span class="action-text">Log note</span>
 				</button>
 				{/if}
 
@@ -2870,6 +2895,18 @@
 				<div class="pop-meta">
 					<span class="pop-name">{$activeNet.name}</span>
 					<span class="pop-sub">Opened {$activeNet.openedAt ? timeAgo($activeNet.openedAt) : '—'} · NCS {$activeNet.ncsCallsign}</span>
+					<!-- Frequency, profile and brief: under the title on a wide panel,
+					     only here on a phone (the header is one row there, F27). -->
+					{#if netFacts.length}
+						<dl class="pop-facts">
+							{#each netFacts as fact (fact.kind)}
+								<div class="pop-fact pop-fact--{fact.kind}">
+									<dt>{fact.label}</dt>
+									<dd>{fact.text}</dd>
+								</div>
+							{/each}
+						</dl>
+					{/if}
 				</div>
 				{#if $activeNet.status === 'open'}
 					<button class="pop-row pop-row-danger" role="menuitem" onclick={requestCloseNet}>
@@ -4444,6 +4481,33 @@
 		color: var(--color-text-muted);
 	}
 
+	/* Frequency, profile, brief (netHeader.ts): label column + value. */
+	.pop-facts {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: var(--space-2xs) var(--space-sm);
+		margin: var(--space-xs) 0 0;
+		font-size: 0.75rem;
+	}
+
+	.pop-fact {
+		display: contents;
+	}
+
+	.pop-fact dt {
+		color: var(--color-text-muted);
+	}
+
+	.pop-fact dd {
+		margin: 0;
+		color: var(--color-text);
+		overflow-wrap: anywhere;
+	}
+
+	.pop-fact--brief dd {
+		font-style: italic;
+	}
+
 	.pop-row {
 		display: flex;
 		align-items: center;
@@ -5143,7 +5207,8 @@
 	.rg-chevron.open { transform: rotate(90deg); }
 
 	@media (pointer: coarse) {
-		.rg-out { --roster-group-height: var(--control-h-coarse); }
+		/* 44 px toggle plus the header's 1 px hairline (border-box). */
+		.rg-out { --roster-group-height: calc(var(--control-h-coarse) + 1px); }
 	}
 
 	.pin-age.stale-yellow { color: var(--color-age-quiet); }
@@ -5273,12 +5338,6 @@
 		flex-shrink: 0;
 	}
 
-	@media (pointer: coarse) {
-		.note-sev-opt {
-			min-height: 44px;
-		}
-	}
-
 	.note-save-btn {
 		margin-left: auto;
 		min-height: 36px;
@@ -5295,6 +5354,15 @@
 	.note-save-btn:disabled {
 		opacity: 0.4;
 		cursor: default;
+	}
+
+	/* Touch: every composer control is a 44 px target (review F26). */
+	@media (pointer: coarse) {
+		.note-cat-chip,
+		.note-sev-opt,
+		.note-save-btn {
+			min-height: var(--control-h-coarse);
+		}
 	}
 
 	.bar-btn {
@@ -6647,11 +6715,6 @@
 		background: var(--color-raised-strong);
 	}
 
-	@media (pointer: coarse) {
-		.pin-remove {
-			width: 36px;
-		}
-	}
 
 	/* --- Filter row (review §3.1 B): one line, chips scroll sideways --- */
 	.filter-row {
@@ -6742,17 +6805,155 @@
 		background: var(--color-raised-strong);
 	}
 
-	/* Narrow panel: stack the header so the action row left-aligns and never
-	   sits under the mobile toolbar's FAB column. */
-	@media (max-width: 768px) {
+	/* Touch: 44 px targets on the roster chrome (review F26), as CallButton
+	   and the row's controls already do. The chrome lines grow; they scroll
+	   away under the sticky command bar. The pin chip's buttons sit inside
+	   its 1 px border, so the chip is 2 px taller than the target. */
+	@media (pointer: coarse) {
+		.cat-chip,
+		.filter-clear,
+		.pinned-notes-toggle {
+			height: var(--control-h-coarse);
+		}
+
+		.cat-chip,
+		.filter-clear {
+			min-width: var(--control-h-coarse);
+			justify-content: center;
+		}
+
+		.pin-chip {
+			height: calc(var(--control-h-coarse) + 2px);
+		}
+
+		.pin-remove {
+			width: var(--control-h-coarse);
+		}
+
+		.pinned-remove {
+			width: var(--control-h-coarse);
+			height: var(--control-h-coarse);
+		}
+	}
+
+	/* Touch: the header chip, the metrics and the tabs are 44 px too (review
+	   F26). Six ride tabs at 390 px then scroll sideways, as .tabs already can. */
+	@media (pointer: coarse) {
+		.net-state-chip,
+		.metric {
+			min-height: var(--control-h-coarse);
+		}
+
+		.tab {
+			min-width: var(--control-h-coarse);
+		}
+	}
+
+	/* Phone (bottom sheet), portrait or landscape: a one-row net header and a
+	   one-line metrics bar, so the fixed chrome stays under 200 px and the
+	   roster gets the screen (review F27, §3.6). Frequency, profile and brief
+	   move into the status chip's menu (pop-facts); Roll call and Log note
+	   keep their aria-labels and drop their visible words. Keep the media
+	   query in step with +page.svelte's isDesktop line. */
+	@media (max-width: 768px), (max-height: 499px) {
 		.panel-header {
-			flex-direction: column;
-			align-items: stretch;
-			gap: var(--space-sm);
+			align-items: center;
+			gap: var(--space-xs);
+			padding-block: var(--space-xs);
+		}
+
+		/* .sheet-content already pads the panel: the close button and ⋯ sit
+		   on the sheet's 16 px edges, where its own bar's close button was. */
+		.panel-header.has-close {
+			padding-inline: 0;
+		}
+
+		.header-close {
+			flex-shrink: 0;
+			border-color: transparent;
+			color: var(--color-text);
+		}
+
+		.header-info {
+			flex: 1;
+		}
+
+		/* The name shrinks before anything wraps; only extra chips (weather,
+		   Tailgate) take a second line when there is no room. */
+		.title {
+			flex: 1 1 4rem;
+			min-width: 0;
+			max-width: max-content;
+		}
+
+		.frequency,
+		.mission-brief,
+		.net-profile-chip {
+			display: none;
 		}
 
 		.header-actions {
-			justify-content: flex-start;
+			flex-wrap: nowrap;
+			gap: var(--space-xs);
+		}
+
+		.action-btn.labelled {
+			width: var(--control-h-coarse);
+			padding: 0;
+		}
+
+		.action-btn.labelled .action-text {
+			display: none;
+		}
+
+		.metrics-bar {
+			flex-wrap: nowrap;
+			gap: 0;
+			padding: 0 var(--space-md);
+			overflow-x: auto;
+			scrollbar-width: none;
+			mask-image: var(--fade-right-edge);
+		}
+
+		.metrics-bar::-webkit-scrollbar {
+			display: none;
+		}
+
+		.metrics-bar > :last-child {
+			margin-right: var(--fade-edge-width);
+		}
+
+		.metric {
+			flex-direction: row;
+			align-items: baseline;
+			justify-content: center;
+			gap: var(--space-xs);
+			flex-shrink: 0;
+			min-height: var(--control-h-coarse);
+			padding: 0 var(--space-sm);
+			line-height: var(--control-h-coarse);
+		}
+
+		.metric-value {
+			font-size: 1rem;
+			line-height: inherit;
+		}
+
+		.metric-label {
+			font-size: 0.75rem;
+		}
+
+		.metric-divider {
+			height: var(--space-lg);
+			align-self: center;
+		}
+	}
+
+	/* Portrait phone: the chip says the state; how long it has been open is
+	   in its accessible name and its menu ("Opened 5h ago"). */
+	@media (max-width: 480px) {
+		.chip-elapsed {
+			display: none;
 		}
 	}
 

@@ -132,6 +132,11 @@
 	const regionId = $derived(`rr-x-${ci.id}`);
 	const menuItems = $derived(rowMenuItems(ci, { pinned }));
 	const phoneShowRole = $derived(phone ? !phoneRoleRedundant(phone.roleName, ci.tacticalCall) : true);
+	/** The radio fallback names a tracked device, so it carries its callsign as text. */
+	const fallbackOther = $derived(!!phoneFallback && phoneFallback.to !== ci.callsign.toUpperCase());
+	/** Labelled buttons (Call, a named fallback) need a phone row's full-width action line;
+	    Note and More alone stay at the end of the pill line. */
+	const actionsWide = $derived(!!(phone && netId) || fallbackOther);
 	/** "KD4VVC-9, SAG 1" for labels. */
 	const name = $derived(ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign);
 
@@ -480,15 +485,14 @@
 				{/if}
 			</div>
 			{#if canOperate}
-				<div class="rr-actions">
+				<div class="rr-actions" class:rr-actions--wide={actionsWide}>
 					<CallButton chip={phone} {netId} variant="row" />
 					{#if phoneFallback}
 						<!-- Phone DOWN / No phone (#134): the radio side, next to Call. -->
 						<!-- The target shows when it is a tracked device, not this row's own call. -->
-						{@const otherTarget = phoneFallback.to !== ci.callsign.toUpperCase()}
-						<button class="btn" class:btn-icon={!otherTarget} aria-label={phoneFallback.label} title={phoneFallback.label} onclick={() => actions.message(phoneFallback.to)}>
+						<button class="btn" class:btn-icon={!fallbackOther} aria-label={phoneFallback.label} title={phoneFallback.label} onclick={() => actions.message(phoneFallback.to)}>
 							<RosterIcon name="message" />
-							{#if otherTarget}<span class="mono">{phoneFallback.to}</span>{/if}
+							{#if fallbackOther}<span class="mono">{phoneFallback.to}</span>{/if}
 						</button>
 					{/if}
 					<button
@@ -1397,20 +1401,43 @@
 		.rr-menu:not(.rr-menu--status) .rr-menu-item {
 			min-height: var(--control-h-coarse);
 		}
+
+		/* The identity button spans line 1 and its hit area takes the row's
+		   top padding and the gap below, without growing the row. The rest of
+		   the row's surface also opens it (onRowClick). */
+		.rr-id {
+			flex: 1;
+			position: relative;
+		}
+
+		.rr-id::after {
+			content: '';
+			position: absolute;
+			inset: calc(-1 * var(--space-xs)) 0;
+		}
 	}
 
-	/* ---- Narrow panel (phone): actions get their own line ---------------- */
+	/* ---- Narrow panel (phone): the mission wraps under the pill. Note and
+	   More stay at the end of the pill line (44 px squares fit beside a pill
+	   and a tag in 358 px); only a row with a labelled Call or fallback gets
+	   its own full-width action line (review §3.6). Keeps 4+ rows on screen.
+	   --------------------------------------------------------------------- */
 	@container roster (max-width: 440px) {
 		.rr-line2 {
 			flex-wrap: wrap;
+			row-gap: var(--space-xs);
 		}
 
-		.rr-actions {
+		.rr-mission {
+			flex-basis: 100%;
+		}
+
+		.rr-actions--wide {
 			flex-basis: 100%;
 			align-self: auto;
 		}
 
-		.rr-actions > :global(*) {
+		.rr-actions--wide > :global(*) {
 			flex: 1;
 		}
 	}
