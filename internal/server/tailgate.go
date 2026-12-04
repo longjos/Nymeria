@@ -65,7 +65,8 @@ func (s *Server) bridgeTailgateEvents() {
 // user's clients, internal events are never sent to browsers.
 func (s *Server) forwardTailgateEvent(ev tailgate.Event) {
 	if ev.Internal() {
-		return // server-side hooks (call logging) land here in a later step
+		s.handleTailgateInternal(ev) // net-log hooks; never sent to browsers
+		return
 	}
 	data, err := json.Marshal(map[string]any{"type": ev.Type, "data": ev.Data})
 	if err != nil {

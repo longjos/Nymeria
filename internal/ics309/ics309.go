@@ -11,6 +11,7 @@ import (
 
 	"github.com/narvel/nymeria/internal/activity"
 	"github.com/narvel/nymeria/internal/message"
+	"github.com/narvel/nymeria/internal/tailgate"
 )
 
 // Header holds ICS-309 form header fields.
@@ -122,6 +123,55 @@ func BuildFromWxRelays(entries []activity.Entry, from, to time.Time) []Row {
 		return rows[i].DateTime.Before(rows[j].DateTime)
 	})
 
+	return rows
+}
+
+// TailgateCallDetails is the JSON shape internal/server writes into
+// activity.Entry.Details for activity.ActionTailgateCall: a phone call
+// Nymeria placed through Tailgate. CallID is Tailgate's call id, so the
+// row can be found in Tailgate's own log.
+type TailgateCallDetails struct {
+	CallID      string `json:"callId"`
+	By          string `json:"by"`         // dialler's name
+	ByCallsign  string `json:"byCallsign"` // dialler's call sign, "" when unknown
+	RoleName    string `json:"roleName"`
+	RoleNumber  string `json:"roleNumber"`
+	DurationSec int64  `json:"durationSec"`
+}
+
+// BuildFromTailgateCalls converts activity entries for Tailgate calls into
+// ICS-309 rows, filtered by time range and sorted chronologically (the
+// BuildFromWxRelays contract). Entries that are not ActionTailgateCall or
+// whose Details is not a TailgateCallDetails JSON blob are skipped.
+func BuildFromTailgateCalls(entries []activity.Entry, from, to time.Time) []Row {
+	var rows []Row
+	for _, e := range entries {
+		if e.Action != activity.ActionTailgateCall {
+			continue
+		}
+		if e.Timestamp.Before(from) || e.Timestamp.After(to) {
+			continue
+		}
+		var d TailgateCallDetails
+		if err := json.Unmarshal([]byte(e.Details), &d); err != nil {
+			continue
+		}
+		by := strings.TrimSpace(d.By)
+		if c := strings.TrimSpace(d.ByCallsign); c != "" && !strings.EqualFold(by, c) {
+			by = strings.TrimSpace(by + " " + c)
+		}
+		rows = append(rows, Row{
+			DateTime: e.Timestamp,
+			From:     by,
+			To:       strings.TrimSpace(d.RoleName + " " + d.RoleNumber),
+			Subject: fmt.Sprintf("Phone call via Tailgate, %s (Tailgate call %s)",
+				tailgate.CallDurationText(time.Duration(d.DurationSec)*time.Second), d.CallID),
+			Method: "Tailgate phone",
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].DateTime.Before(rows[j].DateTime)
+	})
 	return rows
 }
 

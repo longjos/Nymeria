@@ -1929,6 +1929,7 @@ func (s *Server) buildICS309Rows(from, to time.Time, method string) []ics309.Row
 		rows = append(rows, ics309.BuildFromMessages(msgs, from, to, method)...)
 	}
 	rows = append(rows, s.wxRelayICS309Rows(from, to)...)
+	rows = append(rows, s.tailgateCallICS309Rows(from, to)...)
 	sort.Slice(rows, func(i, j int) bool { return rows[i].DateTime.Before(rows[j].DateTime) })
 	return rows
 }
@@ -1947,6 +1948,22 @@ func (s *Server) wxRelayICS309Rows(from, to time.Time) []ics309.Row {
 		return nil
 	}
 	return ics309.BuildFromWxRelays(entries, from, to)
+}
+
+// tailgateCallICS309Rows returns ICS-309 rows for every phone call placed
+// through Tailgate in [from, to], or nil when no activity logger is wired.
+func (s *Server) tailgateCallICS309Rows(from, to time.Time) []ics309.Row {
+	if s.actLogger == nil {
+		return nil
+	}
+	entries, _, err := s.actLogger.Query(activity.Filter{
+		Since: &from, Until: &to, Action: string(activity.ActionTailgateCall),
+	})
+	if err != nil {
+		log.Printf("[server] query tailgate call activity for ics-309: %v", err)
+		return nil
+	}
+	return ics309.BuildFromTailgateCalls(entries, from, to)
 }
 
 func (s *Server) handleExportICS309CSV(w http.ResponseWriter, r *http.Request) {

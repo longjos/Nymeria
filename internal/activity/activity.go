@@ -52,6 +52,10 @@ const (
 	ActionSupplyRequestUpdated Action = "supply_request_updated"
 	ActionMedicalNotifCreated  Action = "medical_notification_created"
 	ActionMedicalNotifUpdated  Action = "medical_notification_updated"
+
+	// A phone call Nymeria placed through Tailgate, logged once at its end
+	// (internal/server tailgate_log.go; details: ics309.TailgateCallDetails).
+	ActionTailgateCall Action = "tailgate_call"
 )
 
 // Entry represents a single activity log entry.

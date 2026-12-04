@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/narvel/nymeria/internal/activity"
 	"github.com/narvel/nymeria/internal/annotation"
 	"github.com/narvel/nymeria/internal/checkpoint"
 	"github.com/narvel/nymeria/internal/config"
@@ -89,6 +90,7 @@ func newTailgateServerOn(t *testing.T, db *store.SQLiteStore, svc *tailgate.Serv
 		WithAnnotationManager(annMgr),
 		WithCheckpointManager(cpMgr),
 		WithTailgate(svc),
+		WithActivityLogger(activity.NewStoreLogger(db)),
 	)
 	return &tgTestEnv{srv: srv, db: db, sess: sessMgr, svc: svc, nets: netMgr, ann: annMgr, cps: cpMgr}
 }

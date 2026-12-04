@@ -1123,4 +1123,5 @@ type Store interface {
 	SaveTailgateMyPhone(p TailgateMyPhone) error
 	DeleteTailgateMyPhone(callsign string) error
 	ClaimTailgateCallLog(callID, phase, netID string, at time.Time) (bool, error) // true = first claim
+	ReleaseTailgateCallLog(callID, phase string) error                            // undo a claim whose writes failed
 }

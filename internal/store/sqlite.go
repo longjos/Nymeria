@@ -5515,6 +5515,15 @@ func (s *SQLiteStore) DeleteTailgateMyPhone(callsign string) error {
 	return nil
 }
 
+// ReleaseTailgateCallLog removes a claim, so a call whose log writes
+// failed can be logged by a later attempt.
+func (s *SQLiteStore) ReleaseTailgateCallLog(callID, phase string) error {
+	if _, err := s.db.Exec(`DELETE FROM tailgate_call_log WHERE call_id = ? AND phase = ?`, callID, phase); err != nil {
+		return fmt.Errorf("release tailgate call log: %w", err)
+	}
+	return nil
+}
+
 // ClaimTailgateCallLog records that a call phase was logged; true the first
 // time only, so replays and reconnects never log a call twice.
 func (s *SQLiteStore) ClaimTailgateCallLog(callID, phase, netID string, at time.Time) (bool, error) {

@@ -207,7 +207,8 @@ func (s *Server) handleTailgateCall(w http.ResponseWriter, r *http.Request) {
 		By:   tailgate.DialBy{Name: dialByName(name), Callsign: call, Licensed: call != ""},
 		Ref:  tailgate.NewDialRef(), // a fresh ref per click: a refused one is never reused
 	}
-	meta := tailgate.DialRef{UserID: userID, NetID: netID, AssociationID: assoc.ID, RoleNumber: role.Number, RoleName: role.Name, From: req.MyPhone}
+	meta := tailgate.DialRef{UserID: userID, NetID: netID, AssociationID: assoc.ID, RoleNumber: role.Number, RoleName: role.Name, From: req.MyPhone,
+		By: dial.By.Name, ByCallsign: call}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), tailgateDialTimeout)
 	defer cancel()
 	resp, err := s.tg.Dial(ctx, dial, meta)

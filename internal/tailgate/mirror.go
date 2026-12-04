@@ -38,6 +38,9 @@ type Mirror struct {
 	onCallFrom func(CallFrom)
 	onLink     func(SnapLink)
 	onHello    func(epoch int)
+	onCalls    func(CallsUpdate)
+	asOfAt     time.Time // local time the snapshot's as_of arrived
+	onRoles    func(eventID int64, prev, next []SnapRole)
 }
 
 // NewMirror returns an unlinked, empty mirror. emit may be nil.
@@ -56,6 +59,7 @@ func (m *Mirror) clearLocked() {
 	m.live = false
 	m.snap = Snapshot{Roles: []SnapRole{}, Presence: []SnapPresence{}, Calls: []SnapCall{}, Phones: []SnapPhone{}}
 	m.receivedAt = nil
+	m.asOfAt = time.Time{}
 	m.rttMs = 0 // a round trip belongs to the link it was measured on
 }
 
@@ -72,6 +76,77 @@ func (m *Mirror) SetHelloHandler(f func(epoch int)) {
 	m.mu.Lock()
 	m.onHello = f
 	m.mu.Unlock()
+}
+
+// CallsUpdate is the full call list after a hello or calls frame, with the
+// timing a call log needs.
+type CallsUpdate struct {
+	Calls []SnapCall
+	Hello bool      // a fresh stream's snapshot
+	At    time.Time // local time the frame arrived
+	// PrevLastFrame is, for a hello, the local time the previous stream's
+	// last frame arrived (zero when there was none): a call listed then and
+	// missing now ended in the gap, no later than this is known.
+	PrevLastFrame time.Time
+	// AsOf is Tailgate's clock (unix s) as of the local time AsOfAt, from
+	// the latest hello or ping: it maps calls[].started_at to local time.
+	AsOf   int64
+	AsOfAt time.Time
+	// Node identifies the Tailgate instance (its name and when tailgated
+	// started), so call ids reused after a Tailgate restart are not
+	// mistaken for calls already logged.
+	NodeName      string
+	NodeStartedAt int64
+}
+
+// LocalTime maps a Tailgate unix time to the local clock using the latest
+// as_of anchor (zero when either is unknown). Tailgate's own times
+// difference cancels any clock skew between the two machines.
+func (u CallsUpdate) LocalTime(tg int64) time.Time {
+	if tg <= 0 || u.AsOf <= 0 || u.AsOfAt.IsZero() {
+		return time.Time{}
+	}
+	return u.AsOfAt.Add(-time.Duration(u.AsOf-tg) * time.Second)
+}
+
+// SetCallsHandler is told the full call list after every hello (Hello
+// true) and calls frame, so calls Nymeria placed can be logged at their end.
+func (m *Mirror) SetCallsHandler(f func(CallsUpdate)) {
+	m.mu.Lock()
+	m.onCalls = f
+	m.mu.Unlock()
+}
+
+// SetRolesHandler is told the role list before and after every roles
+// frame, and across a reconnect's hello when both snapshots are of the
+// same event. The first hello after the mirror was emptied has nothing to
+// compare with and is not reported.
+func (m *Mirror) SetRolesHandler(f func(eventID int64, prev, next []SnapRole)) {
+	m.mu.Lock()
+	m.onRoles = f
+	m.mu.Unlock()
+}
+
+// CallsNow is the current call list with its timing, as a calls handler
+// would see it.
+func (m *Mirror) CallsNow() CallsUpdate {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u := m.callsUpdateLocked(m.clock(), false)
+	u.Calls = append([]SnapCall(nil), u.Calls...)
+	return u
+}
+
+// HasCall reports whether the call id is in the mirror's call list.
+func (m *Mirror) HasCall(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.snap.Calls {
+		if c.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // SetLinkFlagsHandler is told the link facts from every hello snapshot and
@@ -276,10 +351,16 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 		if h.Snapshot == nil {
 			return nil, nil, fmt.Errorf("tailgate: hello without a snapshot")
 		}
+		prevRoles, prevEvent, hadHello := m.snap.Roles, m.snap.Event, m.helloSeen
+		var prevLast time.Time
+		if lf := m.ls.LastFrameAt(); lf != nil {
+			prevLast = *lf
+		}
 		m.snap = normalizeSnapshot(*h.Snapshot)
 		m.helloSeen = true
 		t := now
 		m.receivedAt = &t
+		m.asOfAt = now
 		m.epoch++
 		m.live = true
 		m.ls.OnHello(now, h.PingMs)
@@ -292,6 +373,15 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 		if m.onHello != nil {
 			e, f := m.epoch, m.onHello
 			fns = append(fns, func() { f(e) })
+		}
+		if m.onCalls != nil {
+			u, f := m.callsUpdateLocked(now, true), m.onCalls
+			u.PrevLastFrame = prevLast
+			fns = append(fns, func() { f(u) })
+		}
+		if m.onRoles != nil && hadHello && prevEvent != nil && m.snap.Event != nil && prevEvent.ID == m.snap.Event.ID {
+			id, next, f := m.snap.Event.ID, m.snap.Roles, m.onRoles
+			fns = append(fns, func() { f(id, prevRoles, next) })
 		}
 		after := func() {
 			for _, f := range fns {
@@ -313,6 +403,7 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 			return nil, nil, err
 		}
 		m.snap.AsOf = p.AsOf
+		m.asOfAt = now
 	case TopicNode:
 		var f nodeFrame
 		if err := decodeFrame(topic, data, &f); err != nil {
@@ -332,7 +423,12 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 		if err := decodeFrame(topic, data, &f); err != nil {
 			return nil, nil, err
 		}
+		prevRoles := m.snap.Roles
 		m.snap.Roles = nonNil(f.Roles)
+		if m.onRoles != nil && m.snap.Event != nil {
+			id, next, fn := m.snap.Event.ID, m.snap.Roles, m.onRoles
+			after = func() { fn(id, prevRoles, next) }
+		}
 		evs = append(evs, Event{Type: EventRoles, Data: RolesMsg{Roles: rolesView(m.snap.Roles), AsOf: m.snap.AsOf}})
 	case TopicPresence:
 		var f presenceFrame
@@ -347,6 +443,10 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 			return nil, nil, err
 		}
 		m.snap.Calls = nonNil(f.Calls)
+		if m.onCalls != nil {
+			u, fn := m.callsUpdateLocked(now, false), m.onCalls
+			after = func() { fn(u) }
+		}
 		evs = append(evs, Event{Type: EventCalls, Data: CallsMsg{Calls: callsView(m.snap.Calls), AsOf: m.snap.AsOf}})
 	case TopicPhones:
 		var f phonesFrame
@@ -388,6 +488,14 @@ func (m *Mirror) applyLocked(topic string, data json.RawMessage) ([]Event, func(
 		evs = append(evs, m.linkEventLocked())
 	}
 	return evs, after, nil
+}
+
+func (m *Mirror) callsUpdateLocked(now time.Time, hello bool) CallsUpdate {
+	u := CallsUpdate{Calls: m.snap.Calls, Hello: hello, At: now, AsOf: m.snap.AsOf, AsOfAt: m.asOfAt}
+	if m.snap.Node != nil {
+		u.NodeName, u.NodeStartedAt = m.snap.Node.Name, m.snap.Node.StartedAt
+	}
+	return u
 }
 
 func hasLinkEvent(evs []Event) bool {

@@ -374,7 +374,9 @@
 		rollcall: '📢',
 		note: '📝',
 		ncs_transfer: '🔀',
-		wx_alert: '🌩'
+		wx_alert: '🌩',
+		tailgate_call: '☎',
+		tailgate_role: '☎'
 	};
 
 	onMount(() => {
@@ -2441,6 +2443,12 @@
 
 	let timelineFilter = $state('all');
 	let timelineCallsignFilter = $state('');
+	// The Phone filter only appears once Tailgate has logged something here.
+	let timelineFilters = $derived.by(() => {
+		const base: [string, string][] = [['all', 'All'], ['checkins', 'Check-ins'], ['assignments', 'Status'], ['missions', 'Missions'], ['notes', 'Notes'], ['rollcalls', 'Roll Calls'], ['weather', 'Weather']];
+		if ($timeline.some((e) => e.type === 'tailgate_call' || e.type === 'tailgate_role')) base.push(['phone', 'Phone']);
+		return base;
+	});
 	let filteredTimeline = $derived(
 		$timeline.filter((e) => {
 			if (timelineFilter !== 'all') {
@@ -2450,6 +2458,7 @@
 				if (timelineFilter === 'rollcalls' && e.type !== 'rollcall') return false;
 				if (timelineFilter === 'notes' && e.type !== 'note') return false;
 				if (timelineFilter === 'weather' && e.type !== 'wx_alert') return false;
+				if (timelineFilter === 'phone' && e.type !== 'tailgate_call' && e.type !== 'tailgate_role') return false;
 			}
 			if (timelineCallsignFilter.trim()) {
 				const q = timelineCallsignFilter.trim().toUpperCase();
@@ -4000,7 +4009,7 @@
 
 				<!-- Timeline filters -->
 				<div class="timeline-filters">
-					{#each [['all', 'All'], ['checkins', 'Check-ins'], ['assignments', 'Status'], ['missions', 'Missions'], ['notes', 'Notes'], ['rollcalls', 'Roll Calls'], ['weather', 'Weather']] as [value, label]}
+					{#each timelineFilters as [value, label]}
 						<button
 							class="filter-chip"
 							class:active={timelineFilter === value}

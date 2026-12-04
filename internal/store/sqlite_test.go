@@ -6956,6 +6956,17 @@ func TestTailgateCallLogClaim(t *testing.T) {
 	if err != nil || !other {
 		t.Fatalf("other phase claim = %v, %v; want true", other, err)
 	}
+	// A released claim (its writes failed) can be claimed again.
+	if err := s.ReleaseTailgateCallLog("b-9", "ended"); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	retry, err := s.ClaimTailgateCallLog("b-9", "ended", "net-1", at)
+	if err != nil || !retry {
+		t.Fatalf("claim after release = %v, %v; want true", retry, err)
+	}
+	if err := s.ReleaseTailgateCallLog("b-404", "ended"); err != nil {
+		t.Errorf("releasing an unknown claim: %v", err)
+	}
 }
 
 func TestDeleteNetCascadesTailgate(t *testing.T) {

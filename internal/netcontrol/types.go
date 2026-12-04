@@ -66,6 +66,14 @@ const (
 // AddTimelineEvent by internal/server's wx alert handlers and manager bridge.
 const EventWxAlert = "wx_alert"
 
+// Timeline entry types for Tailgate (#133): a call placed through Tailgate
+// (logged once at its end, with Tailgate's call id in the details) and a
+// role hand-off on a seat matched to this net.
+const (
+	EventTailgateCall = "tailgate_call"
+	EventTailgateRole = "tailgate_role"
+)
+
 // EventNetRideConfigUpdated broadcasts a net's ride-event config (data:
 // store.NetRideConfig) after a change. Profile changes themselves ride on
 // the existing EventNetUpdated (Net.Profile is part of Net).

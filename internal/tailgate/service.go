@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +60,8 @@ type DialRef struct {
 	RoleNumber    string
 	RoleName      string
 	From          string
+	By            string // dialler's display name (for the net log)
+	ByCallsign    string // dialler's call sign, "" when unknown
 	at            time.Time
 	epoch         int  // mirror epoch (stream) that reports the dial
 	lost          bool // the dialler was told "lost"; later progress still routes
@@ -81,6 +85,9 @@ type Service struct {
 	link   *store.TailgateLink
 	client *Client
 	refs   map[string]DialRef
+	// calls are bridged calls Nymeria placed, by Tailgate call id, waiting
+	// to leave the call list so their end can be logged once.
+	calls map[string]*trackedCall
 	// previews are looked-up pairings waiting for the admin (settings.go).
 	previews map[string]*preview
 	root     context.Context
@@ -116,7 +123,7 @@ func NewService(cfg ServiceConfig) *Service {
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
-	s := &Service{cfg: cfg, refs: map[string]DialRef{}, previews: map[string]*preview{}, done: make(chan struct{})}
+	s := &Service{cfg: cfg, refs: map[string]DialRef{}, calls: map[string]*trackedCall{}, previews: map[string]*preview{}, done: make(chan struct{})}
 	s.events = newEmitter(eventBuffer, func() Event {
 		return Event{Type: EventSnapshot, Data: SnapshotMsg{State: s.mirror.State()}}
 	})
@@ -124,6 +131,8 @@ func NewService(cfg ServiceConfig) *Service {
 	s.mirror.SetCallFromHandler(s.onCallFrom)
 	s.mirror.SetLinkFlagsHandler(s.onLinkFlags)
 	s.mirror.SetHelloHandler(s.onHello)
+	s.mirror.SetCallsHandler(s.onCalls)
+	s.mirror.SetRolesHandler(s.onRoles)
 	return s
 }
 
@@ -401,6 +410,7 @@ func (s *Service) Unlink(ctx context.Context, reason string) (remote, err error)
 	s.mu.Lock()
 	s.link, s.client = nil, nil
 	s.refs = map[string]DialRef{}
+	s.calls = map[string]*trackedCall{}
 	s.mu.Unlock()
 	s.mirror.SetLinkInfo(LinkInfo{})
 	return remote, err
@@ -480,6 +490,10 @@ func (s *Service) onHello(epoch int) {
 }
 
 func (s *Service) onCallFrom(c CallFrom) {
+	var now CallsUpdate
+	if c.State == CallBridged && c.CallID != "" {
+		now = s.mirror.CallsNow()
+	}
 	s.mu.Lock()
 	d, ok := s.refs[c.Ref]
 	if ok {
@@ -488,6 +502,17 @@ func (s *Service) onCallFrom(c CallFrom) {
 			// Final states (apps.md §8.2). A bridged call carries on in
 			// calls like any other; nothing more arrives for this ref.
 			delete(s.refs, c.Ref)
+		}
+		if c.State == CallBridged && c.CallID != "" {
+			if _, dup := s.calls[c.CallID]; !dup {
+				tc := &trackedCall{ref: c.Ref, d: d, bridgedAt: s.cfg.Clock()}
+				s.calls[c.CallID] = tc
+				for _, sc := range now.Calls {
+					if sc.ID == c.CallID {
+						tc.observe(sc, now) // already listed before the callfrom frame
+					}
+				}
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -577,6 +602,12 @@ func (s *Service) tick() {
 			delete(s.refs, ref)
 		}
 	}
+	for id, c := range s.calls {
+		age := now.Sub(c.bridgedAt)
+		if !c.seen && age > dialRefTTL || age > callTrackMax {
+			delete(s.calls, id) // never listed, or far past any real call
+		}
+	}
 	s.purgePreviewsLocked(now)
 	s.mu.Unlock()
 }
@@ -642,4 +673,116 @@ func (s *Service) streamLoop(ctx context.Context, src Source) {
 		case <-t.C:
 		}
 	}
+}
+
+// --- Net-log hooks (#133) ---
+
+// callTrackMax bounds how long a bridged call is watched for its end.
+const callTrackMax = 12 * time.Hour
+
+// trackedCall is a bridged call Nymeria placed. seen: it has been in the
+// call list, so a call list without it means it ended. (A calls frame sent
+// before the call was listed must not end it.) answered: a party other
+// than the dialler's own phone answered; bridged alone only means the role
+// is being rung (apps.md §8.2), so an unanswered call is not logged.
+type trackedCall struct {
+	ref       string
+	d         DialRef
+	bridgedAt time.Time // local time the bridged callfrom arrived
+	seen      bool
+	answered  bool
+	start     time.Time // Tailgate's started_at on the local clock
+	logKey    string
+}
+
+// observe records what a call list says about the call: its start (from
+// Tailgate's own started_at, not Nymeria's receipt time), whether someone
+// other than the dialler answered, and the key it is logged under.
+func (c *trackedCall) observe(sc SnapCall, u CallsUpdate) {
+	c.seen = true
+	if c.logKey == "" {
+		c.logKey = CallLogKey(u.NodeName, u.NodeStartedAt, sc.ID, sc.StartedAt)
+	}
+	if c.start.IsZero() {
+		if t := u.LocalTime(sc.StartedAt); !t.IsZero() {
+			if t.After(u.At) {
+				t = u.At // the as_of anchor is a ping old at most
+			}
+			c.start = t
+		}
+	}
+	for _, p := range sc.Parties {
+		if p.Number != c.d.From && !strings.EqualFold(p.State, "ringing") {
+			c.answered = true
+		}
+	}
+}
+
+// CallLogKey is the once-only key for a call's log entry: Tailgate's call
+// id scoped to the Tailgate instance (node name and when tailgated
+// started) and the call's own start, since apps.md doesn't promise call
+// ids are unique across Tailgate restarts.
+func CallLogKey(node string, nodeStartedAt int64, callID string, callStartedAt int64) string {
+	return fmt.Sprintf("%s|%d|%s|%d", node, nodeStartedAt, callID, callStartedAt)
+}
+
+// onCalls ends tracked calls that left the full call list. A hello's
+// snapshot is the whole truth after a reconnect, so a call missing from it
+// has ended even if this stream never listed it. Each call ends once: it
+// is forgotten as it is reported.
+//
+// The end is when the call was last known listed: on a calls frame (the
+// seq rule leaves no gap within a stream) the frame's arrival; across a
+// reconnect, the previous stream's last frame, so a link outage is not
+// counted as call time.
+func (s *Service) onCalls(u CallsUpdate) {
+	live := make(map[string]SnapCall, len(u.Calls))
+	for _, c := range u.Calls {
+		live[c.ID] = c
+	}
+	end := u.At
+	if u.Hello && !u.PrevLastFrame.IsZero() && u.PrevLastFrame.Before(end) {
+		end = u.PrevLastFrame
+	}
+	var ended []CallEnded
+	s.mu.Lock()
+	for id, c := range s.calls {
+		if sc, ok := live[id]; ok {
+			c.observe(sc, u)
+			continue
+		}
+		if !c.seen && !u.Hello {
+			continue
+		}
+		delete(s.calls, id)
+		if !c.answered {
+			continue // rang but nobody picked up (or never listed): no call happened
+		}
+		start := c.start
+		if start.IsZero() {
+			start = c.bridgedAt
+		}
+		e := end
+		if e.Before(start) {
+			e = start
+		}
+		ended = append(ended, CallEnded{
+			CallID: id, LogKey: c.logKey, Ref: c.ref, UserID: c.d.UserID, By: c.d.By, ByCallsign: c.d.ByCallsign,
+			NetID: c.d.NetID, RoleNumber: c.d.RoleNumber, RoleName: c.d.RoleName, From: c.d.From,
+			StartedAt: start, EndedAt: e, Duration: e.Sub(start),
+		})
+	}
+	s.mu.Unlock()
+	for _, e := range ended {
+		s.events.send(Event{Type: EventCallEnded, Data: e})
+	}
+}
+
+// onRoles reports role hand-offs for the net log.
+func (s *Service) onRoles(eventID int64, prev, next []SnapRole) {
+	changes := HolderChanges(prev, next)
+	if len(changes) == 0 {
+		return
+	}
+	s.events.send(Event{Type: EventHolderChanged, Data: HolderChanged{EventID: eventID, At: s.cfg.Clock(), Changes: changes}})
 }
