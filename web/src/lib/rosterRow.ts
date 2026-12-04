@@ -132,10 +132,10 @@ export function splitRollCall(
 }
 
 /** The collapsed row's mission text: the first assigned mission that exists, and how many more. */
-export function missionLine(ids: readonly string[], byId: ReadonlyMap<string, NetMission>): { title: string; more: number } | null {
+export function missionLine(ids: readonly string[], byId: ReadonlyMap<string, NetMission>): { id: string; title: string; more: number } | null {
 	const found = ids.map((id) => byId.get(id)).filter((m): m is NetMission => !!m);
 	if (found.length === 0) return null;
-	return { title: found[0].title, more: found.length - 1 };
+	return { id: found[0].id, title: found[0].title, more: found.length - 1 };
 }
 
 export type RowMenuId = 'assign' | 'traffic' | 'category' | 'devices' | 'pin' | 'map' | 'place' | 'checkout';

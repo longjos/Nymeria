@@ -430,3 +430,29 @@ export interface MissionOpen {
 export function toggleMissionOpen(cur: MissionOpen | null, id: string, section: MissionSection): MissionOpen | null {
 	return toggleRowOpen(cur, id, section);
 }
+
+/**
+ * Open a mission from elsewhere (its name on a roster row, a SitBoard row;
+ * review M21): the group it sits in, that group if it has to be opened
+ * (Closed is collapsed), and the expanded state. A mission the NCS already
+ * has open keeps its editor; any other is expanded at its details.
+ * `hasDraft`: the note composer holds unsent text (keepDraftOf names the
+ * mission whose draft must be kept).
+ */
+export function missionJump(
+	m: Pick<NetMission, 'id' | 'status'>,
+	stationCount: number,
+	cur: MissionOpen | null,
+	isOpen: (g: MissionGroup) => boolean,
+	hasDraft = false
+): { group: MissionGroup; openGroup: MissionGroup | null; open: MissionOpen; keepDraftOf: string | null } {
+	const group = missionGroup(m, stationCount);
+	return {
+		group,
+		openGroup: isOpen(group) ? null : group,
+		open: cur?.id === m.id ? cur : { id: m.id, section: 'details' },
+		// A note being written on another mission folds away with it; its
+		// unsent text is kept for when that note is reopened, not thrown away.
+		keepDraftOf: cur && cur.id !== m.id && cur.section === 'note' && hasDraft ? cur.id : null
+	};
+}

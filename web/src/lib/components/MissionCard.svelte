@@ -27,6 +27,8 @@
 		/** The picker row the NCS is on: focus returns there if the row remounts mid-pick. */
 		pickerActive(ci: NetCheckIn): void;
 		pickerHoverEnd(): void;
+		/** A station's name: its row on the Roster tab, scrolled to, flashed and focused (M21). */
+		goToStation(ci: NetCheckIn): void;
 	}
 </script>
 
@@ -601,10 +603,17 @@
 							{@const id = stationIdentity(s, leadTactical)}
 							{@const heard = ageShort(s.lastHeard, now)}
 							<li class="mc-x-station">
-								<span class="mc-x-ident">
+								<!-- The name goes to the station's roster row (M21), for
+								     Observers too: it only navigates. -->
+								<button
+									class="mc-x-ident"
+									aria-label="{id.primary}{id.secondary ? ` (${id.secondary})` : ''}: show on the roster"
+									title="Show on the roster"
+									onclick={() => actions.goToStation(s)}
+								>
 									<span class="mc-x-primary" class:mono={id.primaryIsCallsign}>{id.primary}</span>
 									{#if id.secondary}<span class="mc-x-secondary" class:mono={!id.primaryIsCallsign}>{id.secondary}</span>{/if}
-								</span>
+								</button>
 								<span class="mc-x-state">
 									<!-- The roster's pill and menu: "Medic 1 on scene" is
 									     recorded here without leaving the tab (M22). -->
@@ -1218,15 +1227,41 @@
 		align-items: center;
 		gap: var(--space-sm);
 		flex-shrink: 0;
+		/* The free space sits between the name and the state, not inside
+		   the name's link: a click there stays on the Missions tab. */
+		margin-left: auto;
 	}
 
+	/* A station's name, a link to its roster row (M21): text until hovered
+	   or focused, so the list still reads as names. Only as wide as its text. */
 	.mc-x-ident {
-		flex: 1 1 0;
+		flex: 0 1 auto;
+		max-width: 100%;
 		min-width: 0;
 		overflow: hidden;
 		display: inline-flex;
-		align-items: baseline;
+		align-items: center;
 		gap: var(--space-sm);
+		min-height: var(--control-h-row);
+		padding: 0;
+		border: none;
+		background: none;
+		color: var(--color-text);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+	}
+
+	.mc-x-ident:hover .mc-x-primary,
+	.mc-x-ident:focus-visible .mc-x-primary {
+		text-decoration: underline;
+		text-underline-offset: var(--link-underline-offset);
+	}
+
+	.mc-x-ident:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
 	}
 
 	.mc-x-primary {
@@ -1467,7 +1502,8 @@
 			min-height: var(--control-h-coarse);
 		}
 
-		.mc-x-tag {
+		.mc-x-tag,
+		.mc-x-ident {
 			min-height: var(--control-h-coarse);
 		}
 
@@ -1563,6 +1599,14 @@
 			display: grid;
 			grid-template-columns: minmax(0, 1fr) auto;
 			column-gap: var(--space-sm);
+		}
+
+		.mc-x-station > .mc-x-ident {
+			justify-self: start;
+		}
+
+		.mc-x-station > .mc-x-state {
+			margin-left: 0;
 		}
 
 		.mc-x-station > .btn {

@@ -26,6 +26,8 @@
 		removeDevice(callsign: string): void;
 		message(to: string): void;
 		hoverMission(id: string | null): void;
+		/** A mission's name: that mission, expanded, on the Missions tab (review M21). */
+		openMission(id: string): void;
 	}
 	export type { RowMenuId };
 </script>
@@ -479,9 +481,20 @@
 					<PhoneChip chip={phone} size="sm" showRole={phoneShowRole} />
 				{/if}
 				{#if missionText}
-					<span class="rr-mission" title={missions.map((m) => m.title).join(' · ')}>
-						<span class="rr-mission-title">{missionText.title}</span>
-						{#if missionText.more > 0}<span class="rr-more">+{missionText.more}</span>{/if}
+					<!-- Opens the first mission on the Missions tab (M21); the
+					     expanded row lists every one. Observers too: it only navigates. -->
+					<!-- The slot takes line 2's free space; the link is only as wide
+					     as its text, so blank space still expands the row. -->
+					<span class="rr-mission">
+						<button
+							class="rr-mission-link"
+							title={missions.map((m) => m.title).join(' · ')}
+							aria-label="Mission: {missionText.title}{missionText.more > 0 ? ` and ${missionText.more} more` : ''}. Open in Missions"
+							onclick={() => actions.openMission(missionText.id)}
+						>
+							<span class="rr-mission-title">{missionText.title}</span>
+							{#if missionText.more > 0}<span class="rr-more">+{missionText.more}</span>{/if}
+						</button>
 					</span>
 				{/if}
 			</div>
@@ -581,7 +594,7 @@
 								onmouseleave={() => actions.hoverMission(null)}
 							>
 								<span class="rr-dot" style="--dot: {trafficColor(m.priority)}" aria-hidden="true"></span>
-								<span class="rr-x-text">{m.title}</span>
+								<button class="rr-x-text rr-x-goto" aria-label="{m.title}: open in Missions" title="Open in Missions" onclick={() => actions.openMission(m.id)}>{m.title}</button>
 								{#if canOperate}
 									<button class="btn" aria-label="Unassign {ci.callsign} from {m.title}" aria-disabled={busy} onclick={() => actions.unassign(m.id)}>Unassign</button>
 								{/if}
@@ -938,15 +951,59 @@
 		flex-shrink: 0;
 	}
 
+	/* The mission text is a link to it on the Missions tab (M21): text until
+	   hovered or focused, so line 2 still reads as state. */
 	.rr-mission {
 		flex: 1 1 6rem;
 		min-width: 6rem;
+		display: flex;
+		align-items: center;
+	}
+
+	.rr-mission-link {
+		flex: 0 1 auto;
+		max-width: 100%;
+		min-width: 0;
+		position: relative;
 		display: inline-flex;
 		align-items: baseline;
 		gap: var(--space-xs);
 		font-size: var(--roster-t-body);
 		color: var(--color-text);
-		overflow: hidden;
+		padding: 0;
+		border: none;
+		background: none;
+		font-family: inherit;
+		line-height: inherit;
+		text-align: left;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+	}
+
+	.rr-mission-link:hover .rr-mission-title,
+	.rr-mission-link:focus-visible .rr-mission-title,
+	.rr-x-goto:hover,
+	.rr-x-goto:focus-visible {
+		text-decoration: underline;
+		text-underline-offset: var(--link-underline-offset);
+	}
+
+	.rr-mission-link:focus-visible,
+	.rr-x-goto:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
+
+	/* A mission's name in the expanded list: the same link. */
+	.rr-x-goto {
+		min-height: var(--control-h-row);
+		padding: 0;
+		border: none;
+		background: none;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
 	}
 
 	.rr-mission-title {
@@ -1355,8 +1412,31 @@
 			height: var(--control-h-coarse);
 		}
 
-		.rr-menu-item {
+		.rr-menu-item,
+		.rr-x-goto {
 			min-height: var(--control-h-coarse);
+		}
+
+		/* Line 2's mission link is as tall as its line: 44 px beside the
+		   pill. Its hit area also takes the gaps above and below, without
+		   growing the row or reaching the pill and actions. On a phone,
+		   where it wraps onto a line of its own, that is 24 px: a full 44
+		   would add a line to every tasked row (review §3.6 keeps 4+ rows on
+		   screen). Its 44 px twin is in the expanded row (.rr-x-goto), and a
+		   tap beside it expands the row. */
+		.rr-mission,
+		.rr-mission-link {
+			align-self: stretch;
+		}
+
+		.rr-mission-link {
+			align-items: center;
+		}
+
+		.rr-mission-link::after {
+			content: '';
+			position: absolute;
+			inset: calc(-1 * var(--space-xs)) 0;
 		}
 
 		/* The identity button spans line 1 and its hit area takes the row's

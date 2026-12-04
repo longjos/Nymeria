@@ -210,9 +210,10 @@ describe('missionLine', () => {
 	it.each([
 		[[], null],
 		[['gone'], null],
-		[['m1'], { title: 'Rider down at Rest Stop 3', more: 0 }],
-		[['m1', 'm2'], { title: 'Rider down at Rest Stop 3', more: 1 }],
-		[['gone', 'm2'], { title: 'Water resupply', more: 0 }]
+		// `id` is the mission the text opens (M21).
+		[['m1'], { id: 'm1', title: 'Rider down at Rest Stop 3', more: 0 }],
+		[['m1', 'm2'], { id: 'm1', title: 'Rider down at Rest Stop 3', more: 1 }],
+		[['gone', 'm2'], { id: 'm2', title: 'Water resupply', more: 0 }]
 	] as const)('%j', (ids, want) => {
 		expect(missionLine(ids as unknown as string[], ms)).toEqual(want);
 	});

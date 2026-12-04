@@ -6,6 +6,7 @@
 import type { NetCheckIn, StationCategory } from './types';
 import { isStaleCheckIn, staleLevel } from './staleness';
 import { stationCategoryMeta } from './stationCategoryMeta';
+import type { RosterGroupId } from './rosterGroups';
 
 /** The metrics bar's filters. `attention` is SitBoard's "Needs attention". */
 export type StatusFilter = 'available' | 'tasked' | 'attention' | 'stale';
@@ -115,6 +116,23 @@ export function showCategoryRow(counts: ReadonlyMap<StationCategory, number>, f:
 /** Going to this station (pin chip, "Find") must clear the filter first. */
 export function needsUnfilterToShow(ci: NetCheckIn, f: RosterFilter, now: number, attention: ReadonlySet<string>): boolean {
 	return isFiltered(f) && !matchesRosterFilter(ci, f, now, attention);
+}
+
+/**
+ * What it takes to bring a station's row on screen (a station name in a
+ * mission, a pin chip, the command bar's Find; review M21): clear the filter
+ * if it hides the row, and open the row's section if it is collapsed.
+ * `group` is rosterGroupOf(ci); `groupOpen` whether that section is open.
+ */
+export function stationJump(
+	ci: NetCheckIn,
+	f: RosterFilter,
+	now: number,
+	attention: ReadonlySet<string>,
+	group: RosterGroupId,
+	groupOpen: boolean
+): { clearFilter: boolean; openGroup: RosterGroupId | null } {
+	return { clearFilter: needsUnfilterToShow(ci, f, now, attention), openGroup: groupOpen ? null : group };
 }
 
 export function pinnedNotesLabel(n: number): string {

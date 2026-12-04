@@ -38,7 +38,7 @@
 	import {
 		NO_FILTER, isFiltered, toggleStatusFilter, toggleCategoryFilter, statusFilterFromSitBoard,
 		applyRosterFilter, filterCount, filterDescription, categoryChips, showCategoryRow,
-		needsUnfilterToShow, pinStripOrder, STATUS_FILTER_LABEL, type RosterFilter, type StatusFilter
+		stationJump, pinStripOrder, STATUS_FILTER_LABEL, type RosterFilter, type StatusFilter
 	} from '#lib/rosterChrome.js';
 	import RosterCommandHelp from './RosterCommandHelp.svelte';
 	import { menuNav, topLayer } from '#lib/popover.js';
@@ -48,7 +48,7 @@
 	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity } from '#lib/rosterMeta.js';
 	import { missionStatusMeta, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
 	import { openMissionCounts, holdPickerSections, type PickerSectionId } from '#lib/stationPicker.js';
-	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, type MissionGroup, type MissionOpen, type MissionSection } from '#lib/missionRow.js';
+	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, missionJump, type MissionGroup, type MissionOpen, type MissionSection } from '#lib/missionRow.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
@@ -1159,25 +1159,67 @@
 	}
 
 	/**
-	 * Take the NCS to a station's row (pin chip, command-bar "Find"): clear the
-	 * filter if it hides the row, scroll it in below the sticky command bar,
-	 * and flash it. Rows carry scroll-margin-top for the sticky bar.
+	 * Take the NCS to a station's row (pin chip, command-bar "Find", a station
+	 * name in a mission: review M21): clear the filter if it hides the row,
+	 * open its section if it is collapsed, scroll it in below the sticky
+	 * command bar and flash it. Rows carry scroll-margin-top for the sticky
+	 * bar. `focus` puts focus on the row's name (the mission jump; the command
+	 * bar keeps its own focus).
 	 */
-	async function goToStation(ci: NetCheckIn) {
+	async function goToStation(ci: NetCheckIn, opts: { focus?: boolean } = {}) {
 		if (currentTab !== 'roster') currentTab = 'roster';
-		if (needsUnfilterToShow(ci, rosterFilter, $ageClock, attentionIds)) {
+		const group = rosterGroupOf(ci, rosterSortNow($ageClock, sortHeldAt), $weatherCheckInIds.has(ci.id));
+		const jump = stationJump(ci, rosterFilter, $ageClock, attentionIds, group, isGroupOpen(group));
+		if (jump.clearFilter) {
 			rosterFilter = NO_FILTER;
 			announce(`Filter cleared to show ${ci.callsign}`);
 		}
-		const group = rosterGroupOf(ci, rosterSortNow($ageClock, sortHeldAt), $weatherCheckInIds.has(ci.id));
-		if (!isGroupOpen(group)) setGroupOpen(group, true);
+		if (jump.openGroup) setGroupOpen(jump.openGroup, true, false);
 		await tick();
-		const el = document.querySelector(`.operator-card[data-callsign="${ci.callsign}"]`);
+		const el = document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(ci.id)}"]`);
 		if (el) {
 			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			if (opts.focus) el.querySelector<HTMLElement>('.rr-id')?.focus({ preventScroll: true });
 			el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
 		}
 		void flashCheckIn(ci.id);
+	}
+
+	/**
+	 * Take the NCS to a mission (its name on a roster row, a SitBoard row:
+	 * review M21): the Missions tab, its group opened if collapsed (Closed,
+	 * for now only), the mission expanded, scrolled in, flashed, and focus on
+	 * its title.
+	 */
+	async function goToMission(id: string) {
+		const m = $missions.find((x) => x.id === id);
+		if (currentTab !== 'missions') currentTab = 'missions';
+		if (!m) {
+			showToast('That mission is no longer in this net', 'error');
+			return;
+		}
+		const hasDraft = noteMissionId !== null && noteContent.trim() !== '';
+		const jump = missionJump(m, missionStationCount(m.id), missionOpen, isMissionGroupOpen, hasDraft);
+		if (jump.keepDraftOf) {
+			// The jump may come from another tab, where the NCS can't see the
+			// composer close: keep the text and say where it is.
+			const draftOf = jump.keepDraftOf;
+			missionNoteDrafts.set(draftOf, { content: noteContent, category: noteCategory, severity: noteSeverity });
+			const title = $missions.find((x) => x.id === draftOf)?.title ?? 'the other mission';
+			showToast(`Note draft kept on ${title}`, 'info', 6000, {
+				label: 'Reopen',
+				run: () => void goToMission(draftOf).then(() => setMissionOpen({ id: draftOf, section: 'note' }))
+			});
+		}
+		if (jump.openGroup) setMissionGroupOpen(jump.openGroup, true, false);
+		setMissionOpen(jump.open);
+		await tick();
+		const card = missionCardEl(m.id);
+		if (card) {
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			revealMissionCard(card, card.querySelector<HTMLElement>('.mc-title'), reduce ? 'auto' : 'smooth')?.focus({ preventScroll: true });
+		}
+		void flashMission(m.id);
 	}
 
 	function isPinned(callsign: string): boolean {
@@ -2524,13 +2566,21 @@
 		});
 	}
 
+	/**
+	 * Unsent mission note text a jump folded away (goToMission), by mission id:
+	 * reopening that mission's note brings it back.
+	 */
+	const missionNoteDrafts = new Map<string, { content: string; category: NoteCategory; severity: NoteSeverity }>();
+
 	function openNoteComposer(opts: { checkInId?: string; missionId?: string }) {
 		noteCheckInId = opts.checkInId ?? null;
 		noteMissionId = opts.missionId ?? null;
 		showNetWideComposer = !opts.checkInId && !opts.missionId;
-		noteContent = '';
-		noteCategory = 'general';
-		noteSeverity = 'info';
+		const kept = opts.missionId ? missionNoteDrafts.get(opts.missionId) : undefined;
+		if (kept && opts.missionId) missionNoteDrafts.delete(opts.missionId);
+		noteContent = kept?.content ?? '';
+		noteCategory = kept?.category ?? 'general';
+		noteSeverity = kept?.severity ?? 'info';
 	}
 
 	function closeNoteComposer() {
@@ -2805,9 +2855,10 @@
 	function isGroupOpen(id: RosterGroupId): boolean {
 		return groupOpen[id] ?? true;
 	}
-	function setGroupOpen(id: RosterGroupId, open: boolean) {
+	/** `remember: false` opens it for now without changing what the NCS chose (a jump). */
+	function setGroupOpen(id: RosterGroupId, open: boolean, remember = true) {
 		groupOpen = { ...groupOpen, [id]: open };
-		writeGroupOpen(id, open, groupStorage());
+		if (remember) writeGroupOpen(id, open, groupStorage());
 	}
 
 	// ---- Roster rows (RosterCard) -------------------------------------------
@@ -2972,7 +3023,9 @@
 				else if (get(hoveredMissionId) === m.id) hoveredMissionId.set(null);
 			},
 			pickerHover: (ci) => handleAssignPickerHover(m, ci),
-			pickerHoverEnd: () => hoveredCheckInId.set(null)
+			pickerHoverEnd: () => hoveredCheckInId.set(null),
+			// The row unmounts with the tab, so its hover can't end itself.
+			goToStation: (ci) => { hoveredMissionId.set(null); void goToStation(ci, { focus: true }); }
 		};
 	}
 
@@ -3000,7 +3053,8 @@
 			addDevice: (cs) => handleAddTrackedStation(ci.id, cs),
 			removeDevice: (cs) => void handleRemoveTrackedStation(ci.id, cs),
 			message: (to) => openConversation(to, { focusCompose: true }),
-			hoverMission: (id) => hoveredMissionId.set(id)
+			hoverMission: (id) => hoveredMissionId.set(id),
+			openMission: (id) => { hoveredMissionId.set(null); void goToMission(id); }
 		};
 	}
 	let catChips = $derived(categoryChips($categoryCounts));
@@ -3692,6 +3746,7 @@
 		<div class="tab-content">
 			{#if currentTab === 'situation'}
 				<SituationBoard
+					onOpenMission={(id) => void goToMission(id)}
 					onNavigateTab={(tab, filter) => {
 						currentTab = tab;
 						rosterFilter = { ...NO_FILTER, status: statusFilterFromSitBoard(filter) };

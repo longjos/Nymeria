@@ -22,6 +22,7 @@ import {
 	missionMenuItems,
 	missionRowLabel,
 	toggleMissionOpen,
+	missionJump,
 	type MissionOpen,
 	MISSION_WHY_TEXT_VAR,
 	missionSections,
@@ -459,6 +460,42 @@ describe('toggleMissionOpen (M18: one expanded mission, one editor)', () => {
 		expect(s).toEqual({ id: 'm2', section: 'details' });
 		s = toggleMissionOpen(s, 'm2', 'details');
 		expect(s).toBeNull();
+	});
+});
+
+describe('missionJump (M21: a roster row or SitBoard opens its mission)', () => {
+	const allOpen = () => true;
+	const closedShut = (g: string) => g !== 'closed';
+	it.each([
+		['needs a station: no group to open', mission('a'), 0, null, allOpen, 'needs', null],
+		['working', mission('b', { status: 'active' }), 2, null, allOpen, 'working', null],
+		['closed and collapsed: opens Closed', mission('c', { status: 'complete' }), 0, null, closedShut, 'closed', 'closed'],
+		['cancelled and collapsed: opens Closed', mission('d', { status: 'cancelled' }), 0, null, closedShut, 'closed', 'closed'],
+		['closed and already open', mission('e', { status: 'complete' }), 0, null, allOpen, 'closed', null]
+	] as const)('%s', (_n, m, count, cur, isOpen, group, openGroup) => {
+		const j = missionJump(m, count, cur, isOpen);
+		expect(j.group).toBe(group);
+		expect(j.openGroup).toBe(openGroup);
+	});
+
+	it('expands the mission at its details, replacing another open mission', () => {
+		expect(missionJump(mission('a'), 0, null, allOpen).open).toEqual({ id: 'a', section: 'details' });
+		expect(missionJump(mission('a'), 0, { id: 'z', section: 'assign' }, allOpen).open).toEqual({ id: 'a', section: 'details' });
+	});
+
+	it('leaves an editor the NCS already has open on that mission alone', () => {
+		const cur: MissionOpen = { id: 'a', section: 'note' };
+		expect(missionJump(mission('a'), 0, cur, allOpen).open).toBe(cur);
+	});
+
+	it.each([
+		['a note with a draft on another mission is kept', { id: 'z', section: 'note' }, true, 'z'],
+		['an empty note on another mission is simply closed', { id: 'z', section: 'note' }, false, null],
+		['a draft on the same mission stays where it is', { id: 'a', section: 'note' }, true, null],
+		['another mission open at its details: nothing to keep', { id: 'z', section: 'details' }, true, null],
+		['nothing open', null, false, null]
+	] as const)('note drafts: %s', (_n, cur, hasDraft, keep) => {
+		expect(missionJump(mission('a'), 0, cur as MissionOpen | null, allOpen, hasDraft).keepDraftOf).toBe(keep);
 	});
 });
 

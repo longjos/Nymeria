@@ -209,6 +209,9 @@
 	/* The station picker shows this many rows before it scrolls (missions
 	   review M17: it showed 3.5, so the first Available was off screen). */
 	--picker-rows: 6;
+	/* Text links between tabs (a mission's station, a station's mission):
+	   the underline shown on hover and focus clears descenders. */
+	--link-underline-offset: 3px;
 
 	/* NWS alert tiers (internal/wxalert) alias the semantic trio; deliberately
 	   NOT new hues. "wx-warning" is RED (--color-error). "--color-warning"

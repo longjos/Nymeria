@@ -13,6 +13,7 @@ import {
 	categoryChips,
 	showCategoryRow,
 	needsUnfilterToShow,
+	stationJump,
 	pinnedNotesLabel,
 	pinStripOrder,
 	STATUS_FILTER_LABEL,
@@ -151,6 +152,20 @@ describe('needsUnfilterToShow', () => {
 		expect(needsUnfilterToShow(a, f(null, 'sag'), NOW, att)).toBe(false);
 		expect(needsUnfilterToShow(a, f(null, 'medical'), NOW, att)).toBe(true);
 		expect(needsUnfilterToShow(a, f('tasked'), NOW, att)).toBe(true);
+	});
+});
+
+describe('stationJump (M21: a station name in a mission opens its roster row)', () => {
+	const att = new Set<string>();
+	it.each([
+		['no filter, open group', ci('A', { status: 'assigned' }), NO_FILTER, 'working', true, false, null],
+		['a filter that shows it stays', ci('A', { status: 'assigned' }), f('tasked'), 'working', true, false, null],
+		['a filter that hides it is cleared', ci('A', { status: 'assigned' }), f('available'), 'working', true, true, null],
+		['a category filter that hides it is cleared', ci('A', { status: 'assigned', category: 'sag' }), f(null, 'medical'), 'working', true, true, null],
+		['a collapsed group is opened', ci('A', { status: 'released' }), NO_FILTER, 'out', false, false, 'out'],
+		['both at once', ci('A', { status: 'released', category: 'sag' }), f(null, 'medical'), 'out', false, true, 'out']
+	] as const)('%s', (_n, station, filter, group, groupOpen, clearFilter, openGroup) => {
+		expect(stationJump(station, filter, NOW, att, group, groupOpen)).toEqual({ clearFilter, openGroup });
 	});
 });
 

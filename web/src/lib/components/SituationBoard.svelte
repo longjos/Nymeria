@@ -28,10 +28,13 @@
 
 	let {
 		onNavigateTab,
+		onOpenMission,
 		onFlyTo,
 		isDesktop = false,
 	}: {
 		onNavigateTab: (tab: 'roster' | 'missions' | 'timeline', filter?: string) => void;
+		/** A mission row opens that mission, expanded, on the Missions tab (review M21). */
+		onOpenMission?: (id: string) => void;
 		onFlyTo?: (lat: number, lon: number) => void;
 		/** When true and bike-ride mode is active, the desktop ride strip already
 		 * owns the route rail — suppress SituationBoard's own copy so there is
@@ -89,8 +92,9 @@
 		}
 	}
 
-	function handleMissionClick(_m: NetMission) {
-		onNavigateTab('missions');
+	function handleMissionClick(m: NetMission) {
+		if (onOpenMission) onOpenMission(m.id);
+		else onNavigateTab('missions');
 	}
 
 	function handleViewTimeline() {
