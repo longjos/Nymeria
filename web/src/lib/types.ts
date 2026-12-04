@@ -1499,6 +1499,7 @@ export interface ReleasedStation {
  */
 export interface UpdateMissionResponse extends NetMission {
 	released: ReleasedStation[];
+	/** How many of `released` went back to Available: the toast's "3 stations released". */
 	releasedCount: number;
 }
 

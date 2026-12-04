@@ -166,6 +166,9 @@
 	--mission-edge-working: var(--status-assigned);
 	--mission-edge-waiting: var(--color-text-muted);
 	--mission-edge-closed: var(--color-tag-border);
+	/* The narrowest a mission row's place gets on line 2 ("Rest Sto…")
+	   before the station names start to give way. */
+	--mission-place-min: 9ch;
 
 	--color-on-status: #000;
 	/* Fallback fill for a tag whose category is unknown (white text on it:

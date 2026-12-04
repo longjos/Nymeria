@@ -17,6 +17,12 @@ import {
 	missionEdge,
 	missionWhy,
 	stationSummary,
+	missionLocationSummary,
+	missionAge,
+	missionMenuItems,
+	missionRowLabel,
+	toggleMissionOpen,
+	type MissionOpen,
 	MISSION_WHY_TEXT_VAR
 } from './missionRow';
 
@@ -309,5 +315,140 @@ describe('stationSummary', () => {
 
 	it('default limit is three names', () => {
 		expect(stationSummary([medic, rest, plain, sag], true).text).toBe('Medic 1 · Rest Stop 3 · KK4MOB-9 · +1');
+	});
+});
+
+describe('missionLocationSummary (M8: one location, then "+N")', () => {
+	it('nothing: null', () => {
+		expect(missionLocationSummary({ location: '' }, [])).toBeNull();
+	});
+
+	it("the mission's own location leads; every link is counted", () => {
+		expect(missionLocationSummary({ location: 'Hwy 9 at Bat Cave Rd' }, ['Rest Stop 2', 'SAG staging'])).toEqual({
+			source: 'mission', text: 'Hwy 9 at Bat Cave Rd', more: 2
+		});
+	});
+
+	it('a link that only repeats the location is not counted again', () => {
+		expect(missionLocationSummary({ location: 'Rest Stop 2 – Mills River' }, ['rest stop 2 – mills river ', 'Rest Stop 3'])).toEqual({
+			source: 'mission', text: 'Rest Stop 2 – Mills River', more: 1
+		});
+	});
+
+	it('coordinates only: the coordinates are the location', () => {
+		expect(missionLocationSummary({ location: '', lat: 35.1, lon: -82.4 }, ['Rest Stop 3'])).toEqual({
+			source: 'coords', text: '', more: 1
+		});
+	});
+
+	it('no own location: the first link, then the rest', () => {
+		expect(missionLocationSummary({ location: '  ' }, ['Rest Stop 3', 'SAG staging', 'Marshal 4'])).toEqual({
+			source: 'link', text: 'Rest Stop 3', more: 2
+		});
+	});
+});
+
+describe('missionAge (M9: the age says what it measures)', () => {
+	const hhmm = (iso: string) => iso.slice(11, 16);
+
+	it('open: time since created, roster style, with the created time as its title', () => {
+		expect(missionAge(mission('a', { createdAt: ago(188 * MIN) }), NOW, hhmm)).toEqual({
+			text: '3h 8m', title: `Created ${hhmm(ago(188 * MIN))}`
+		});
+	});
+
+	it('under an hour: minutes', () => {
+		expect(missionAge(mission('a', { createdAt: ago(3 * MIN) }), NOW, hhmm).text).toBe('3m');
+	});
+
+	it('done: how long it took, and when it closed', () => {
+		const m = mission('a', { status: 'complete', createdAt: ago(60 * MIN), completedAt: ago(15 * MIN) });
+		expect(missionAge(m, NOW, hhmm)).toEqual({ text: 'took 45m', title: `Done ${hhmm(ago(15 * MIN))} · took 45m` });
+	});
+
+	it('cancelled says Cancelled', () => {
+		const m = mission('a', { status: 'cancelled', createdAt: ago(130 * MIN), completedAt: ago(10 * MIN) });
+		expect(missionAge(m, NOW, hhmm)).toEqual({ text: 'took 2h', title: `Cancelled ${hhmm(ago(10 * MIN))} · took 2h` });
+	});
+
+	it('closed with no close time: no "took", just the word', () => {
+		const m = mission('a', { status: 'complete', createdAt: ago(60 * MIN) });
+		expect(missionAge(m, NOW, hhmm)).toEqual({ text: 'Done', title: 'Done' });
+	});
+
+	it('an unparseable created time shows nothing rather than "0m"', () => {
+		expect(missionAge(mission('a', { createdAt: 'nope' }), NOW, hhmm)).toEqual({ text: '', title: '' });
+	});
+
+	it('the default clock formats a local time', () => {
+		expect(missionAge(mission('a', { createdAt: ago(5 * MIN) }), NOW).title).toMatch(/^Created \d{1,2}:\d{2}/);
+	});
+});
+
+describe('missionMenuItems (§3.4 ⋯ menu)', () => {
+	const ids = (items: { id: string }[]) => items.map((i) => i.id);
+
+	it('a live mission: assign, note, link, map, then Cancel mission last and dangerous', () => {
+		const items = missionMenuItems(mission('a'), { canShowOnMap: true });
+		expect(ids(items)).toEqual(['assign', 'note', 'link', 'map', 'cancel']);
+		const cancel = items.at(-1)!;
+		expect(cancel).toMatchObject({ label: 'Cancel mission', danger: true, separatorBefore: true });
+		expect(items.filter((i) => i.danger)).toHaveLength(1);
+	});
+
+	it('nothing to show on the map: no Show on map', () => {
+		expect(ids(missionMenuItems(mission('a', { status: 'active' }), { canShowOnMap: false }))).toEqual(['assign', 'note', 'link', 'cancel']);
+	});
+
+	it('a closed mission: only a note and the map (reopen is on the status pill)', () => {
+		expect(ids(missionMenuItems(mission('a', { status: 'complete' }), { canShowOnMap: true }))).toEqual(['note', 'map']);
+		expect(ids(missionMenuItems(mission('a', { status: 'cancelled' }), { canShowOnMap: false }))).toEqual(['note']);
+	});
+
+	it('one noun: location, and labels in sentence case', () => {
+		for (const it of missionMenuItems(mission('a'), { canShowOnMap: true })) {
+			expect(it.label).not.toMatch(/annotation/i);
+			expect(it.label.slice(1)).toBe(it.label.slice(1).toLowerCase());
+		}
+	});
+});
+
+describe('missionRowLabel (M29: the title button says the row’s state)', () => {
+	it('live: title, status, priority (not Routine), who or what it needs', () => {
+		expect(missionRowLabel(mission('a', { title: 'Vehicle vs cyclist', priority: 'emergency' }), 0, false)).toBe(
+			'Vehicle vs cyclist, Open, Emergency, needs a station. Show details'
+		);
+		expect(missionRowLabel(mission('a', { title: 'Shuttle wheels', status: 'active' }), 2, true)).toBe(
+			'Shuttle wheels, In progress, 2 stations. Hide details'
+		);
+		expect(missionRowLabel(mission('a', { title: 'Re-post arrows', status: 'active', priority: 'welfare' }), 1, false)).toBe(
+			'Re-post arrows, In progress, Welfare, 1 station. Show details'
+		);
+	});
+
+	it('closed: no station count', () => {
+		expect(missionRowLabel(mission('a', { title: 'Heat exhaustion', status: 'complete', priority: 'emergency' }), 0, false)).toBe(
+			'Heat exhaustion, Done, Emergency. Show details'
+		);
+	});
+});
+
+describe('toggleMissionOpen (M18: one expanded mission, one editor)', () => {
+	it('the roster rule, with the mission editors', () => {
+		let s: MissionOpen | null = null;
+		s = toggleMissionOpen(s, 'm1', 'assign');
+		expect(s).toEqual({ id: 'm1', section: 'assign' });
+		// Opening the link editor replaces the station picker: never two lists at once.
+		s = toggleMissionOpen(s, 'm1', 'link');
+		expect(s).toEqual({ id: 'm1', section: 'link' });
+		s = toggleMissionOpen(s, 'm1', 'link');
+		expect(s).toEqual({ id: 'm1', section: 'details' });
+		// Another mission's note moves the one expanded row there.
+		s = toggleMissionOpen(s, 'm2', 'note');
+		expect(s).toEqual({ id: 'm2', section: 'note' });
+		s = toggleMissionOpen(s, 'm2', 'details');
+		expect(s).toEqual({ id: 'm2', section: 'details' });
+		s = toggleMissionOpen(s, 'm2', 'details');
+		expect(s).toBeNull();
 	});
 });

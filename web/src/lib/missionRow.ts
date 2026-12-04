@@ -7,8 +7,9 @@
 // clock. Nothing here reorders on a clock tick or a position update: order
 // depends only on priority, created time and id.
 import type { NetCheckIn, NetMission } from './types';
-import { isMissionClosed } from './missionMeta';
-import { stationIdentity } from './rosterMeta';
+import { isMissionClosed, missionStatusMeta } from './missionMeta';
+import { stationIdentity, trafficLabel } from './rosterMeta';
+import { toggleRowOpen } from './rosterRow';
 import { minutesSince } from './staleness';
 
 const MIN = 60_000;
@@ -243,4 +244,110 @@ export function stationSummary(
 	const more = Math.max(0, stations.length - names.length);
 	const text = [...names, ...(more > 0 ? [`+${more}`] : [])].join(' · ');
 	return { names, more, text };
+}
+
+// ---- The collapsed row (missions review §3.2, M8 / M9 / M29) --------------
+
+export interface MissionLocationSummary {
+	/** mission: its own location text; coords: its own coordinates only; link: the first linked location. */
+	source: 'mission' | 'coords' | 'link';
+	/** The text to show ('' for coords: the row formats them). */
+	text: string;
+	/** Further linked locations, shown as "+N". */
+	more: number;
+}
+
+const sameLabel = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * One location for a collapsed row (M8): the mission's own (its text, else
+ * its coordinates), else the first linked location; the rest as "+N". A link
+ * that only repeats the mission's location is not counted twice.
+ */
+export function missionLocationSummary(
+	m: Pick<NetMission, 'location' | 'lat' | 'lon'>,
+	linked: readonly string[]
+): MissionLocationSummary | null {
+	const own = (m.location ?? '').trim();
+	if (own) return { source: 'mission', text: own, more: linked.filter((l) => !sameLabel(l, own)).length };
+	if (m.lat != null && m.lon != null) return { source: 'coords', text: '', more: linked.length };
+	if (linked.length) return { source: 'link', text: linked[0], more: linked.length - 1 };
+	return null;
+}
+
+function localTime(iso: string): string {
+	return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+}
+
+/**
+ * The row's age and what it means (M9). Live: time since created ("3h 8m"),
+ * titled with the created time. Closed: how long it took ("took 45m"),
+ * titled "Done 14:02 · took 45m". `fmt` formats a clock time (tests pass a
+ * fixed one; the default is local HH:MM).
+ */
+export function missionAge(
+	m: Pick<NetMission, 'status' | 'createdAt' | 'completedAt'>,
+	now: number,
+	fmt: (iso: string) => string = localTime
+): { text: string; title: string } {
+	const start = Date.parse(m.createdAt);
+	if (isMissionClosed(m.status)) {
+		const word = missionStatusMeta(m.status).label;
+		const end = m.completedAt ? Date.parse(m.completedAt) : NaN;
+		if (!Number.isFinite(end) || !Number.isFinite(start)) return { text: word, title: word };
+		const took = `took ${duration(Math.max(0, Math.floor((end - start) / MIN)))}`;
+		return { text: took, title: `${word} ${fmt(m.completedAt!)} · ${took}` };
+	}
+	if (!Number.isFinite(start)) return { text: '', title: '' };
+	return { text: duration(minutesSince(m.createdAt, now)), title: `Created ${fmt(m.createdAt)}` };
+}
+
+export type MissionMenuId = 'assign' | 'note' | 'link' | 'map' | 'cancel';
+
+export interface MissionMenuItem {
+	id: MissionMenuId;
+	label: string;
+	danger?: boolean;
+	separatorBefore?: boolean;
+}
+
+/**
+ * The row's ⋯ menu (§3.4), in this order. A closed mission takes notes and
+ * can be shown on the map; reopening it is the status pill's job. Cancel
+ * mission is last and the only dangerous item.
+ */
+export function missionMenuItems(m: Pick<NetMission, 'status'>, o: { canShowOnMap: boolean }): MissionMenuItem[] {
+	const closed = isMissionClosed(m.status);
+	const items: MissionMenuItem[] = [];
+	if (!closed) items.push({ id: 'assign', label: 'Assign station' });
+	items.push({ id: 'note', label: 'Add note' });
+	if (!closed) items.push({ id: 'link', label: 'Link location' });
+	if (o.canShowOnMap) items.push({ id: 'map', label: 'Show on map' });
+	if (!closed) items.push({ id: 'cancel', label: 'Cancel mission', danger: true, separatorBefore: true });
+	return items;
+}
+
+/** The title button's name (M29): title, status, priority unless Routine, stations or need. */
+export function missionRowLabel(m: Pick<NetMission, 'title' | 'status' | 'priority'>, stationCount: number, expanded: boolean): string {
+	const parts = [m.title, missionStatusMeta(m.status).label];
+	if (m.priority && m.priority !== 'routine') parts.push(trafficLabel(m.priority));
+	if (!isMissionClosed(m.status)) {
+		parts.push(stationCount === 0 ? NEEDS_A_STATION.toLowerCase() : `${stationCount} station${stationCount === 1 ? '' : 's'}`);
+	}
+	return `${parts.join(', ')}. ${expanded ? 'Hide' : 'Show'} details`;
+}
+
+// ---- One expanded mission (M18) --------------------------------------------
+
+/** What the one expanded mission shows: its details, or one editor in place. */
+export type MissionSection = 'details' | 'assign' | 'link' | 'note';
+
+export interface MissionOpen {
+	id: string;
+	section: MissionSection;
+}
+
+/** The roster's one-expanded-row rule (rosterRow.toggleRowOpen), for missions. */
+export function toggleMissionOpen(cur: MissionOpen | null, id: string, section: MissionSection): MissionOpen | null {
+	return toggleRowOpen(cur, id, section);
 }

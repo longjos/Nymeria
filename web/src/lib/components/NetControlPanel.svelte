@@ -20,6 +20,7 @@
 	} from '#lib/stores/netcontrol.js';
 	import { annotationList } from '#lib/stores/annotations.js';
 	import OperatorPicker from './OperatorPicker.svelte';
+	import MissionCard, { type MissionCardActions } from './MissionCard.svelte';
 	import MissionOpChip from './MissionOpChip.svelte';
 	import { categoryMeta, isTerminalStatus } from '#lib/annotationMeta.js';
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
@@ -44,22 +45,22 @@
 	import { staleClass, ageLabel, ageShort, isStaleCheckIn, staleLevel } from '#lib/staleness.js';
 	import { toggleRowOpen, type RowOpen, type RowSection } from '#lib/rosterRow.js';
 	import { ageClock } from '#lib/stores/clock.js';
-	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity, noteSeverityTextVar, cssVar } from '#lib/rosterMeta.js';
-	import { missionStatusMeta, missionElapsed as missionElapsedAt, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
-	import { orderMissions, missionEdge, missionWhy, MISSION_WHY_TEXT_VAR } from '#lib/missionRow.js';
+	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity } from '#lib/rosterMeta.js';
+	import { missionStatusMeta, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
+	import { orderMissions, toggleMissionOpen, type MissionOpen, type MissionSection } from '#lib/missionRow.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
 		isFullAddress, looksLikePartial, formatWords, w3wLocationLabel,
-		isW3WLocation, extractWords, w3wSuffix, cachedReverse, putReverse
+		cachedReverse, putReverse
 	} from '#lib/w3w.js';
 	import { w3wConfigured } from '#lib/stores/w3w.js';
 	import {
 		detectFormat, parsePlusCode, parseMGRS, isGeocodeError,
 		formatMGRSGroups, formatPlusCode, formatMGRS,
-		geocodeLocationLabel, extractGeocode,
+		geocodeLocationLabel,
 		type GeocodeParse, type GeocodeResult, type GeocodeErrorCode, type GeocodeFormat, type RefPoint
 	} from '#lib/geocodes.js';
 	import { gpsStatus } from '#lib/stores/gps.js';
@@ -269,14 +270,12 @@
 	// the four per-card expanders (devices, assign, note, note history).
 	let rowOpen = $state<RowOpen | null>(null);
 
-	// Mission-side operator assignment
-	let assigningMissionId = $state<string | null>(null);
+	// The Missions tab's one expanded mission and what it shows (review M18):
+	// replaces the four per-card states (assign, link, note, note history).
+	let missionOpen = $state<MissionOpen | null>(null);
 
 	// Annotation linking in mission creation form
 	let selectedAnnotationIds = $state<string[]>([]);
-
-	// Annotation linking on mission cards
-	let linkingAnnotationMissionId = $state<string | null>(null);
 
 	// Mission filter
 	let missionFilter = $state<'all' | 'active' | 'complete'>('all');
@@ -293,9 +292,6 @@
 	let noteCategory = $state<NoteCategory>('general');
 	let noteSeverity = $state<NoteSeverity>('info');
 	let showNetWideComposer = $state(false);
-
-	// Expanded note history on mission cards
-	let expandedNotesMissionId = $state<string | null>(null);
 
 	// Note category metadata
 	const noteCategoryMeta: Record<NoteCategory, { label: string; color: string; icon: string }> = {
@@ -1924,17 +1920,6 @@
 		queueMicrotask(() => locFieldTriggerEl?.focus());
 	}
 
-	/** Pull the "near X" fragment out of a "<code> · near X" stored location
-	 * string — same separator as w3wSuffix, generalized for the mission-card
-	 * geocode treatment since Plus Code/MGRS labels don't start with '///'. */
-	function geocodeNearSuffix(location: string): string | null {
-		const marker = ' · near ';
-		const idx = location.indexOf(marker);
-		if (idx === -1) return null;
-		const suffix = location.slice(idx + marker.length).trim();
-		return suffix || null;
-	}
-
 	// Lazily resolve the ///words for whatever location is currently chosen,
 	// module cache first. Silent on failure — a reverse lookup is a
 	// convenience; failing loudly would be noise during an incident.
@@ -2221,9 +2206,9 @@
 	// the roster's F6 treatment. If the filter now hides it, say so and focus
 	// the card that was next to it. A mission that closed is not followed
 	// into Closed: focus stays with the open work, on the card that was next
-	// to it (its toast has the Undo). A neighbour gets focus on the card
-	// itself, never on a button, so a repeated Enter can't close a second
-	// mission. Focus only moves if the NCS hasn't moved on: it is on <body>
+	// to it (its toast has the Undo). A neighbour gets focus on its title,
+	// never on a status or action button, so a repeated Enter can't close a
+	// second mission. Focus only moves if the NCS hasn't moved on: it is on <body>
 	// or still inside the card.
 	type MissionFocus = 'status' | 'assign';
 	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean };
@@ -2272,13 +2257,16 @@
 	}
 
 	/**
-	 * The card's own control for this kind of change, else the card itself.
-	 * Until the status pill (chunk 5) nothing carries `status`, so a status
-	 * change lands on the card: never on Complete or Cancel.
+	 * The row's own control for this kind of change: its status pill after a
+	 * status change (MissionCard wraps it in [data-mission-focus="status"]);
+	 * its Assign after an assign or unassign (line 2's while it needs a
+	 * station, else the expanded region's). Else its title, else the row.
 	 */
 	function missionFocusTarget(card: HTMLElement | null, focus: MissionFocus): HTMLElement | null {
 		if (!card) return null;
-		return card.querySelector<HTMLElement>(`[data-mission-focus="${focus}"]`) ?? card;
+		const el = card.querySelector<HTMLElement>(`[data-mission-focus="${focus}"]`);
+		const target = el && !el.matches('button') ? el.querySelector<HTMLElement>('button') : el;
+		return target ?? card.querySelector<HTMLElement>('.mc-title') ?? card;
 	}
 
 	function landMission(f: MissionFollow) {
@@ -2306,8 +2294,11 @@
 			if (!free) return;
 			const next = f.neighbourId ? missionCardEl(f.neighbourId) : null;
 			if (!next) return;
-			next.focus({ preventScroll: true });
-			revealMissionCard(next, next, behavior);
+			// Its title: a real control (Up / Down go on through the list),
+			// and Enter there only expands, so it can't close a second mission.
+			const title = next.querySelector<HTMLElement>('.mc-title') ?? next;
+			title.focus({ preventScroll: true });
+			revealMissionCard(next, title, behavior);
 		});
 	}
 
@@ -2405,7 +2396,7 @@
 			okAnnounce: `${label} assigned to ${m.title}`,
 			onSuccess: () => {
 				if (opts.from === 'missions') {
-					assigningMissionId = null;
+					if (missionOpen?.id === m.id && missionOpen.section === 'assign') missionOpen = { id: m.id, section: 'details' };
 					// The first station starts the mission, which moves the card.
 					const wasOpen = m.status === 'open';
 					followMission(m.id, (x) => !wasOpen || x.status !== 'open', 'assign', { neighbourId });
@@ -2519,10 +2510,13 @@
 			// The socket may have delivered it already (stores/netcontrol.ts dedupes the same way).
 			notes.update((list) => (list.some((n) => n.id === note.id) ? list : [...list, note]));
 			const ciId = noteCheckInId;
+			const mId = noteMissionId;
 			closeNoteComposer();
 			if (ciId && rowOpen?.id === ciId && rowOpen.section === 'note') rowOpen = { id: ciId, section: 'details' };
+			if (mId && missionOpen?.id === mId && missionOpen.section === 'note') missionOpen = { id: mId, section: 'details' };
 			showToast('Note saved.', 'success');
 			if (ciId) void flashCheckIn(ciId);
+			if (mId) void flashMission(mId);
 		} catch (e) {
 			// The composer stays open with the text, so nothing typed is lost.
 			showToast(actionErrorMessage('save the note', e), 'error', ROSTER_ERROR_TOAST_MS);
@@ -2761,6 +2755,8 @@
 		const wasNote = rowOpen?.section === 'note' ? rowOpen.id : null;
 		rowOpen = next;
 		if (next?.section === 'note') {
+			// One composer: a mission's note editor folds back to its details.
+			if (missionOpen?.section === 'note') missionOpen = { id: missionOpen.id, section: 'details' };
 			if (noteCheckInId !== next.id) openNoteComposer({ checkInId: next.id });
 		} else if (wasNote && noteCheckInId === wasNote) {
 			closeNoteComposer();
@@ -2770,6 +2766,52 @@
 	/** Escape in an in-row editor folds back to the row's details. */
 	function closeRowEditor() {
 		if (rowOpen) setRowOpen({ id: rowOpen.id, section: 'details' });
+	}
+
+	// ---- Mission rows (MissionCard) -----------------------------------------
+	const NO_ANNOTATIONS: Annotation[] = [];
+	const NO_CHECKINS: NetCheckIn[] = [];
+
+	/** Move the one expanded mission; the note composer follows the 'note' section. */
+	function setMissionOpen(next: MissionOpen | null) {
+		const wasNote = missionOpen?.section === 'note' ? missionOpen.id : null;
+		missionOpen = next;
+		if (next?.section === 'note') {
+			if (rowOpen?.section === 'note') rowOpen = { id: rowOpen.id, section: 'details' };
+			if (noteMissionId !== next.id) openNoteComposer({ missionId: next.id });
+		} else if (wasNote && noteMissionId === wasNote) {
+			closeNoteComposer();
+		}
+	}
+
+	/** Escape in a mission's editor folds back to its details. */
+	function closeMissionEditor() {
+		if (missionOpen) setMissionOpen({ id: missionOpen.id, section: 'details' });
+	}
+
+	/** Something for Show on map to frame: its own point, a placed station or a linked location. */
+	function missionHasMapTarget(m: NetMission, stations: NetCheckIn[], links: Annotation[]): boolean {
+		return (m.lat != null && m.lon != null) || stations.some((s) => s.lat != null && s.lon != null) || links.some((a) => !!a.geometry);
+	}
+
+	function missionCardActions(m: NetMission): MissionCardActions {
+		return {
+			toggle: (section: MissionSection) => setMissionOpen(toggleMissionOpen(missionOpen, m.id, section)),
+			open: (section: MissionSection) => setMissionOpen({ id: m.id, section }),
+			close: () => { if (missionOpen?.id === m.id) setMissionOpen(null); },
+			setStatus: async (st) => (await handleMissionStatusChange(m, st))?.status === 'ok',
+			assign: (ci) => void assignStation(m, ci, { from: 'missions' }),
+			unassign: (ci) => void unassignStation(ci, m, { from: 'missions' }),
+			link: (annId) => void handleLinkAnnotationToMission(m.id, annId),
+			unlink: (annId) => void handleUnlinkAnnotationFromMission(annId, m.id),
+			showOnMap: () => handleFlyToMission(m),
+			hover: (on) => {
+				if (on) hoveredMissionId.set(m.id);
+				else if (get(hoveredMissionId) === m.id) hoveredMissionId.set(null);
+			},
+			pickerHover: (ci) => handleAssignPickerHover(m, ci),
+			pickerHoverEnd: () => hoveredCheckInId.set(null)
+		};
 	}
 
 	function rowActions(ci: NetCheckIn): RosterCardActions {
@@ -2814,11 +2856,6 @@
 	function clearRosterFilter() {
 		rosterFilter = NO_FILTER;
 		announce('Filter cleared');
-	}
-
-	// Ticks with the roster's shared clock (lib/missionMeta.ts).
-	function missionElapsed(m: NetMission): string {
-		return missionElapsedAt(m, $ageClock);
 	}
 
 	function handleFlyToMission(m: NetMission) {
@@ -2914,14 +2951,15 @@
 	}
 
 	function handleLinkAnnotationToMission(missionId: string, annId: string) {
+		const label = $annotationList.find((a) => a.id === annId)?.label ?? 'Location';
 		return rosterAction({
-			key: `mission:${missionId}`,
-			what: 'link the annotation to the mission',
+			key: missionKey(missionId),
+			what: 'link the location to the mission',
 			run: () => api.linkAnnotation(annId, missionId),
 			flash: false,
-			okAnnounce: 'Annotation linked',
+			okAnnounce: `${label} linked`,
 			onSuccess: () => {
-				linkingAnnotationMissionId = null;
+				if (missionOpen?.id === missionId && missionOpen.section === 'link') missionOpen = { id: missionId, section: 'details' };
 				flashMission(missionId);
 			}
 		});
@@ -2941,12 +2979,13 @@
 	}
 
 	function handleUnlinkAnnotationFromMission(annId: string, missionId: string) {
+		const label = $annotationList.find((a) => a.id === annId)?.label ?? 'Location';
 		return rosterAction({
-			key: `mission:${missionId}`,
-			what: 'unlink the annotation from the mission',
+			key: missionKey(missionId),
+			what: 'unlink the location from the mission',
 			run: () => api.unlinkAnnotation(annId, missionId),
 			flash: false,
-			okAnnounce: 'Annotation unlinked',
+			okAnnounce: `${label} unlinked`,
 			onSuccess: () => flashMission(missionId)
 		});
 	}
@@ -2987,6 +3026,50 @@
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
+
+<!-- The one note composer: a roster row and a mission row render it in place. -->
+{#snippet noteComposerBody(kind: 'roster' | 'mission', onEscape: () => void)}
+	<div class="note-composer">
+		<div class="note-cat-row" role="group" aria-label="Note category">
+			{#each Object.entries(noteCategoryMeta) as [key, meta] (key)}
+				<button
+					class="note-cat-chip"
+					class:active={noteCategory === key}
+					aria-pressed={noteCategory === key}
+					style="--cat-color: {meta.color}"
+					onclick={() => { noteCategory = key as NoteCategory; }}
+				>{meta.label}</button>
+			{/each}
+		</div>
+		<!-- svelte-ignore a11y_autofocus -->
+		<textarea
+			class="note-textarea"
+			aria-label="Note text"
+			bind:value={noteContent}
+			placeholder={kind === 'mission' ? 'Mission note…' : 'Note text…'}
+			rows="2"
+			autofocus
+			onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onEscape(); } }}
+		></textarea>
+		<div class="note-sev-row">
+			<span class="note-sev-label" id="note-sev-label-{kind}">Severity</span>
+			<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-{kind}">
+				{#each Object.entries(severityMeta) as [key, meta] (key)}
+					<button
+						class="note-sev-opt"
+						class:active={noteSeverity === key}
+						aria-pressed={noteSeverity === key}
+						style="--sev-color: {meta.color}"
+						onclick={() => { noteSeverity = key as NoteSeverity; }}
+					><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
+				{/each}
+			</div>
+			<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
+		</div>
+	</div>
+{/snippet}
+{#snippet rowNoteComposer()}{@render noteComposerBody('roster', closeRowEditor)}{/snippet}
+{#snippet missionNoteComposer()}{@render noteComposerBody('mission', closeMissionEditor)}{/snippet}
 
 <div class="net-panel" bind:this={panelRootEl} tabindex="-1">
 	{#if showWxWatchSheet && $activeNet}
@@ -3704,48 +3787,6 @@
 				{/if}
 
 				<!-- Roster -->
-				<!-- The roster's note composer, rendered inside the open row (one expanded row per roster). -->
-				{#snippet rowNoteComposer()}
-					<div class="note-composer">
-						<div class="note-cat-row" role="group" aria-label="Note category">
-							{#each Object.entries(noteCategoryMeta) as [key, meta] (key)}
-								<button
-									class="note-cat-chip"
-									class:active={noteCategory === key}
-									aria-pressed={noteCategory === key}
-									style="--cat-color: {meta.color}"
-									onclick={() => { noteCategory = key as NoteCategory; }}
-								>{meta.label}</button>
-							{/each}
-						</div>
-						<!-- svelte-ignore a11y_autofocus -->
-						<textarea
-							class="note-textarea"
-							aria-label="Note text"
-							bind:value={noteContent}
-							placeholder="Note text..."
-							rows="2"
-							autofocus
-							onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeRowEditor(); } }}
-						></textarea>
-						<div class="note-sev-row">
-							<span class="note-sev-label" id="note-sev-label-roster">Severity</span>
-							<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-roster">
-								{#each Object.entries(severityMeta) as [key, meta] (key)}
-									<button
-										class="note-sev-opt"
-										class:active={noteSeverity === key}
-										aria-pressed={noteSeverity === key}
-										style="--sev-color: {meta.color}"
-										onclick={() => { noteSeverity = key as NoteSeverity; }}
-									><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
-								{/each}
-							</div>
-							<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
-						</div>
-					</div>
-				{/snippet}
-
 				<!-- One roster row; rendered by each section below. -->
 				{#snippet rosterRow(ci: NetCheckIn)}
 					{@const phone = $phoneBook.forCheckIn(ci.id)}
@@ -4218,248 +4259,30 @@
 					</div>
 				{/if}
 
-				<!-- Mission list -->
+				<!-- Mission list: one MissionCard per mission (review §3.2-§3.4), one
+				     expanded at a time (missionOpen). -->
 				<div class="mission-list">
 					{#each filteredMissions as m (m.id)}
-						{@const assignedOps = operatorsForMission(m.id)}
-						<!-- Bound once: annotationsForMission() scans every annotation in the
-						     app, and it was called twice per card (guard + each loop). Same
-						     call, same result and ordering — purely fewer scans. -->
-						{@const missionAnns = annotationsForMission(m.id)}
-						<!-- Edge = attention, not priority (owner decision Q7; lib/missionRow.ts). -->
-						{@const edge = missionEdge(m, assignedOps.length, $ageClock)}
-						{@const why = missionWhy(m, assignedOps.length, $ageClock)}
-						<div
-							class="mission-card priority-{m.priority}"
-							class:tint={edge.tint}
-							style="--mission-edge: {cssVar(edge.colorVar)}"
-							class:complete={isMissionClosed(m.status)}
-							class:just-moved={recentlyChangedMissionId === m.id}
-							class:busy={rosterBusy.has(missionKey(m.id))}
-							aria-busy={rosterBusy.has(missionKey(m.id))}
-							data-mission-id={m.id}
-							role="article"
-							aria-label="{m.title}, {missionStatusMeta(m.status).label}"
-							tabindex="-1"
-							onmouseenter={() => hoveredMissionId.set(m.id)}
-							onmouseleave={() => hoveredMissionId.set(null)}
-							onfocus={() => hoveredMissionId.set(m.id)}
-							onblur={() => hoveredMissionId.set(null)}
-						>
-							<div class="mission-body">
-								<div class="mission-header">
-									<span class="mission-title">{m.title}</span>
-									<span class="m-traffic m-traffic--{m.priority}">{trafficLabel(m.priority)}</span>
-									<span class="mission-age">{missionElapsed(m)}</span>
-									<button
-										class="fly-to-btn"
-										onclick={() => handleFlyToMission(m)}
-										title="Show on map"
-										aria-label="Show {m.title} on map"
-									>
-										<RosterIcon name="target" size={14} />
-									</button>
-								</div>
-								{#if m.description}
-									<p class="mission-desc">{m.description}</p>
-								{/if}
-								{#if m.location || (m.lat != null && m.lon != null)}
-									{#if isW3WLocation(m.location)}
-										{@const words = extractWords(m.location)}
-										{@const suffix = w3wSuffix(m.location)}
-										<div class="mission-location" aria-label={words ? `what3words location ${words.split('.').join(' dot ')}` : undefined}>
-											<span class="w3w-mark" aria-hidden="true">///</span><span class="w3w-words" aria-hidden="true">{words}</span>{#if suffix}<span class="w3w-near" aria-hidden="true"> · {suffix}</span>{/if}
-										</div>
-									{:else}
-										{@const geo = extractGeocode(m.location)}
-										{#if geo}
-											{@const suffix = geocodeNearSuffix(m.location)}
-											{@const geoLabel = geo.format === 'mgrs' ? formatMGRSGroups(geo.code) : geo.code}
-											<div class="mission-location" aria-label={`${geo.format === 'mgrs' ? 'MGRS grid reference' : 'Plus Code'} ${geoLabel}`}>
-												<RosterIcon name="mapPin" size={14} /><span class="geocode-code" aria-hidden="true">{geoLabel}</span>{#if suffix}<span class="w3w-near" aria-hidden="true"> · near {suffix}</span>{/if}
-											</div>
-										{:else}
-											<div class="mission-location"><RosterIcon name="mapPin" size={14} /><span>{m.location || formatCoord(m.lat ?? 0, m.lon ?? 0)}</span></div>
-										{/if}
-									{/if}
-								{/if}
-
-								<!-- Assigned operators -->
-								<div class="mission-operators">
-									{#each assignedOps as op (op.id)}
-										<MissionOpChip
-											callsign={op.callsign}
-											tacticalCall={op.tacticalCall}
-											leadTactical={$rideMode}
-											status={op.status}
-											removable={!isMissionClosed(m.status) && $canOperate}
-											onRemove={() => unassignStation(op, m, { from: 'missions' })}
-										/>
-									{/each}
-									{#if why}
-										<!-- The shared "Needs a station · waiting 3m" (M2): red for an Emergency, amber once late. -->
-										<span class="mission-unassigned" style="color: {cssVar(MISSION_WHY_TEXT_VAR[why.tone])}">
-											<RosterIcon name="warning" size={12} />{why.text}
-										</span>
-									{:else if isMissionClosed(m.status) && m.workedBy?.length}
-										<!-- Closing released the stations; the server kept who worked it (owner decision Q3). -->
-										<span class="mission-worked-by">{workedByLine(m.workedBy, $checkIns, $rideMode)}</span>
-									{/if}
-								</div>
-
-								<!-- Linked annotations -->
-								{#if missionAnns.length > 0}
-									<div class="mission-annotations">
-										{#each missionAnns as ann}
-											{@const annCat = ann.category || 'general'}
-											<div class="mission-ann-chip">
-												<svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-													<path d={categoryMeta[annCat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-												</svg>
-												<span class="mission-ann-label">{ann.label}</span>
-												{#if !isMissionClosed(m.status) && $canOperate}
-													<button class="mission-ann-remove" title="Unlink" aria-label="Unlink {ann.label} from {m.title}" onclick={() => handleUnlinkAnnotationFromMission(ann.id, m.id)}><RosterIcon name="close" size={12} /></button>
-												{/if}
-											</div>
-										{/each}
-									</div>
-								{/if}
-
-								<!-- Annotation link picker -->
-								{#if linkingAnnotationMissionId === m.id}
-									{@const availableAnns = linkableAnnotations.filter((a) => !a.missionIds?.includes(m.id))}
-									<div class="assign-picker">
-										{#each availableAnns as ann}
-											{@const annCat = ann.category || 'general'}
-											<button class="assign-option" onclick={() => handleLinkAnnotationToMission(m.id, ann.id)}>
-												<svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-													<path d={categoryMeta[annCat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-												</svg>
-												{ann.label}
-											</button>
-										{/each}
-										{#if availableAnns.length === 0}
-											<span class="assign-empty">No available annotations</span>
-										{/if}
-									</div>
-								{/if}
-
-								<!-- Assign operator picker (from mission side) -->
-								{#if assigningMissionId === m.id}
-									<OperatorPicker
-										candidates={$activeCheckIns}
-										selectedIds={$activeCheckIns.filter((ci) => ci.missionIds?.includes(m.id)).map((ci) => ci.id)}
-										mode="single"
-										ariaLabel="Assign a station to {m.title}"
-										leadTactical={$rideMode}
-										onSelect={(ci) => assignStation(m, ci, { from: 'missions' })}
-										onHover={(ci) => handleAssignPickerHover(m, ci)}
-										onHoverEnd={() => hoveredCheckInId.set(null)}
-										onClose={() => { assigningMissionId = null; }}
-									/>
-								{/if}
-
-								<!-- Inline note preview on mission card -->
-								{#if ($notesByMission.get(m.id)?.length ?? 0) > 0}
-									{@const mNotes = $notesByMission.get(m.id)!}
-									{@const mLatest = mNotes[0]}
-									{@const mNoteCat = noteCategoryMeta[mLatest.category as NoteCategory]}
-									<button class="note-preview" onclick={() => { expandedNotesMissionId = expandedNotesMissionId === m.id ? null : m.id; }}>
-										<span class="note-tag">{mNoteCat?.label ?? mLatest.category}</span>
-										<span class="note-preview-text">{mLatest.content}</span>
-										{#if mNotes.length > 1}
-											<span class="note-preview-count">+{mNotes.length - 1}</span>
-										{/if}
-										<span class="note-preview-age">{timeAgo(mLatest.createdAt)}</span>
-									</button>
-								{/if}
-
-								<!-- Expanded mission note history -->
-								{#if expandedNotesMissionId === m.id}
-									{@const mNotesAll = $notesByMission.get(m.id) || []}
-									<div class="note-history">
-										{#each mNotesAll as n}
-											{@const nCat = noteCategoryMeta[n.category as NoteCategory]}
-											<div class="note-history-item">
-												<div class="note-history-header">
-													<span class="note-tag">{nCat?.label ?? n.category}</span>
-													{#if n.severity && n.severity !== 'info'}
-														<span class="note-tag" style="color: {cssVar(noteSeverityTextVar(n.severity))}">{severityMeta[n.severity as NoteSeverity]?.label ?? n.severity}</span>
-													{/if}
-													<span class="note-history-author">{n.authorName}</span>
-													<span class="note-history-time">{timeAgo(n.createdAt)}</span>
-												</div>
-												<p class="note-history-content">{n.content}</p>
-											</div>
-										{/each}
-										{#if mNotesAll.length === 0}
-											<p class="empty" style="padding: 0.5rem;">No notes for this mission.</p>
-										{/if}
-									</div>
-								{/if}
-
-								<!-- Mission note composer -->
-								{#if noteMissionId === m.id}
-									<div class="note-composer">
-										<div class="note-cat-row" role="group" aria-label="Note category">
-											{#each Object.entries(noteCategoryMeta) as [key, meta]}
-												<button
-													class="note-cat-chip"
-													class:active={noteCategory === key}
-													aria-pressed={noteCategory === key}
-													style="--cat-color: {meta.color}"
-													onclick={() => { noteCategory = key as NoteCategory; }}
-												>{meta.label}</button>
-											{/each}
-										</div>
-										<textarea
-											class="note-textarea"
-											aria-label="Note text"
-											bind:value={noteContent}
-											placeholder="Mission note..."
-											rows="2"
-											onkeydown={(e) => { if (e.key === 'Escape') closeNoteComposer(); }}
-										></textarea>
-										<div class="note-sev-row">
-											<span class="note-sev-label" id="note-sev-label-mission">Severity</span>
-											<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-mission">
-												{#each Object.entries(severityMeta) as [key, meta]}
-													<button
-														class="note-sev-opt"
-														class:active={noteSeverity === key}
-														aria-pressed={noteSeverity === key}
-														style="--sev-color: {meta.color}"
-														onclick={() => { noteSeverity = key as NoteSeverity; }}
-													><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
-												{/each}
-											</div>
-											<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
-										</div>
-									</div>
-								{/if}
-
-							</div>
-							<div class="mission-action-bar">
-								<span class="mission-status-badge" style="color: {cssVar(missionStatusMeta(m.status).textVar)}">{missionStatusMeta(m.status).label}</span>
-								<span class="bar-spacer"></span>
-								{#if !isMissionClosed(m.status) && $canOperate}
-									<button class="bar-btn" class:active={linkingAnnotationMissionId === m.id} aria-expanded={linkingAnnotationMissionId === m.id} aria-label="Link location to {m.title}" onclick={() => { linkingAnnotationMissionId = linkingAnnotationMissionId === m.id ? null : m.id; }}>Link location</button>
-									<button class="bar-btn" class:active={assigningMissionId === m.id} aria-expanded={assigningMissionId === m.id} aria-label="Assign a station to {m.title}" data-mission-focus="assign" onclick={() => { assigningMissionId = assigningMissionId === m.id ? null : m.id; }}>Assign</button>
-									<button class="bar-btn" class:active={noteMissionId === m.id} aria-expanded={noteMissionId === m.id} aria-label="Add note to {m.title}" onclick={() => { if (noteMissionId === m.id) { closeNoteComposer(); } else { openNoteComposer({ missionId: m.id }); } }}>Add note</button>
-								{/if}
-								{#if !$canOperate}
-									<!-- Observers read missions; the server rejects their writes. -->
-								{:else if !isMissionClosed(m.status)}
-									<!-- Until the status menu (review §3.4): no Start, the first station
-									     starts a mission (owner decision Q1). Complete and Cancel both
-									     close with an Undo toast. -->
-									{#if m.status === 'active'}
-										<button class="bar-btn" aria-label="Complete {m.title}" onclick={() => handleMissionStatusChange(m, 'complete')}>Complete</button>
-									{/if}
-									<button class="bar-btn" aria-label="Cancel mission {m.title}" onclick={() => handleMissionStatusChange(m, 'cancelled')}>Cancel</button>
-								{/if}
-							</div>
-						</div>
+						{@const stations = operatorsForMission(m.id)}
+						{@const links = annotationsForMission(m.id)}
+						<MissionCard
+							{m}
+							now={$ageClock}
+							{stations}
+							{links}
+							linkable={missionOpen?.id === m.id && missionOpen.section === 'link' ? linkableAnnotations : NO_ANNOTATIONS}
+							candidates={missionOpen?.id === m.id && missionOpen.section === 'assign' ? $activeCheckIns : NO_CHECKINS}
+							notes={$notesByMission.get(m.id) ?? NO_NOTES}
+							workedBy={isMissionClosed(m.status) ? workedByLine(m.workedBy, $checkIns, $rideMode) : ''}
+							leadTactical={$rideMode}
+							canOperate={$canOperate}
+							canShowOnMap={missionHasMapTarget(m, stations, links)}
+							busy={rosterBusy.has(missionKey(m.id))}
+							highlighted={recentlyChangedMissionId === m.id}
+							section={missionOpen?.id === m.id ? missionOpen.section : null}
+							actions={missionCardActions(m)}
+							noteComposer={missionNoteComposer}
+						/>
 					{/each}
 					{#if filteredMissions.length === 0}
 						{#if $missions.length === 0}
@@ -6265,7 +6088,7 @@
 		align-items: center;
 		gap: var(--space-sm);
 		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	.mission-filter-chips {
@@ -6312,282 +6135,29 @@
 		color: var(--color-text-muted);
 	}
 
+	/* Mission rows on hairlines, the roster's shell (MissionCard). A size
+	   container, so a row stacks its line 2 when the panel is phone-narrow
+	   (MissionCard @container missions). */
 	.mission-list {
-		padding: 6px 6px 0;
 		display: flex;
 		flex-direction: column;
+		container: missions / inline-size;
 	}
 
-	.mission-card {
-		display: flex;
-		flex-direction: column;
-		margin-bottom: var(--space-sm);
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-hairline);
-		/* Priority edge from rosterMeta's traffic colours (red only for
-		   emergency, amber priority, blue welfare, muted routine). */
-		border-left: var(--roster-edge-w) solid var(--mission-edge, var(--color-tag-border));
-		transition: background var(--duration-fast), border-color var(--duration-fast);
-	}
-
-	.mission-card:hover {
-		background: var(--color-raised);
-	}
-
-	/* As on a roster row, an open emergency is the only thing that tints the
-	   card (missionEdge.tint); a closed emergency is not red (M7). */
-	.mission-card.tint {
-		background: var(--traffic-emergency-soft);
-	}
-
-	/* Done: muted words, not opacity (review §3.5); the edge is missionEdge's closed tone. */
-	.mission-card.complete .mission-title,
-	.mission-card.complete .mission-desc {
-		color: var(--color-text-muted);
-	}
-
-	/* The roster row's flash (RosterCard rr-flash): a neutral inset, no colour (review M24). */
-	.mission-card.just-moved {
-		animation: mission-flash 2s ease-out;
-	}
-
-	@keyframes mission-flash {
-		0% { background: var(--color-raised-hover); box-shadow: inset 0 0 0 1px var(--color-text); }
-		100% { box-shadow: inset 0 0 0 1px transparent; }
-	}
-
-	/* A write is in flight (rosterAction, missionKey): the edge pulses, as the roster row's does. */
-	.mission-card.busy {
-		animation: mission-busy 1s ease-in-out infinite;
-		cursor: progress;
-	}
-
-	@keyframes mission-busy {
-		50% { border-left-color: var(--color-tag-border); }
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.mission-card.just-moved { animation: none; box-shadow: inset 0 0 0 1px var(--color-text); }
-		.mission-card.busy { animation: none; border-left-style: dashed; }
-	}
-
-	/* Focus lands on the card itself when it has no control left (a closed
-	   mission after Done); keep it visible. */
-	.mission-card:focus-visible {
-		outline: 2px solid var(--color-accent);
-		outline-offset: -2px;
-	}
-
-	.mission-body {
-		flex: 1;
-		padding: 8px var(--space-sm) 4px var(--space-sm);
-		min-width: 0;
-	}
-
-	/* Fly-to button in mission header */
-	.fly-to-btn {
-		background: none;
-		border: none;
-		color: var(--color-text-muted);
-		cursor: pointer;
-		padding: 0;
-		display: flex;
-		align-items: center;
-		flex-shrink: 0;
-		transition: color var(--duration-fast);
-		width: var(--control-h);
-		height: var(--control-h);
-		border-radius: var(--radius-sm);
-		justify-content: center;
-	}
-
-	.fly-to-btn:hover {
-		color: var(--color-text);
-		background: var(--color-raised-strong);
-	}
-
-	.fly-to-btn:focus-visible {
-		outline: 2px solid var(--color-accent);
-		outline-offset: 1px;
-	}
-
-	@media (pointer: coarse) {
-		.fly-to-btn,
-		.mission-ann-remove {
-			width: var(--control-h-coarse);
-			height: var(--control-h-coarse);
-		}
-	}
-
-	.mission-header {
-		display: flex;
-		align-items: center;
-		gap: var(--space-sm);
-	}
-
-	.mission-title {
-		font-weight: 600;
-		font-size: 0.9rem;
-	}
-
-	.mission-age {
-		font-size: 0.7rem;
-		font-family: monospace;
-		color: var(--color-text-muted);
-		margin-left: auto;
-		flex-shrink: 0;
-	}
-
-	/* The roster's traffic chip: the full word, outlined; only emergency is red. */
-	.m-traffic {
-		display: inline-flex;
-		align-items: center;
-		line-height: 1.5;
-		padding: 0 var(--space-sm);
-		border: 1px solid var(--color-tag-border);
-		border-radius: var(--radius-sm);
-		font-size: var(--roster-t-meta);
-		font-weight: 600;
-		white-space: nowrap;
-		flex-shrink: 0;
-		color: var(--traffic-routine-text);
-	}
-
-	.m-traffic--priority {
-		border-color: var(--traffic-priority);
-		color: var(--traffic-priority-text);
-	}
-
-	.m-traffic--welfare {
-		border-color: var(--traffic-welfare-text);
-		color: var(--traffic-welfare-text);
-	}
-
-	.m-traffic--emergency {
-		border-color: var(--traffic-emergency);
-		color: var(--traffic-emergency-text);
-		background: var(--traffic-emergency-soft);
-	}
-
-	.mission-desc {
-		font-size: 0.8rem;
-		color: var(--color-text-muted);
-		margin: 3px 0;
-	}
-
-	.mission-location {
-		display: flex;
-		align-items: center;
-		gap: var(--space-xs);
-		font-size: var(--roster-t-meta);
-		color: var(--color-text-muted);
-		margin-top: var(--space-xs);
-	}
-
-	/* A w3w-sourced mission is instantly identifiable in a scrolling list —
-	   the one place the brand accent appears on the mission card. */
-	.w3w-mark { color: var(--color-text); font-family: var(--w3w-mono); }
+	/* what3words words and Plus Code / MGRS codes in the create form's
+	   location control (MissionCard draws its own). */
 	.w3w-words { font-family: var(--w3w-mono); color: var(--color-text); }
-	.w3w-near { color: var(--color-text-muted); font-size: 0.75rem; }
-	/* Offline-geocode (Plus Code / MGRS) mission card treatment (#94) —
-	   matching visual weight to the w3w treatment above, minus the accent
-	   colour (that stays w3w's one place to appear). */
 	.geocode-code {
 		font-family: 'SF Mono','Fira Code',monospace; color: var(--color-text);
 		letter-spacing: 0.02em;
 	}
 
-	/* Assigned operators on mission card */
+	/* Stations picked in the create form */
 	.mission-operators {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 4px;
 		margin-top: 4px;
-	}
-
-	/* Chip visuals live in MissionOpChip.svelte — the create form and the
-	   mission card render the same component so they cannot drift. */
-
-	.mission-unassigned {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-xs);
-		font-size: var(--roster-t-meta);
-		font-weight: 600;
-	}
-
-	/* Who handled a closed mission: plain text, muted like the closed card. */
-	.mission-worked-by {
-		font-size: var(--roster-t-meta);
-		color: var(--color-text-muted);
-	}
-
-	/* Shell for the annotation-link picker, the one picker left in this file.
-	   OperatorPicker/MissionPicker carry their own copy — Svelte scoped styles
-	   cannot be shared, and hoisting these to app.css would leak globals. */
-	.assign-picker {
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		max-height: 160px;
-		overflow-y: auto;
-		min-width: 0;
-	}
-
-	.assign-option {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 10px 12px;
-		background: none;
-		border: none;
-		border-bottom: 1px solid var(--color-primary);
-		color: var(--color-text);
-		font-size: 0.8rem;
-		text-align: left;
-		cursor: pointer;
-		min-height: 44px;
-	}
-
-	.assign-option:hover {
-		background: var(--color-primary);
-	}
-
-	.assign-option:last-of-type {
-		border-bottom: none;
-	}
-
-	.assign-option:focus-visible {
-		outline: 2px solid var(--color-accent);
-		outline-offset: -2px;
-	}
-
-	.assign-empty {
-		padding: 10px 12px;
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		font-style: italic;
-	}
-
-	/* Wraps rather than clip a button off the panel's edge; a second line
-	   stays right-aligned under the first. */
-	.mission-action-bar {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: flex-end;
-		align-items: center;
-		gap: var(--space-xs) var(--space-sm);
-		padding: 4px var(--space-sm) 8px var(--space-sm);
-	}
-
-	/* Status word, sentence case, colour from lib/missionMeta.ts. */
-	.mission-status-badge {
-		font-size: var(--roster-t-meta);
-		font-weight: 600;
-		white-space: nowrap;
 	}
 
 	/* Annotation linking in mission form */
@@ -6640,54 +6210,6 @@
 		border-color: var(--color-text);
 		color: var(--color-text);
 		background: var(--color-raised-strong);
-	}
-
-	/* Annotation chips on mission cards */
-	.mission-annotations {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--space-sm);
-		margin-top: var(--space-sm);
-	}
-
-	.mission-ann-chip {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		border: 1px solid var(--color-tag-border);
-		border-radius: var(--radius-sm);
-		padding: 6px 10px;
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		min-height: 36px;
-	}
-
-	.mission-ann-label {
-		max-width: 120px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.mission-ann-remove {
-		background: none;
-		border: none;
-		color: var(--color-text-muted);
-		font-size: 0.85rem;
-		padding: 4px 8px;
-		cursor: pointer;
-		line-height: 1;
-		min-width: 32px;
-		min-height: 32px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.mission-ann-remove:hover {
-		color: var(--color-text);
-		background: var(--color-raised-strong);
-		border-radius: var(--radius-sm);
 	}
 
 	/* Timeline */
@@ -6972,93 +6494,6 @@
 
 	.btn-secondary:hover {
 		background: var(--color-raised-strong);
-	}
-
-	/* --- Note preview (inline on cards) --- */
-	.note-preview {
-		display: flex;
-		align-items: center;
-		gap: var(--space-sm);
-		width: 100%;
-		padding: 6px 8px;
-		margin-top: 4px;
-		background: var(--color-raised);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		cursor: pointer;
-		text-align: left;
-		color: var(--color-text);
-		font-size: 0.8rem;
-		transition: background var(--duration-fast);
-		min-height: 32px;
-	}
-
-	.note-preview:hover {
-		background: var(--color-raised-strong);
-	}
-
-	.note-preview-text {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		color: var(--color-text-muted);
-		font-size: 0.8rem;
-	}
-
-	.note-preview-count {
-		font-size: 0.7rem;
-		font-weight: 600;
-		color: var(--color-text-muted);
-		flex-shrink: 0;
-	}
-
-	.note-preview-age {
-		font-size: 0.7rem;
-		color: var(--color-text-muted);
-		flex-shrink: 0;
-	}
-
-	/* --- Note history (expanded on cards) --- */
-	.note-history {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		max-height: 200px;
-		overflow-y: auto;
-	}
-
-	.note-history-item {
-		padding: 8px 10px;
-		background: var(--color-raised);
-		border-left: 3px solid var(--color-tag-border);
-		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-	}
-
-	.note-history-header {
-		display: flex;
-		align-items: center;
-		gap: var(--space-sm);
-		margin-bottom: 3px;
-	}
-
-	.note-history-author {
-		font-size: 0.7rem;
-		color: var(--color-text-muted);
-	}
-
-	.note-history-time {
-		font-size: var(--roster-t-meta);
-		color: var(--color-text-muted);
-		margin-left: auto;
-	}
-
-	.note-history-content {
-		font-size: 0.8rem;
-		color: var(--color-text);
-		line-height: 1.4;
-		word-break: break-word;
 	}
 
 	/* --- B + C + D band (review §3.1): filter row, pinned stations, pinned

@@ -2631,13 +2631,28 @@ func (s *Server) handleUpdateMission(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updateMissionResponse{
 		NetMission:    res.Mission,
 		Released:      res.Released,
-		ReleasedCount: len(res.Released),
+		ReleasedCount: freedCount(res.Released),
 	})
 }
 
+// freedCount is how many of the stations a close took off a mission went
+// back to Available: the "3 stations released" in the client's toast. One
+// still busy on another mission, or Standing by / Missing, is in Released
+// (so the undo can restore it) but was not freed.
+func freedCount(released []netcontrol.ReleasedStation) int {
+	n := 0
+	for _, r := range released {
+		if r.Status == netcontrol.OpAvailable {
+			n++
+		}
+	}
+	return n
+}
+
 // updateMissionResponse is the mission as stored plus the stations a close
-// took off it (empty unless this update closed it), so the client can say
-// "3 stations released" and offer an exact undo.
+// took off it (empty unless this update closed it), so the client can offer
+// an exact undo, and how many of them went back to Available ("3 stations
+// released").
 type updateMissionResponse struct {
 	store.NetMission
 	Released      []netcontrol.ReleasedStation `json:"released"`

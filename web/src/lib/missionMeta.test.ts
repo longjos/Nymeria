@@ -24,6 +24,21 @@ describe('mission status words and colours', () => {
 		expect(definedTokens.has(m.textVar)).toBe(true);
 	});
 
+	it('every status has a dot token (the pill and its menu)', () => {
+		for (const s of MISSION_STATUSES) expect(definedTokens.has(MISSION_STATUS_META[s].dotVar)).toBe(true);
+	});
+
+	it('dots: In progress is working blue, the rest muted (review §3.2 item 4)', () => {
+		expect(MISSION_STATUS_META.active.dotVar).toBe('--status-assigned');
+		expect(MISSION_STATUS_META.open.dotVar).toBe('--color-text-muted');
+		expect(MISSION_STATUS_META.complete.dotVar).toBe('--color-text-muted');
+		expect(MISSION_STATUS_META.cancelled.dotVar).toBe('--color-text-muted');
+	});
+
+	it('an unknown status still has a muted dot', () => {
+		expect(missionStatusMeta('paused').dotVar).toBe('--color-text-muted');
+	});
+
 	it('an active mission reads as working (blue), never green: green means Available only', () => {
 		expect(MISSION_STATUS_META.active.textVar).toBe('--status-working-text');
 	});
@@ -51,7 +66,7 @@ describe('mission status words and colours', () => {
 	});
 
 	it('an unknown status is shown as itself, muted', () => {
-		expect(missionStatusMeta('paused')).toEqual({ label: 'paused', textVar: '--color-text-muted' });
+		expect(missionStatusMeta('paused')).toEqual({ label: 'paused', textVar: '--color-text-muted', dotVar: '--color-text-muted' });
 	});
 });
 

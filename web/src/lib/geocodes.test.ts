@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	geocodeNearSuffix,
 	normalizeGeocode,
 	detectFormat,
 	parsePlusCode,
@@ -349,4 +350,15 @@ describe('never false-positives on realistic mission location names', () => {
 			expect(detectFormat(label)).toBeNull();
 		});
 	}
+});
+
+describe('geocodeNearSuffix', () => {
+	it.each([
+		['87G8Q2+XX · near Rest Stop 2', 'Rest Stop 2'],
+		['17S LV 1234 5678 · near  Marshal 4 ', 'Marshal 4'],
+		['87G8Q2+XX', null],
+		['87G8Q2+XX · near ', null]
+	])('%s → %s', (loc, want) => {
+		expect(geocodeNearSuffix(loc)).toBe(want);
+	});
 });

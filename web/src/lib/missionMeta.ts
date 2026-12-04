@@ -9,6 +9,8 @@ export interface MissionStatusMeta {
 	label: string;
 	/** Token for the word. In progress is working blue; green means Available only (review §3.5). */
 	textVar: string;
+	/** Token for the pill's dot (>= 3:1): In progress is working blue, every other status muted. */
+	dotVar: string;
 }
 
 /**
@@ -19,10 +21,10 @@ export interface MissionStatusMeta {
 export const MISSION_STATUSES: readonly MissionStatus[] = ['open', 'active', 'complete', 'cancelled'];
 
 export const MISSION_STATUS_META: Record<MissionStatus, MissionStatusMeta> = {
-	open: { label: 'Open', textVar: '--color-text-muted' },
-	active: { label: 'In progress', textVar: '--status-working-text' },
-	complete: { label: 'Done', textVar: '--color-text-muted' },
-	cancelled: { label: 'Cancelled', textVar: '--color-text-muted' }
+	open: { label: 'Open', textVar: '--color-text-muted', dotVar: '--color-text-muted' },
+	active: { label: 'In progress', textVar: '--status-working-text', dotVar: '--status-assigned' },
+	complete: { label: 'Done', textVar: '--color-text-muted', dotVar: '--color-text-muted' },
+	cancelled: { label: 'Cancelled', textVar: '--color-text-muted', dotVar: '--color-text-muted' }
 };
 
 /** Done or Cancelled: the job asks nothing more of NCS. Every "is it still live" count uses this. */
@@ -59,7 +61,7 @@ export function workedByLine(
 
 export function missionStatusMeta(status: string): MissionStatusMeta {
 	if (Object.hasOwn(MISSION_STATUS_META, status)) return MISSION_STATUS_META[status as MissionStatus];
-	return { label: status, textVar: '--color-text-muted' };
+	return { label: status, textVar: '--color-text-muted', dotVar: '--color-text-muted' };
 }
 
 /** "6m" / "6h 41m" since the mission was created, to completion or `now`. */

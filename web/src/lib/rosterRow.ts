@@ -179,7 +179,11 @@ export interface RowOpen {
  * expansion there; asking for the open editor again folds back to the
  * details; asking for the details of an open details row closes it.
  */
-export function toggleRowOpen(cur: RowOpen | null, id: string, section: RowSection): RowOpen | null {
+export function toggleRowOpen<S extends string = RowSection>(
+	cur: { id: string; section: S | 'details' } | null,
+	id: string,
+	section: S | 'details'
+): { id: string; section: S | 'details' } | null {
 	if (!cur || cur.id !== id) return { id, section };
 	if (cur.section === section) return section === 'details' ? null : { id, section: 'details' };
 	return { id, section };

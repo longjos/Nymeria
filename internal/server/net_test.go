@@ -305,13 +305,20 @@ func TestHandleUpdateMission_Status(t *testing.T) {
 		wantCode     int
 		wantStatus   string
 		wantReleased int
+		// wantFreed is releasedCount: only the stations a close returned to
+		// Available. One still on another active mission is taken off this
+		// one (it is in released, for the undo) but is not "released".
+		wantFreed int
+		// W4RST is also on a second, active mission.
+		busyElsewhere bool
 	}{
-		{"unknown status refused", `{"status":"paused"}`, 400, "active", 0},
-		{"empty status refused", `{"status":""}`, 400, "active", 0},
-		{"wrong case refused", `{"status":"Complete"}`, 400, "active", 0},
-		{"done releases both stations", `{"status":"complete"}`, 200, "complete", 2},
-		{"cancelled releases both stations", `{"status":"cancelled"}`, 200, "cancelled", 2},
-		{"title-only edit keeps the status", `{"title":"Rider down at RS3"}`, 200, "active", 0},
+		{"unknown status refused", `{"status":"paused"}`, 400, "active", 0, 0, false},
+		{"empty status refused", `{"status":""}`, 400, "active", 0, 0, false},
+		{"wrong case refused", `{"status":"Complete"}`, 400, "active", 0, 0, false},
+		{"done releases both stations", `{"status":"complete"}`, 200, "complete", 2, 2, false},
+		{"cancelled releases both stations", `{"status":"cancelled"}`, 200, "cancelled", 2, 2, false},
+		{"a station busy elsewhere is not counted released", `{"status":"complete"}`, 200, "complete", 2, 1, true},
+		{"title-only edit keeps the status", `{"title":"Rider down at RS3"}`, 200, "active", 0, 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -324,6 +331,10 @@ func TestHandleUpdateMission_Status(t *testing.T) {
 			m, _ := netMgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Rider down"})
 			netMgr.AssignMission(n.ID, a.ID, m.ID)
 			netMgr.AssignMission(n.ID, b.ID, m.ID)
+			if tt.busyElsewhere {
+				other, _ := netMgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Water run"})
+				netMgr.AssignMission(n.ID, b.ID, other.ID)
+			}
 
 			r := httptest.NewRequest("PUT", "/api/nets/"+n.ID+"/missions/"+m.ID, strings.NewReader(tt.body))
 			r.Header.Set("Authorization", "Bearer "+token)
@@ -360,8 +371,11 @@ func TestHandleUpdateMission_Status(t *testing.T) {
 			if resp.ID != m.ID || resp.Status != tt.wantStatus {
 				t.Errorf("response mission = %s", raw)
 			}
-			if resp.ReleasedCount != tt.wantReleased || len(resp.Released) != tt.wantReleased {
-				t.Errorf("released = %d / %d entries, want %d (body %s)", resp.ReleasedCount, len(resp.Released), tt.wantReleased, raw)
+			if len(resp.Released) != tt.wantReleased {
+				t.Errorf("released entries = %d, want %d (body %s)", len(resp.Released), tt.wantReleased, raw)
+			}
+			if resp.ReleasedCount != tt.wantFreed {
+				t.Errorf("releasedCount = %d, want %d (body %s)", resp.ReleasedCount, tt.wantFreed, raw)
 			}
 			// camelCase, never null.
 			for _, key := range []string{`"workedBy":[`, `"released":[`, `"releasedCount":`} {
