@@ -7215,3 +7215,110 @@ func TestMigrateV35FromV34(t *testing.T) {
 		t.Errorf("migrateV35 rerun: %v", err)
 	}
 }
+
+// TestMigrateV35ReconcilesLegacyMissionStatus: before v35 a mission's status
+// was set by hand, so an upgraded database can hold an Open mission with
+// stations working it and an In progress one with nobody on it. The upgrade
+// brings each live mission into line with the automatic lifecycle once: a
+// checked-in (non-released) station on it makes it active, none makes it
+// open. Closed missions keep their status whatever is on them.
+func TestMigrateV35ReconcilesLegacyMissionStatus(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   string
+		stations []string // statuses of the check-ins carrying the mission
+		want     string
+	}{
+		{"open with a working station starts", "open", []string{"on_scene"}, "active"},
+		{"open with two stations starts", "open", []string{"assigned", "en_route"}, "active"},
+		{"open with a standing-by station starts", "open", []string{"standby"}, "active"},
+		{"open with only a released station stays open", "open", []string{"released"}, "open"},
+		{"open with nobody stays open", "open", nil, "open"},
+		{"active with nobody goes back to open", "active", nil, "open"},
+		{"active with only a released station goes back to open", "active", []string{"released"}, "open"},
+		{"active with a live station stays active", "active", []string{"assigned"}, "active"},
+		{"active with one live, one released stays active", "active", []string{"released", "on_scene"}, "active"},
+		{"complete keeps its status despite a station", "complete", []string{"on_scene"}, "complete"},
+		{"complete with nobody stays complete", "complete", nil, "complete"},
+		{"cancelled keeps its status despite a station", "cancelled", []string{"assigned"}, "cancelled"},
+		{"cancelled with nobody stays cancelled", "cancelled", nil, "cancelled"},
+	}
+
+	s, path := newTestStore(t)
+	now := time.Now().Truncate(time.Second).UTC()
+	for _, id := range []string{"net-1", "net-2"} {
+		if err := s.SaveNet(Net{ID: id, Name: "Old " + id, Type: "tactical", Status: "open"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ci := 0
+	for i, tt := range tests {
+		mid := fmt.Sprintf("m-%d", i)
+		m := NetMission{ID: mid, NetID: "net-1", Title: tt.name, Priority: "routine", Status: tt.status, CreatedAt: now}
+		if tt.status == "complete" {
+			m.CompletedAt = &now
+		}
+		if err := s.SaveNetMission(m); err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range tt.stations {
+			ci++
+			c := NetCheckIn{
+				ID: fmt.Sprintf("ci-%d", ci), NetID: "net-1", Callsign: fmt.Sprintf("K%dABC", ci),
+				Status: st, Traffic: "none", CheckedInAt: now, LastHeard: now,
+				// A second mission id on the same station must not hide this one.
+				MissionIDs: []string{"m-other", mid},
+			}
+			if err := s.SaveNetCheckIn(c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A station in another net never counts toward a mission of this one.
+	if err := s.SaveNetMission(NetMission{ID: "m-x", NetID: "net-1", Title: "cross-net", Priority: "routine", Status: "open", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveNetCheckIn(NetCheckIn{
+		ID: "ci-x", NetID: "net-2", Callsign: "N0XYZ", Status: "on_scene", Traffic: "none",
+		CheckedInAt: now, LastHeard: now, MissionIDs: []string{"m-x"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE net_missions DROP COLUMN unassigned_since`,
+		`UPDATE schema_version SET version = 34`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	s.Close()
+
+	s2 := NewSQLiteStore(path)
+	if err := s2.Init(); err != nil {
+		t.Fatalf("Init from v34: %v", err)
+	}
+	defer s2.Close()
+	ms, err := s2.LoadNetMissions("net-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]NetMission, len(ms))
+	for _, m := range ms {
+		got[m.ID] = m
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := got[fmt.Sprintf("m-%d", i)]
+			if m.Status != tt.want {
+				t.Errorf("status after upgrade = %q, want %q", m.Status, tt.want)
+			}
+			if tt.status == "complete" && m.CompletedAt == nil {
+				t.Errorf("completedAt lost on a closed mission")
+			}
+		})
+	}
+	if s := got["m-x"].Status; s != "open" {
+		t.Errorf("cross-net station: status = %q, want open", s)
+	}
+}

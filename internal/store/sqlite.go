@@ -5350,6 +5350,8 @@ func (s *SQLiteStore) migrateV34() error {
 // migrateV35 records when a mission last had no station on it, so "waiting"
 // and late count from losing its last station or reopening, not from
 // creation. Existing rows get NULL; the client counts those from createdAt.
+// It also reconciles legacy open/active statuses with the stations on each
+// mission (reconcileLegacyMissionStatus), as the lifecycle is now automatic.
 func (s *SQLiteStore) migrateV35() error {
 	var present int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='net_missions'`).Scan(&present); err != nil {
@@ -5359,12 +5361,51 @@ func (s *SQLiteStore) migrateV35() error {
 		if _, err := s.db.Exec(`ALTER TABLE net_missions ADD COLUMN unassigned_since DATETIME`); err != nil && !isDuplicateColumnError(err) {
 			return fmt.Errorf("migrate v35: %w", err)
 		}
+		if err := s.reconcileLegacyMissionStatus(); err != nil {
+			return fmt.Errorf("migrate v35: %w", err)
+		}
 	}
 	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
 		return fmt.Errorf("clear schema version: %w", err)
 	}
 	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 35); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// reconcileLegacyMissionStatus brings missions written before the automatic
+// lifecycle into line with it, once, at the v35 upgrade: before then status
+// was set by hand, so an Open mission could have units on scene and an In
+// progress one nobody on it. An open mission with a live (checked-in, not
+// released) station in its net carrying it becomes active; an active one
+// with none becomes open. Closed missions (complete, cancelled) are left as
+// they are. Narrow upgrade fixtures may lack a mission status (nothing to
+// reconcile) or the check-in columns (nothing is carried, so only the
+// active → open half applies).
+func (s *SQLiteStore) reconcileLegacyMissionStatus() error {
+	var hasStatus, ciCols int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM pragma_table_info('net_missions') WHERE name = 'status'),
+		(SELECT COUNT(*) FROM pragma_table_info('net_check_ins') WHERE name IN ('net_id', 'status', 'mission_ids'))`).
+		Scan(&hasStatus, &ciCols); err != nil {
+		return fmt.Errorf("check mission columns: %w", err)
+	}
+	if hasStatus == 0 {
+		return nil
+	}
+	crewed := `0`
+	if ciCols == 3 {
+		crewed = `EXISTS (
+			SELECT 1 FROM net_check_ins c,
+			     json_each(CASE WHEN json_valid(c.mission_ids) THEN c.mission_ids ELSE '[]' END) j
+			WHERE c.net_id = net_missions.net_id
+			  AND c.status <> 'released'
+			  AND j.value = net_missions.id)`
+	}
+	if _, err := s.db.Exec(`UPDATE net_missions SET status = CASE WHEN ` + crewed + ` THEN 'active' ELSE 'open' END
+		WHERE status IN ('open', 'active')`); err != nil {
+		return fmt.Errorf("reconcile legacy mission status: %w", err)
 	}
 	return nil
 }
