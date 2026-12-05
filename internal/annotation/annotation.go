@@ -1325,9 +1325,10 @@ func (m *Manager) CreateFromMission(mission store.NetMission, createdBy, created
 
 // missionToAnnotationStatus maps net mission status to annotation status.
 var missionToAnnotationStatus = map[string]string{
-	"open":     "planned",
-	"active":   "in-progress",
-	"complete": "complete",
+	"open":      "planned",
+	"active":    "in-progress",
+	"complete":  "complete",
+	"cancelled": "incomplete",
 }
 
 // annotationToMissionStatus maps annotation status to net mission status.
@@ -1336,7 +1337,7 @@ var annotationToMissionStatus = map[string]string{
 	"assigned":    "active",
 	"in-progress": "active",
 	"complete":    "complete",
-	"incomplete":  "complete",
+	"incomplete":  "cancelled", // stood down, not done (missions review M14)
 	"resolved":    "complete",
 	"closed":      "complete",
 	"cleared":     "complete",

@@ -1,17 +1,16 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { api, ApiError } from '#lib/api.js';
 	import { timeAgo } from '#lib/utils.js';
 	import { openICS309, openSettings, openConversation, missionDraftBackup, netControlRequestedTab, courseRequestedTab, connectionState } from '#lib/stores/ui.js';
 	import { get } from 'svelte/store';
 	import { canAdmin, canOperate } from '#lib/stores/session.js';
-	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion } from '#lib/types.js';
+	import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, NetSummary, OperatorStatus, TrafficType, Annotation, NoteCategory, NoteSeverity, StationCategory, W3WSuggestion, ReleasedStation } from '#lib/types.js';
 	import {
 		activeNet, checkIns, missions, timeline, notes,
-		sortedCheckIns, activeCheckIns,
+		activeCheckIns,
 		notesByCheckIn, notesByMission, pinnedNotes, pinnedCheckIns,
 		netMetrics, categoryCounts,
-		attentionItems,
 		initNetControlStore, loadNetData, clearNetControl,
 		opsView,
 		hoveredMissionId, highlightedCheckIns,
@@ -21,38 +20,64 @@
 	} from '#lib/stores/netcontrol.js';
 	import { annotationList } from '#lib/stores/annotations.js';
 	import OperatorPicker from './OperatorPicker.svelte';
-	import MissionPicker from './MissionPicker.svelte';
+	import MissionCard, { type MissionCardActions } from './MissionCard.svelte';
 	import MissionOpChip from './MissionOpChip.svelte';
 	import { categoryMeta, isTerminalStatus } from '#lib/annotationMeta.js';
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { parseCommand, getModeIndicator, getAutocompleteContext, type ParsedCommand, type AutocompleteContext } from '#lib/commandParser.js';
-	import { showToast } from '#lib/stores/toast.js';
+	import { showToast, announce } from '#lib/stores/toast.js';
+	import { createRosterAction, actionErrorMessage, ROSTER_ERROR_TOAST_MS, missionKey, missionIdFromKey, type RosterActionSpec, type RosterActionResult } from '#lib/rosterAction.js';
+	import { createLatestWins } from '#lib/latestWins.js';
+	import { assignKeys, stationRestore, closeUndoPlan, runCloseUndo, closeUndoMessage, unassignMessage, missionStationLabel, missionLandingNeighbour, undoBusyMessage } from '#lib/missionActions.js';
 	import { rosterVisible, canCheckBackIn, checkedOutLabel } from '#lib/rosterCheckIns.js';
+	import { rosterSortNow, attentionTone } from '#lib/rosterOrder.js';
+	import { groupRoster, groupTone, readGroupOpen, writeGroupOpen, rosterGroupOf, type RosterGroupId } from '#lib/rosterGroups.js';
+	import {
+		rollCallOpen, awaitingIds, rollCallProgress, rollCallProgressText, rollCallRestartPrompt, rollCallClosedText,
+		rollCallMetaText
+	} from '#lib/rollCall.js';
+	import {
+		NO_FILTER, isFiltered, toggleStatusFilter, toggleCategoryFilter, statusFilterFromSitBoard,
+		applyRosterFilter, filterCount, filterDescription, categoryChips, showCategoryRow,
+		stationJump, pinStripOrder, STATUS_FILTER_LABEL, type RosterFilter, type StatusFilter
+	} from '#lib/rosterChrome.js';
+	import RosterCommandHelp from './RosterCommandHelp.svelte';
+	import { menuNav, topLayer } from '#lib/popover.js';
+	import { staleClass, ageLabel, ageShort, isStaleCheckIn, staleLevel } from '#lib/staleness.js';
+	import { toggleRowOpen, type RowOpen, type RowSection } from '#lib/rosterRow.js';
+	import { ageClock } from '#lib/stores/clock.js';
+	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity, cssVar, noteSeverityTextVar, noteCategoryName } from '#lib/rosterMeta.js';
+	import { missionStatusMeta, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
+	import { openMissionCounts, holdPickerSections, sagLegLabels, type PickerSectionId } from '#lib/stationPicker.js';
+	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, missionJump, type MissionGroup, type MissionOpen, type MissionSection, missionEditPatch, resolveEditedLocation, MISSION_PRIORITIES, type MissionPriority, type MissionEditDraft, type EditPlace, missionDraftExtras, missionTabCount } from '#lib/missionRow.js';
+	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
+	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
 	import { nearestAnnotation, annotationCentroid, annotationPickPoint } from '#lib/geo.js';
 	import {
 		isFullAddress, looksLikePartial, formatWords, w3wLocationLabel,
-		isW3WLocation, extractWords, w3wSuffix, cachedReverse, putReverse
+		cachedReverse, putReverse
 	} from '#lib/w3w.js';
 	import { w3wConfigured } from '#lib/stores/w3w.js';
 	import {
 		detectFormat, parsePlusCode, parseMGRS, isGeocodeError,
 		formatMGRSGroups, formatPlusCode, formatMGRS,
-		geocodeLocationLabel, extractGeocode,
+		geocodeLocationLabel,
 		type GeocodeParse, type GeocodeResult, type GeocodeErrorCode, type GeocodeFormat, type RefPoint
 	} from '#lib/geocodes.js';
 	import { gpsStatus } from '#lib/stores/gps.js';
 	import LocationManager from './LocationManager.svelte';
 	import SituationBoard from './SituationBoard.svelte';
 	import SagPanel from './ride/SagPanel.svelte';
-	import { rideMode, rideOpenItems, sagComposerSeed } from '#lib/stores/ride.js';
+	import { rideMode, rideOpenItems, rideProfile, sagComposerSeed, sagBoard } from '#lib/stores/ride.js';
 	import WxWatchAreaSheet from './WxWatchAreaSheet.svelte';
 	import WxTierGlyph from './WxTierGlyph.svelte';
-	import { wxActiveWarningIn, wxUnackedWarningsIn, wxIsNcs, openWxAlert, weatherCheckInIds, wxClock } from '#lib/stores/wxAlerts.js';
+	import { wxActiveWarningIn, wxUnackedWarningsIn, wxIsNcs, openWxAlert, weatherCheckInIds, wxClock, netAttentionItems } from '#lib/stores/wxAlerts.js';
 	import { clock, countdown } from '#lib/wxAlertTime.js';
 	import CoursePanel from './course/CoursePanel.svelte';
 	import RideConfigSheet from './RideConfigSheet.svelte';
 	import { netProfiles, loadNetProfiles } from '#lib/stores/netProfile.js';
+	import { netSummaryLines, popoverLeft } from '#lib/netHeader.js';
 	import { closeStationChecked, plannedShutoffCount, stationsAwaitingSweep } from '#lib/stores/course.js';
 	import TailgateNetBanner from './tailgate/TailgateNetBanner.svelte';
 	import TailgateDegradedLine from './tailgate/TailgateDegradedLine.svelte';
@@ -61,8 +86,7 @@
 	import { focusNetFallback } from '#lib/tailgate/focus.js';
 	import { loadNetTailgate, tailgateLink, tailgateMatchSheet, closeMatchSheet, phoneBook, callBlocked, requestCall } from '#lib/stores/tailgate.js';
 	import { findCallTargets, seatCallLabel } from '#lib/tailgate/call.js';
-	import PhoneChip from './tailgate/PhoneChip.svelte';
-	import CallButton from './tailgate/CallButton.svelte';
+	import RosterCard, { type RosterCardActions } from './RosterCard.svelte';
 	import { holderDiffers } from '#lib/tailgate/chip.js';
 	import { messageFallback } from '#lib/tailgate/fallback.js';
 
@@ -87,6 +111,7 @@
 		onSetMissionDraftPoint,
 		getMapCenter,
 		isDesktop = false,
+		onClose,
 	}: {
 		onFlyTo?: (lat: number, lon: number, zoom?: number) => void;
 		onFlyToBounds?: (coords: Array<{ lat: number; lon: number }>) => void;
@@ -118,6 +143,10 @@
 		/** Passed down to SituationBoard so it can suppress its own route rail
 		 * when the desktop ride strip already owns it (spec §0). */
 		isDesktop?: boolean;
+		/** Bottom sheet only: the panel draws its own close button at the start
+		 * of the one-row net header, in place of the sheet's "Net Control" bar
+		 * (review F27, §3.6). */
+		onClose?: () => void;
 	} = $props();
 
 	type Tab = 'situation' | 'roster' | 'missions' | 'locations' | 'timeline' | 'sag' | 'course';
@@ -141,12 +170,13 @@
 		}
 	});
 
-	// Metrics bar filter — clicking a metric filters the roster
-	type MetricsFilter = null | 'available' | 'assigned' | 'missing' | 'stale';
-	let metricsFilter = $state<MetricsFilter>(null);
-
-	// Category filter — clicking a category chip filters the roster (AND with metricsFilter)
-	let categoryFilter = $state<StationCategory | null>(null);
+	// The roster's ONE filter (lib/rosterChrome.ts): the metrics bar sets its
+	// status half, the category row its category half, and the row's
+	// "N of M · Clear" clears both. Switching tabs shows the tab unfiltered.
+	let rosterFilter = $state<RosterFilter>(NO_FILTER);
+	let pinnedNotesOpen = $state(false);
+	let cmdHelpOpen = $state(false);
+	let cmdHelpBtn = $state<HTMLButtonElement>();
 
 	// Station category metadata imported from shared module (stationCategoryMeta)
 
@@ -218,7 +248,9 @@
 	let locCoordLat = $state('');
 	let locCoordLon = $state('');
 	let locCoordError = $state('');
-	let detailsOpen = $state(false);
+	// The More form's two long lists, folded behind their counts (M20).
+	let formStationsOpen = $state(false);
+	let formLinksOpen = $state(false);
 	let missionSubmitting = $state(false);
 	let formError = $state('');
 	let srMessage = $state('');
@@ -238,29 +270,22 @@
 	// Mission brief in create form
 	let newNetMissionBrief = $state('');
 
-	// Mission assignment from roster
-	let assigningCheckInId = $state<string | null>(null);
+	// The roster's one expanded row and what it shows (review §3.3): replaces
+	// the four per-card expanders (devices, assign, note, note history).
+	let rowOpen = $state<RowOpen | null>(null);
 
-	// Mission-side operator assignment
-	let assigningMissionId = $state<string | null>(null);
+	// The Missions tab's one expanded mission and what it shows (review M18):
+	// replaces the four per-card states (assign, link, note, note history).
+	let missionOpen = $state<MissionOpen | null>(null);
 
 	// Annotation linking in mission creation form
 	let selectedAnnotationIds = $state<string[]>([]);
 
-	// Annotation linking on mission cards
-	let linkingAnnotationMissionId = $state<string | null>(null);
-
-	// Mission filter
-	let missionFilter = $state<'all' | 'active' | 'complete'>('all');
 	let recentlyChangedMissionId = $state<string | null>(null);
 	let recentlyChangedTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// Highlighted check-in (dedup flash)
 	let highlightedCheckInId = $state<string | null>(null);
-
-	// Tracked devices
-	let expandedDeviceId = $state<string | null>(null);
-	let addDeviceCallsign = $state('');
 
 	// Note composer state
 	let noteCheckInId = $state<string | null>(null);
@@ -269,75 +294,6 @@
 	let noteCategory = $state<NoteCategory>('general');
 	let noteSeverity = $state<NoteSeverity>('info');
 	let showNetWideComposer = $state(false);
-
-	// Expanded note history on cards
-	let expandedNotesCheckInId = $state<string | null>(null);
-	let expandedNotesMissionId = $state<string | null>(null);
-
-	// Overflow menu
-	let overflowOpenId = $state<string | null>(null);
-	// The menu opens in the top layer at a fixed spot under its trigger: the
-	// roster card clips its own overflow, so an in-card dropdown was cut off.
-	let overflowPos = $state({ top: 0, left: 0 });
-	let overflowTrigger: HTMLElement | null = null;
-	let overflowMenuEl = $state<HTMLDivElement | null>(null);
-	const OVERFLOW_MENU_W = 200;
-
-	function toggleOverflow(e: MouseEvent, id: string) {
-		e.stopPropagation();
-		if (overflowOpenId === id) {
-			closeOverflow(false);
-			return;
-		}
-		overflowTrigger = e.currentTarget as HTMLElement;
-		const r = overflowTrigger.getBoundingClientRect();
-		const below = window.innerHeight - r.bottom;
-		overflowPos = {
-			top: below < 260 ? Math.max(8, r.top - 4) : r.bottom + 4,
-			left: Math.max(8, Math.min(r.right - OVERFLOW_MENU_W, window.innerWidth - OVERFLOW_MENU_W - 8))
-		};
-		overflowAbove = below < 260;
-		overflowOpenId = id;
-	}
-	let overflowAbove = $state(false);
-
-	function closeOverflow(refocus: boolean) {
-		overflowOpenId = null;
-		if (refocus) overflowTrigger?.focus();
-	}
-
-	/** Keyboard users land on the menu's first item. */
-	function focusFirstItem(node: HTMLElement) {
-		node.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-	}
-
-	// Outside press, Escape, scroll or resize closes the menu.
-	$effect(() => {
-		if (!overflowOpenId) return;
-		const onDown = (e: PointerEvent) => {
-			const t = e.target as Node;
-			if (overflowMenuEl?.contains(t) || overflowTrigger?.contains(t)) return;
-			closeOverflow(false);
-		};
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				e.preventDefault();
-				e.stopPropagation();
-				closeOverflow(true);
-			}
-		};
-		const onMove = () => closeOverflow(false);
-		window.addEventListener('pointerdown', onDown, true);
-		window.addEventListener('keydown', onKey, true);
-		window.addEventListener('scroll', onMove, true);
-		window.addEventListener('resize', onMove);
-		return () => {
-			window.removeEventListener('pointerdown', onDown, true);
-			window.removeEventListener('keydown', onKey, true);
-			window.removeEventListener('scroll', onMove, true);
-			window.removeEventListener('resize', onMove);
-		};
-	});
 
 	// Note category metadata
 	const noteCategoryMeta: Record<NoteCategory, { label: string; color: string; icon: string }> = {
@@ -377,6 +333,13 @@
 	let popTop = $state(0);
 	let popLeft = $state(0);
 	let closeDialogEl = $state<HTMLDialogElement | null>(null);
+	// Roll call (review F8): confirm before a new one replaces an open one.
+	let showRollCallDialog = $state(false);
+	let rollCallDialogEl = $state<HTMLDialogElement | null>(null);
+	let rollCallCancelEl = $state<HTMLButtonElement | null>(null);
+	let rollCallInvoker: HTMLElement | null = null;
+	let rollCallPending = $state(false);
+	let rollCallError = $state<string | null>(null);
 	let closeCancelEl = $state<HTMLButtonElement | null>(null);
 	/** Captured before the dialog mounts — showModal() moves focus, so
 	    document.activeElement is no longer the invoker by the time effects run. */
@@ -396,51 +359,9 @@
 	let closeDialogSucceeded = false;
 
 	// Stakes shown in the close-net dialog. isTerminalStatus takes one argument.
-	let openMissionCount = $derived($missions.filter((m) => m.status !== 'complete').length);
+	let openMissionCount = $derived($missions.filter((m) => !isMissionClosed(m.status)).length);
 	let openLocationCount = $derived($netAnnotations.filter((a) => !isTerminalStatus(a.status)).length);
 
-	// Status colors
-	const statusColors: Record<OperatorStatus, string> = {
-		available: '#22c55e',
-		assigned: '#3b82f6',
-		enroute: '#8b5cf6',
-		onscene: '#06b6d4',
-		brb: '#f59e0b',
-		missing: '#ef4444',
-		released: '#6b7280'
-	};
-
-	const trafficLabels: Record<TrafficType, string> = {
-		none: '',
-		routine: 'R',
-		priority: 'P',
-		welfare: 'W',
-		emergency: 'E'
-	};
-
-	const trafficColors: Record<string, string> = {
-		routine: '#22c55e',
-		priority: '#f59e0b',
-		welfare: '#3b82f6',
-		emergency: '#ef4444'
-	};
-
-	const eventIcons: Record<string, string> = {
-		net_opened: '📡',
-		net_closed: '🔒',
-		checkin: '📥',
-		checkout: '📤',
-		status_change: '🔄',
-		assignment: '📋',
-		mission_created: '🎯',
-		mission_updated: '✅',
-		rollcall: '📢',
-		note: '📝',
-		ncs_transfer: '🔀',
-		wx_alert: '🌩',
-		tailgate_call: '☎',
-		tailgate_role: '☎'
-	};
 
 	onMount(() => {
 		// Restore a mission draft saved by openW3WSettings before Settings
@@ -490,22 +411,6 @@
 			clearInterval(timerInterval);
 		};
 	});
-
-	function stalenessClass(lastHeard: string): string {
-		const ms = Date.now() - new Date(lastHeard).getTime();
-		const mins = ms / 60000;
-		if (mins > 30) return 'overdue';
-		if (mins > 20) return 'stale-amber';
-		if (mins > 10) return 'stale-yellow';
-		return '';
-	}
-
-	function stalenessLabel(lastHeard: string): string {
-		const ms = Date.now() - new Date(lastHeard).getTime();
-		const mins = Math.floor(ms / 60000);
-		if (mins > 30) return `${mins}m OVERDUE`;
-		return `${mins}m ago`;
-	}
 
 	// --- Actions ---
 
@@ -563,7 +468,7 @@
 	}
 
 	function getMissionTitles(): string[] {
-		return $missions.filter(m => m.status !== 'complete').map(m => m.title);
+		return $missions.filter(m => !isMissionClosed(m.status)).map(m => m.title);
 	}
 
 	function findCheckInByCallsign(callsign: string): NetCheckIn | undefined {
@@ -572,8 +477,8 @@
 
 	function findMissionByTitle(title: string): NetMission | undefined {
 		const lower = title.toLowerCase();
-		return $missions.find(m => m.title.toLowerCase() === lower && m.status !== 'complete')
-			|| $missions.find(m => m.title.toLowerCase().includes(lower) && m.status !== 'complete');
+		return $missions.find(m => m.title.toLowerCase() === lower && !isMissionClosed(m.status))
+			|| $missions.find(m => m.title.toLowerCase().includes(lower) && !isMissionClosed(m.status));
 	}
 
 	function getAnnotationLocation(name: string): { label: string; lat: number; lon: number } | null {
@@ -591,7 +496,7 @@
 	function updateParsedCommand() {
 		const cis = getCheckedInCallsigns();
 		cmdParsed = parseCommand(quickAddInput, cis);
-		cmdModeLabel = getModeIndicator(cmdParsed);
+		cmdModeLabel = getModeIndicator(cmdParsed, cis);
 
 		// Autocomplete context
 		const missionTitles = getMissionTitles();
@@ -700,8 +605,7 @@
 					// Dedup: highlight existing operator instead of creating duplicate
 					const existing = findCheckInByCallsign(parsed.callsign);
 					if (existing) {
-						highlightedCheckInId = existing.id;
-						setTimeout(() => { highlightedCheckInId = null; }, 2000);
+						void goToStation(existing);
 						pushCmdHistory(quickAddInput);
 						quickAddInput = '';
 						searchResults = [];
@@ -720,7 +624,7 @@
 					const ci = findCheckInByCallsign(parsed.callsign);
 					if (!ci) { showToast(`${parsed.callsign} not found in roster`, 'error'); break; }
 					await api.updateCheckIn($activeNet.id, ci.id, { status: parsed.status as OperatorStatus });
-					showToast(`${parsed.callsign} → ${parsed.status}`, 'success');
+					showToast(`${parsed.callsign} → ${statusLabel(parsed.status)}`, 'success');
 					break;
 				}
 				case 'checkout': {
@@ -753,8 +657,13 @@
 					if (!ci) { showToast(`${parsed.callsign} not found in roster`, 'error'); break; }
 					const mission = findMissionByTitle(parsed.missionTitle);
 					if (!mission) { showToast(`Mission "${parsed.missionTitle}" not found`, 'error'); break; }
-					await api.assignMission($activeNet.id, ci.id, mission.id);
-					showToast(`${parsed.callsign} assigned to ${mission.title}`, 'success');
+					// A failed or skipped assign keeps the typed command for a retry.
+					const r = await assignStation(mission, ci, { from: 'command' });
+					if (r?.status !== 'ok') {
+						if (r?.status === 'skipped') showToast(`${mission.title} or ${parsed.callsign} is busy. Try again.`, 'error', ROSTER_ERROR_TOAST_MS);
+						quickAddRef?.focus();
+						return;
+					}
 					break;
 				}
 				case 'location': {
@@ -982,44 +891,9 @@
 		return '';
 	}
 
-	const cmdModeColors: Record<string, string> = {
-		checkin: '#22c55e',
-		status: '#3b82f6',
-		checkout: '#6b7280',
-		note: '#f59e0b',
-		mission_create: '#8b5cf6',
-		mission_assign: '#8b5cf6',
-		location: '#06b6d4',
-	};
+	const cmdHint = $derived(getCmdHint(cmdParsed, cmdAutocomplete));
 
-	async function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus) {
-		if (!$activeNet) return;
-		try {
-			await api.updateCheckIn($activeNet.id, ci.id, { status: newStatus });
-		} catch (e) {
-			console.error('Status update failed:', e);
-		}
-	}
-
-	async function handleTrafficChange(ci: NetCheckIn, newTraffic: TrafficType) {
-		if (!$activeNet) return;
-		try {
-			await api.updateCheckIn($activeNet.id, ci.id, { traffic: newTraffic });
-		} catch (e) {
-			console.error('Traffic update failed:', e);
-		}
-	}
-
-	async function handleCategoryChange(ci: NetCheckIn, newCategory: StationCategory) {
-		if (!$activeNet) return;
-		try {
-			await api.updateCheckIn($activeNet.id, ci.id, { category: newCategory });
-		} catch (e) {
-			console.error('Category update failed:', e);
-		}
-	}
-
-	/** Check-in ids with a check-out or check-in request in flight. */
+	/** Check-in ids (and "pins") with a roster request in flight. */
 	let rosterBusy = $state<Set<string>>(new Set());
 	function setRosterBusy(id: string, on: boolean) {
 		const next = new Set(rosterBusy);
@@ -1028,12 +902,175 @@
 		rosterBusy = next;
 	}
 
+	let flashTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Replay the row's highlight flash (also used by the command bar's dedup). */
+	async function flashCheckIn(id: string) {
+		if (flashTimer) clearTimeout(flashTimer);
+		// Clear first so a second flash on the same row restarts the animation.
+		highlightedCheckInId = null;
+		await tick();
+		highlightedCheckInId = id;
+		flashTimer = setTimeout(() => { highlightedCheckInId = null; }, 2000);
+	}
+
+	/** Every roster write goes through this: busy row, error toast + revert, success flash (review F9). */
+	const rosterAction = createRosterAction({
+		isBusy: (k) => rosterBusy.has(k),
+		setBusy: setRosterBusy,
+		notify: (msg, kind, duration) => showToast(msg, kind, duration),
+		flash: (k) => {
+			const mid = missionIdFromKey(k);
+			if (mid) void flashMission(mid);
+			else if ($checkIns.some((c) => c.id === k)) void flashCheckIn(k);
+		},
+		announce
+	});
+
+	/** "N4MED (Medic 1)" or "N4MED", for toasts and spoken confirmations. */
+	function ciLabel(ci: NetCheckIn): string {
+		return ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign;
+	}
+
+	/** Put a native select back to the stored value after a skipped or failed write. */
+	function revertSelect(el: HTMLSelectElement | undefined, value: string) {
+		return el ? () => { el.value = value; } : undefined;
+	}
+
+	/** The status pill shows the stored value, so a failed change needs no revert: the toast says it didn't save. */
+	async function handleStatusChange(ci: NetCheckIn, newStatus: OperatorStatus, opts: { from?: 'roster' | 'missions' } = {}): Promise<boolean> {
+		const net = $activeNet;
+		if (!net || newStatus === ci.status) return false;
+		// The neighbour below (or above) takes focus if a filter hides the moved row.
+		const neighbourId = rowNeighbourId(ci.id);
+		const r = await rosterAction({
+			key: ci.id,
+			what: `change ${ci.callsign}'s status`,
+			run: () => api.updateCheckIn(net.id, ci.id, { status: newStatus }),
+			// The flash waits for the row to land in its new section (followStatus).
+			flash: false,
+			okAnnounce: `${ciLabel(ci)}: ${statusLabel(newStatus)}`
+		});
+		if (r.status !== 'ok') return false;
+		// From a mission's station list the row stays put (same mission, same
+		// station) and its pill keeps focus; the roster row follows by itself.
+		if (opts.from !== 'missions') startFollow({ id: ci.id, status: newStatus, neighbourId, checkout: false });
+		return true;
+	}
+
+	/** The row after (else before) this one on screen: it takes focus if the row leaves view. */
+	function rowNeighbourId(id: string): string | null {
+		const order = rosterRowOrder;
+		const at = order.findIndex((c) => c.id === id);
+		return (order[at + 1] ?? order[at - 1])?.id ?? null;
+	}
+
+	function startFollow(f: FollowStatus) {
+		followStatus = f;
+		if (followTimer) clearTimeout(followTimer);
+		// The new status arrives over the socket; if it never does, still confirm.
+		followTimer = setTimeout(() => {
+			if (followStatus?.id === f.id) {
+				followStatus = null;
+				void flashCheckIn(f.id);
+			}
+		}, 4000);
+	}
+
+	// ---- Keep your place after a status change (review F6) -------------------
+	// A status change can move the row to another section, which remounts it,
+	// so the row itself can't hold on to focus. When the new status lands:
+	// after tick(), focus the row's status pill, scroll it into view
+	// (block 'nearest', clear of the sticky command bar and section header)
+	// and flash it. If a filter (or the collapsed Checked out section) now
+	// hides it, say so and focus its neighbour. Focus only moves if the NCS
+	// hasn't moved on: it is on <body> (the row remounted) or still in the row.
+	type FollowStatus = { id: string; status: OperatorStatus; neighbourId: string | null; checkout: boolean };
+	let followStatus = $state<FollowStatus | null>(null);
+	let followTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function focusIsFree(rowId: string): boolean {
+		const a = document.activeElement;
+		if (!a || a === document.body) return true;
+		return a.closest<HTMLElement>('.operator-card')?.dataset.id === rowId;
+	}
+
+	$effect(() => {
+		const f = followStatus;
+		if (!f) return;
+		const ci = $checkIns.find((c) => c.id === f.id);
+		if (!ci || ci.status !== f.status) return;
+		followStatus = null;
+		if (followTimer) { clearTimeout(followTimer); followTimer = null; }
+		const filteredOut = !displayedCheckIns.some((c) => c.id === f.id);
+		const collapsed = f.checkout && !isGroupOpen('out');
+		void tick().then(() => {
+			const free = focusIsFree(f.id);
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
+			if (!filteredOut && !collapsed) {
+				const row = document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(f.id)}"]`);
+				// A checked-out row has no pill: its Check back in button holds the place.
+				const own =
+					row?.querySelector<HTMLElement>('button.rr-pill') ??
+					row?.querySelector<HTMLElement>('.rr-id') ??
+					row?.querySelector<HTMLElement>('button');
+				if (free) {
+					own?.focus({ preventScroll: true });
+					row?.scrollIntoView({ behavior, block: 'nearest' });
+				}
+				void flashCheckIn(f.id);
+				if (own || !free) return;
+			}
+			if (filteredOut || collapsed) {
+				announce(
+					filteredOut
+						? `${ciLabel(ci)} is now ${statusLabel(f.status)}. The filter (${filterDescription(rosterFilter)}) hides it.`
+						: `${ciLabel(ci)} checked out; in Checked out (collapsed).`
+				);
+			}
+			if (!free) return;
+			const next = f.neighbourId
+				? document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(f.neighbourId)}"]`)
+				: null;
+			const target = next?.querySelector<HTMLElement>('.rr-id') ?? quickAddRef;
+			target?.focus({ preventScroll: true });
+			next?.scrollIntoView({ behavior, block: 'nearest' });
+		});
+	});
+
+	function handleTrafficChange(ci: NetCheckIn, newTraffic: TrafficType, el?: HTMLSelectElement) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: ci.id,
+			what: `change ${ci.callsign}'s traffic`,
+			run: () => api.updateCheckIn(net.id, ci.id, { traffic: newTraffic }),
+			revert: revertSelect(el, ci.traffic || 'none'),
+			okAnnounce: newTraffic === 'none' ? `${ciLabel(ci)}: no traffic` : `${ciLabel(ci)}: ${trafficLabel(newTraffic)} traffic`
+		});
+	}
+
+	function handleCategoryChange(ci: NetCheckIn, newCategory: StationCategory, el?: HTMLSelectElement) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: ci.id,
+			what: `change ${ci.callsign}'s category`,
+			run: () => api.updateCheckIn(net.id, ci.id, { category: newCategory }),
+			revert: revertSelect(el, ci.category || 'general'),
+			okAnnounce: `${ciLabel(ci)}: ${stationCategoryMeta[newCategory]?.label ?? newCategory}`
+		});
+	}
+
 	async function handleCheckOut(ci: NetCheckIn) {
 		if (!$activeNet || rosterBusy.has(ci.id)) return;
 		const label = ci.tacticalCall ? `${ci.callsign} (${ci.tacticalCall})` : ci.callsign;
+		// Checked out usually starts collapsed, so the row leaves view: keep the place (review F6).
+		const neighbourId = rowNeighbourId(ci.id);
 		setRosterBusy(ci.id, true);
 		try {
 			await api.checkOut($activeNet.id, ci.id);
+			startFollow({ id: ci.id, status: 'released', neighbourId, checkout: true });
 			showToast(`${label} checked out.`, 'info', 8000, { label: 'Undo', run: () => void handleReCheckIn(ci) });
 		} catch (e) {
 			showToast(`Couldn't check ${ci.callsign} out: ${e instanceof Error ? e.message : 'try again'}`, 'error', 6000);
@@ -1056,24 +1093,33 @@
 		}
 	}
 
-	async function handlePinStation(callsign: string) {
-		if (!$activeNet) return;
-		try {
-			const n = await api.pinStation($activeNet.id, callsign);
-			activeNet.set(n);
-		} catch (e) {
-			console.error('Pin failed:', e);
-		}
+	/** The busy key for a station: its active check-in row, else the callsign. */
+	function pinKey(callsign: string): string {
+		return $checkIns.find((c) => c.callsign === callsign && c.status !== 'released')?.id ?? `pin:${callsign}`;
 	}
 
-	async function handleUnpinStation(callsign: string) {
-		if (!$activeNet) return;
-		try {
-			const n = await api.unpinStation($activeNet.id, callsign);
-			activeNet.set(n);
-		} catch (e) {
-			console.error('Unpin failed:', e);
-		}
+	function handlePinStation(callsign: string) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: pinKey(callsign),
+			what: `pin ${callsign}`,
+			run: () => api.pinStation(net.id, callsign),
+			onSuccess: (n) => activeNet.set(n),
+			okAnnounce: `${callsign} pinned to the strip`
+		});
+	}
+
+	function handleUnpinStation(callsign: string) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: pinKey(callsign),
+			what: `unpin ${callsign}`,
+			run: () => api.unpinStation(net.id, callsign),
+			onSuccess: (n) => activeNet.set(n),
+			okAnnounce: `${callsign} unpinned`
+		});
 	}
 
 	let dragPinCallsign = $state<string | null>(null);
@@ -1103,41 +1149,222 @@
 		pins.splice(fromIdx, 1);
 		pins.splice(toIdx, 0, dragPinCallsign);
 
-		try {
-			const n = await api.reorderPins($activeNet.id, pins);
-			activeNet.set(n);
-		} catch (e) {
-			console.error('Reorder pins failed:', e);
-		}
 		dragPinCallsign = null;
+		const netId = $activeNet.id;
+		await rosterAction({
+			key: 'pins',
+			what: 'reorder the pinned stations',
+			flash: false,
+			run: () => api.reorderPins(netId, pins),
+			onSuccess: (n) => activeNet.set(n),
+			okAnnounce: 'Pinned stations reordered'
+		});
 	}
 
-	function scrollToOperator(callsign: string) {
-		const el = document.querySelector(`[data-callsign="${callsign}"]`);
-		if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+	/**
+	 * Take the NCS to a station's row (pin chip, command-bar "Find", a station
+	 * name in a mission: review M21): clear the filter if it hides the row,
+	 * open its section if it is collapsed, scroll it in below the sticky
+	 * command bar and flash it. Rows carry scroll-margin-top for the sticky
+	 * bar. `focus` puts focus on the row's name (the mission jump; the command
+	 * bar keeps its own focus).
+	 */
+	async function goToStation(ci: NetCheckIn, opts: { focus?: boolean } = {}) {
+		if (currentTab !== 'roster') currentTab = 'roster';
+		const group = rosterGroupOf(ci, rosterSortNow($ageClock, sortHeldAt), $weatherCheckInIds.has(ci.id));
+		const jump = stationJump(ci, rosterFilter, $ageClock, attentionIds, group, isGroupOpen(group));
+		if (jump.clearFilter) {
+			rosterFilter = NO_FILTER;
+			announce(`Filter cleared to show ${ci.callsign}`);
+		}
+		if (jump.openGroup) setGroupOpen(jump.openGroup, true, false);
+		await tick();
+		const el = document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(ci.id)}"]`);
+		if (el) {
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			if (opts.focus) el.querySelector<HTMLElement>('.rr-id')?.focus({ preventScroll: true });
+			el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+		}
+		void flashCheckIn(ci.id);
+	}
+
+	/**
+	 * Take the NCS to a mission (its name on a roster row, a SitBoard row:
+	 * review M21): the Missions tab, its group opened if collapsed (Closed,
+	 * for now only), the mission expanded, scrolled in, flashed, and focus on
+	 * its title.
+	 */
+	async function goToMission(id: string) {
+		const m = $missions.find((x) => x.id === id);
+		if (currentTab !== 'missions') currentTab = 'missions';
+		if (!m) {
+			showToast('That mission is no longer in this net', 'error');
+			return;
+		}
+		const hasDraft = noteMissionId !== null && noteContent.trim() !== '';
+		const jump = missionJump(m, missionStationCount(m.id), missionOpen, isMissionGroupOpen, hasDraft);
+		if (jump.keepDraftOf) {
+			// The jump may come from another tab, where the NCS can't see the
+			// composer close: keep the text and say where it is.
+			const draftOf = jump.keepDraftOf;
+			missionNoteDrafts.set(draftOf, { content: noteContent, category: noteCategory, severity: noteSeverity });
+			const title = $missions.find((x) => x.id === draftOf)?.title ?? 'the other mission';
+			showToast(`Note draft kept on ${title}`, 'info', 6000, {
+				label: 'Reopen',
+				run: () => void goToMission(draftOf).then(() => setMissionOpen({ id: draftOf, section: 'note' }))
+			});
+		}
+		if (jump.openGroup) setMissionGroupOpen(jump.openGroup, true, false);
+		setMissionOpen(jump.open);
+		await tick();
+		const card = missionCardEl(m.id);
+		if (card) {
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			revealMissionCard(card, card.querySelector<HTMLElement>('.mc-title'), reduce ? 'auto' : 'smooth')?.focus({ preventScroll: true });
+		}
+		void flashMission(m.id);
 	}
 
 	function isPinned(callsign: string): boolean {
 		return $activeNet?.pinnedStations?.includes(callsign) ?? false;
 	}
 
-	async function handleRollCall() {
-		if (!$activeNet) return;
+	// ---- Roll call (review F8) -----------------------------------------------
+	// Starting a roll call marks nobody missed: every station is "awaiting"
+	// (amber) until it answers. Misses are counted when the roll call is
+	// closed, or when a new one replaces it, which asks first.
+	let rollCallIsOpen = $derived(rollCallOpen($activeNet));
+	let rollCallAwaiting = $derived(awaitingIds($activeNet, $checkIns));
+	let rollCallNow = $derived(rollCallProgress($activeNet, $checkIns));
+
+	/** Keep the net we hold in step with a roll-call response (the WebSocket echo follows). */
+	function adoptNet(n: Net) {
+		if ($activeNet && n && n.id === $activeNet.id) activeNet.set(n);
+	}
+
+	function handleRollCall() {
+		if (!$activeNet || rollCallPending) return;
+		if (rollCallIsOpen) {
+			openRollCallDialog();
+			return;
+		}
+		void startRollCall(false);
+	}
+
+	async function startRollCall(force: boolean) {
+		const net = $activeNet;
+		if (!net || rollCallPending) return;
+		const before = rollCallNow;
+		rollCallPending = true;
+		rollCallError = null;
 		try {
-			await api.initiateRollCall($activeNet.id);
+			const n = await api.startRollCall(net.id, force);
+			adoptNet(n);
+			const awaited = $activeCheckIns.length;
+			const started = `Roll call started: ${awaited} station${awaited === 1 ? '' : 's'} awaiting.`;
+			showToast(force && before ? `${rollCallClosedText(before)} ${started}` : started, 'info');
+			showRollCallDialog = false;
 		} catch (e) {
-			console.error('Roll call failed:', e);
+			if (e instanceof ApiError && e.status === 409 && e.body.code === 'rollcall_open') {
+				// Someone else started one first: ask, as for our own.
+				openRollCallDialog();
+			} else if (showRollCallDialog) {
+				rollCallError = actionErrorMessage('start the roll call', e);
+			} else {
+				showToast(actionErrorMessage('start the roll call', e), 'error', ROSTER_ERROR_TOAST_MS);
+			}
+		} finally {
+			rollCallPending = false;
 		}
 	}
 
-	async function handleRollCallResponse(ci: NetCheckIn) {
-		if (!$activeNet) return;
+	async function closeRollCall() {
+		const net = $activeNet;
+		if (!net || rollCallPending) return;
+		const before = rollCallNow;
+		rollCallPending = true;
 		try {
-			await api.recordRollCallResponse($activeNet.id, ci.id);
+			const n = await api.closeRollCall(net.id);
+			adoptNet(n);
+			const msg = before ? rollCallClosedText(before) : 'Roll call closed.';
+			showToast(msg, 'info');
+			announce(msg);
+			// The progress line (and its Close button) unmounts: hold the place on Roll call.
+			await tick();
+			const a = document.activeElement;
+			if (!a || a === document.body) document.querySelector<HTMLElement>('.rc-btn')?.focus();
 		} catch (e) {
-			console.error('Roll call response failed:', e);
+			showToast(actionErrorMessage('close the roll call', e), 'error', ROSTER_ERROR_TOAST_MS);
+		} finally {
+			rollCallPending = false;
 		}
 	}
+
+	function openRollCallDialog() {
+		rollCallError = null;
+		rollCallInvoker = document.activeElement as HTMLElement | null;
+		closePopovers();
+		showRollCallDialog = true;
+	}
+
+	function cancelRollCallDialog() {
+		if (rollCallPending) return;
+		showRollCallDialog = false;
+	}
+
+	// Cancel takes initial focus; focus goes back to the invoker on close.
+	$effect(() => {
+		if (!rollCallDialogEl) return;
+		rollCallCancelEl?.focus();
+		return () => {
+			const back = rollCallInvoker;
+			rollCallInvoker = null;
+			if (back?.isConnected) back.focus();
+		};
+	});
+
+	function handleRollCallResponse(ci: NetCheckIn) {
+		const net = $activeNet;
+		if (!net) return;
+		// During a roll call the NCS answers row after row: the next station
+		// still awaited (in screen order) is where focus goes once this
+		// row's Responded button is gone.
+		const order = rosterRowOrder.map((c) => c.id);
+		const at = order.indexOf(ci.id);
+		const nextId = [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0))]
+			.find((id) => id !== ci.id && rollCallAwaiting.has(id)) ?? null;
+		return rosterAction({
+			key: ci.id,
+			what: `record ${ci.callsign}'s roll-call response`,
+			run: () => api.recordRollCallResponse(net.id, ci.id),
+			okAnnounce: rollCallNow
+				? `${ciLabel(ci)} answered. ${rollCallNow.answered + (rollCallAwaiting.has(ci.id) ? 1 : 0)} of ${rollCallNow.total} answered`
+				: `${ciLabel(ci)} responded to roll call`,
+			onSuccess: () => { followAnswer = { id: ci.id, nextId }; }
+		});
+	}
+
+	// After a Responded press, once the row no longer offers the button (the
+	// WebSocket echo), keep the keyboard place: the next awaited row's
+	// Responded button, or this row's status pill.
+	let followAnswer = $state<{ id: string; nextId: string | null } | null>(null);
+	$effect(() => {
+		const f = followAnswer;
+		if (!f) return;
+		const ci = $checkIns.find((c) => c.id === f.id);
+		if (!ci || ci.rollCallPending || ci.missedRollCalls > 0) return;
+		followAnswer = null;
+		void tick().then(() => {
+			if (!focusIsFree(f.id)) return;
+			const rowOf = (id: string) => document.querySelector<HTMLElement>(`.operator-card[data-id="${CSS.escape(id)}"]`);
+			const next = f.nextId ? rowOf(f.nextId)?.querySelector<HTMLElement>('.rr-responded') : null;
+			const target = next ?? rowOf(f.id)?.querySelector<HTMLElement>('button.rr-pill') ?? null;
+			if (!target) return;
+			target.focus({ preventScroll: true });
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			target.closest('.operator-card')?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
+		});
+	});
 
 	function requestCloseNet() {
 		if (!$activeNet) return;
@@ -1176,47 +1403,17 @@
 
 	// --- Popovers -------------------------------------------------------------
 
-	/**
-	 * Promote a fixed-position overlay into the top layer.
-	 *
-	 * Every shell this panel renders in is transformed — SidePanel is
-	 * `translateX(0)` when open, BottomSheet carries an inline `translateY` —
-	 * and any transform other than `none` makes that ancestor the containing
-	 * block for `position: fixed` descendants. Coordinates from
-	 * getBoundingClientRect() are viewport coordinates, so the menus landed
-	 * hundreds of pixels away (measured: a menu anchored to a chip at x=856
-	 * rendered at x=1609 in a 1280px viewport, entirely off-screen).
-	 *
-	 * The top layer has no containing-block ancestor, so `fixed` resolves
-	 * against the viewport again. The attribute is set here rather than in the
-	 * markup deliberately: `[popover]` is `display: none` until shown, so on an
-	 * engine without the API the element must never receive the attribute at
-	 * all, or it would vanish instead of merely being mispositioned.
-	 */
-	function topLayer(node: HTMLElement) {
-		if (typeof node.showPopover !== 'function') return;
-		try {
-			node.setAttribute('popover', 'manual');
-			node.showPopover();
-		} catch {
-			node.removeAttribute('popover');
-		}
-		return {
-			destroy() {
-				try {
-					if (node.isConnected) node.hidePopover();
-				} catch {
-					/* already closed by the engine */
-				}
-			}
-		};
-	}
-
 	function openPopover(anchor: HTMLElement | null, align: 'left' | 'right') {
 		if (!anchor) return;
 		const r = anchor.getBoundingClientRect();
 		popTop = r.bottom + 6;
-		popLeft = align === 'left' ? r.left : Math.max(8, r.right - 240);
+		popLeft = popoverLeft(r, align, window.innerWidth);
+		// Once the menu is drawn, place it by its real width so it sits
+		// against its anchor rather than where the widest menu would.
+		void tick().then(() => {
+			const menu = document.querySelector<HTMLElement>('.pop-menu');
+			if (menu) popLeft = popoverLeft(r, align, window.innerWidth, menu.offsetWidth);
+		});
 	}
 
 	function closePopovers() {
@@ -1280,64 +1477,10 @@
 		}
 	});
 
-	/**
-	 * The WAI-ARIA menu keyboard contract for a `.pop-menu`, which declares
-	 * role="menu": focus lands on the first item when the menu opens, Up/Down
-	 * move between items and wrap, Home/End jump to the ends, and only the
-	 * active item is tabbable (roving tabindex) so Tab leaves the menu rather
-	 * than walking it. Escape and outside-press dismissal stay with the panel's
-	 * own handlers, which also return focus to the invoking control.
-	 */
-	function menuNav(node: HTMLElement) {
-		const items = () =>
-			Array.from(node.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'));
-
-		function activate(index: number) {
-			const list = items();
-			if (list.length === 0) return;
-			const i = ((index % list.length) + list.length) % list.length;
-			list.forEach((el, n) => el.setAttribute('tabindex', n === i ? '0' : '-1'));
-			list[i].focus();
-		}
-
-		function onKeydown(e: KeyboardEvent) {
-			const list = items();
-			if (list.length === 0) return;
-			const cur = list.indexOf(document.activeElement as HTMLElement);
-			switch (e.key) {
-				case 'ArrowDown':
-					e.preventDefault();
-					activate(cur + 1);
-					break;
-				case 'ArrowUp':
-					// From outside the item list, Up enters at the end.
-					e.preventDefault();
-					activate(cur < 0 ? -1 : cur - 1);
-					break;
-				case 'Home':
-					e.preventDefault();
-					activate(0);
-					break;
-				case 'End':
-					e.preventDefault();
-					activate(list.length - 1);
-					break;
-			}
-		}
-
-		node.addEventListener('keydown', onKeydown);
-		activate(0);
-		return {
-			destroy() {
-				node.removeEventListener('keydown', onKeydown);
-			}
-		};
-	}
-
 	function handleWindowKeydown(e: KeyboardEvent) {
 		// The close-net dialog is a native modal: the UA closes it on Escape and
 		// traps Tab inside it, so there is nothing to do here.
-		if (showCloseDialog) return;
+		if (showCloseDialog || showRollCallDialog) return;
 		if ((lifecycleOpen || moreOpen) && e.key === 'Escape') {
 			e.preventDefault();
 			const back = lifecycleOpen ? stateChipEl : moreBtnEl;
@@ -1368,12 +1511,53 @@
 		};
 	});
 
-	// Open the form — focuses the title input once it mounts.
+	// More opened: with no title yet the title takes focus, else the form's
+	// first field, the location.
 	$effect(() => {
 		if (showMissionForm) {
-			queueMicrotask(() => titleEl?.focus());
+			queueMicrotask(() => (newMissionTitle.trim() ? locFieldTriggerEl : titleEl)?.focus());
 		}
 	});
+
+	/** What the folded More form holds beyond the title (shown on More). */
+	let missionExtras = $derived(
+		missionDraftExtras({
+			priority: newMissionPriority,
+			location: missionLocLabel || (missionLocLat != null ? 'point' : ''),
+			description: newMissionDesc,
+			assignees: newMissionAssigneeIds.length,
+			links: selectedAnnotationIds.length
+		})
+	);
+
+	/** More folds and unfolds the form; its fields are kept (Cancel clears them). */
+	function toggleMissionMore() {
+		if (showMissionForm) {
+			showMissionForm = false;
+			locOpen = false;
+			titleEl?.focus();
+		} else {
+			openNewMissionForm();
+		}
+	}
+
+	/** The quick-create bar: Enter creates; Escape clears what is typed (and
+	 *  the folded form), and only reaches the panel when there is nothing to clear. */
+	function onQuickCreateKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' && !e.isComposing) {
+			e.preventDefault();
+			void handleCreateMission();
+		} else if (e.key === 'Escape' && pickingOnMap) {
+			// Map.svelte owns Escape during a map pick (see onFormKeydown): let it
+			// through so the pick is cancelled, and keep the draft.
+			return;
+		} else if (e.key === 'Escape' && (newMissionTitle || showMissionForm || missionExtras > 0 || formError)) {
+			e.preventDefault();
+			e.stopPropagation();
+			cancelMissionForm();
+			titleEl?.focus();
+		}
+	}
 
 	// Consume map-clicked coordinates into the location field (mirrors
 	// LocationManager's mapClickedCoords effect).
@@ -1823,17 +2007,6 @@
 		queueMicrotask(() => locFieldTriggerEl?.focus());
 	}
 
-	/** Pull the "near X" fragment out of a "<code> · near X" stored location
-	 * string — same separator as w3wSuffix, generalized for the mission-card
-	 * geocode treatment since Plus Code/MGRS labels don't start with '///'. */
-	function geocodeNearSuffix(location: string): string | null {
-		const marker = ' · near ';
-		const idx = location.indexOf(marker);
-		if (idx === -1) return null;
-		const suffix = location.slice(idx + marker.length).trim();
-		return suffix || null;
-	}
-
 	// Lazily resolve the ///words for whatever location is currently chosen,
 	// module cache first. Silent on failure — a reverse lookup is a
 	// convenience; failing loudly would be noise during an incident.
@@ -2008,7 +2181,8 @@
 		locCoordLat = '';
 		locCoordLon = '';
 		locCoordError = '';
-		detailsOpen = false;
+		formStationsOpen = false;
+		formLinksOpen = false;
 		formError = '';
 		pickingOnMap = false;
 		resetW3WSuggestState();
@@ -2025,10 +2199,13 @@
 		onClearMissionDraft?.();
 	}
 
+	const MISSION_TITLE_ERROR = 'Type a title for the mission';
+
 	async function handleCreateMission() {
 		if (!$activeNet) return;
+		if (missionSubmitting) return;
 		if (!newMissionTitle.trim()) {
-			formError = 'Mission title is required';
+			formError = MISSION_TITLE_ERROR;
 			titleEl?.focus();
 			return;
 		}
@@ -2070,8 +2247,8 @@
 				assignedCount === 0
 					? ''
 					: assignedCount === 1
-						? ' — 1 operator assigned'
-						: ` — ${assignedCount} operators assigned`;
+						? ' — 1 station assigned'
+						: ` — ${assignedCount} stations assigned`;
 			showToast(
 				(w3wToastWords ? `Mission created at ${formatWords(w3wToastWords)}` : `Mission created: ${mission.title}`) + opPart,
 				'success'
@@ -2089,9 +2266,9 @@
 			if (failed > 0) {
 				showToast(`Mission created — ${failed} annotation link(s) failed`, 'error', 5000);
 			}
-			if (recentlyChangedTimer) clearTimeout(recentlyChangedTimer);
-			recentlyChangedMissionId = mission.id;
-			recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
+			// Focus lands on the new row's Assign (its title if it already has
+			// stations), scrolled into view and flashed, once it arrives (M20).
+			followMission(mission.id, () => true, 'assign', { neighbourId: null, from: titleEl ?? null });
 		} catch (e) {
 			console.error('Create mission failed:', e);
 			formError = 'Could not create mission — check the connection and try again';
@@ -2101,77 +2278,379 @@
 		}
 	}
 
-	async function handleMissionStatusChange(m: NetMission, status: string) {
-		if (!$activeNet) return;
-		try {
-			await api.updateMission($activeNet.id, m.id, { status: status as any });
-			// Flash the card so the user can follow it after reorder.
-			if (recentlyChangedTimer) clearTimeout(recentlyChangedTimer);
-			recentlyChangedMissionId = m.id;
-			recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
-		} catch (e) {
-			console.error('Mission update failed:', e);
+	// Mission writes go through rosterAction too (busy, error toast), keyed
+	// missionKey(id) so they never block a station row; an assignment holds
+	// both rows. The card's own flash (recentlyChangedMissionId) is the
+	// mission row's flash.
+	async function flashMission(id: string) {
+		if (recentlyChangedTimer) clearTimeout(recentlyChangedTimer);
+		// Clear first so a second flash on the same card restarts the animation.
+		recentlyChangedMissionId = null;
+		await tick();
+		recentlyChangedMissionId = id;
+		recentlyChangedTimer = setTimeout(() => { recentlyChangedMissionId = null; }, 2000);
+	}
+
+	// ---- Keep your place on the Missions tab (review M12) --------------------
+	// A status change or a first/last station moves the card (the list groups
+	// by what the mission needs), and the button that was pressed is gone, so focus drops to
+	// <body>. When the mission reaches the state the write was after (or 4 s
+	// pass), focus the card's own control, scroll it into view and flash it,
+	// the roster's F6 treatment. If it now sits in a collapsed group (Closed),
+	// say so and focus the card that was next to it. A mission that closed is not followed
+	// into Closed: focus stays with the open work, on the card that was next
+	// to it (its toast has the Undo). A neighbour gets focus on its title,
+	// never on a status or action button, so a repeated Enter can't close a
+	// second mission. Focus only moves if the NCS hasn't moved on: it is on <body>
+	// or still inside the card.
+	// 'pick' lands on the picked station's row in the open station picker
+	// (the picker stays open between picks, M18), so the next pick is one
+	// arrow key away even when the row moved group and remounted.
+	// 'priority' / 'more' land on the expanded row's priority select or the
+	// ⋯ button after a priority change (M16).
+	type MissionFocus = 'status' | 'assign' | 'priority' | 'more' | { pick: string };
+	// `from`: the control outside the row the write came from (the quick-create
+	// input). Focus may move off it, as it may off <body>.
+	// `reclaim`: a row whose title focus was parked on by an earlier landing
+	// (the neighbour a close moved to). Undo takes focus back from that title,
+	// or from the toast that carried the Undo, to the restored row.
+	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean; from?: HTMLElement | null; reclaim?: string | null };
+	let missionFollow = $state<MissionFollow | null>(null);
+	let missionFollowTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/**
+	 * `neighbourId` should be taken before the write: by the time it answers,
+	 * the socket may already have moved or hidden the card.
+	 */
+	function followMission(
+		id: string,
+		until: (m: NetMission) => boolean,
+		focus: MissionFocus,
+		opts: { leave?: boolean; neighbourId?: string | null; from?: HTMLElement | null; reclaim?: string | null } = {}
+	) {
+		const neighbourId = opts.neighbourId !== undefined ? opts.neighbourId : missionLandingNeighbour(visibleMissions, id);
+		const f: MissionFollow = { id, until, focus, neighbourId, leave: opts.leave ?? false, from: opts.from, reclaim: opts.reclaim };
+		missionFollow = f;
+		if (missionFollowTimer) clearTimeout(missionFollowTimer);
+		// The change arrives over the socket; if it never does, still land.
+		missionFollowTimer = setTimeout(() => { if (missionFollow === f) landMission(f); }, 4000);
+	}
+
+	$effect(() => {
+		const f = missionFollow;
+		if (!f) return;
+		const m = $missions.find((x) => x.id === f.id);
+		if (m && f.until(m)) landMission(f);
+	});
+
+	function missionCardEl(id: string): HTMLElement | null {
+		return document.querySelector<HTMLElement>(`.mission-card[data-mission-id="${CSS.escape(id)}"]`);
+	}
+
+	/**
+	 * Bring a landed card into view and say which control to focus. A card
+	 * taller than the list (a phone, until the compact row lands) can't fit:
+	 * its top is aligned under the sticky header so the title, pill and
+	 * priority show, and if the asked-for control would then be below the
+	 * fold the row's title takes focus instead, so the NCS sees which mission
+	 * moved and focus is never under the header (WCAG 2.4.11). Chrome's
+	 * 'nearest' counts a control under the sticky header as visible, so it
+	 * can't be trusted to clear it.
+	 */
+	function revealMissionCard(card: HTMLElement, target: HTMLElement | null, behavior: ScrollBehavior): HTMLElement | null {
+		const port = card.closest<HTMLElement>('.tab-content');
+		if (!port || card.offsetHeight <= port.clientHeight) {
+			// 'nearest' leaves a row whose top is under the sticky group header
+			// alone (Chrome counts the border box as visible and ignores the
+			// row's scroll-margin), so a row tucked under it is aligned to the top.
+			const under = port && card.getBoundingClientRect().top < port.getBoundingClientRect().top + (parseFloat(getComputedStyle(card).scrollMarginTop) || 0);
+			card.scrollIntoView({ behavior, block: under ? 'start' : 'nearest' });
+			return target;
 		}
+		card.scrollIntoView({ behavior, block: 'start' });
+		if (!target || target === card) return target;
+		const pr = port.getBoundingClientRect();
+		const cr = card.getBoundingClientRect();
+		const tr = target.getBoundingClientRect();
+		const margin = parseFloat(getComputedStyle(card).scrollMarginTop) || 0;
+		// Where the control's bottom lands once the card is aligned to the top.
+		if (pr.top + margin + (tr.bottom - cr.top) <= pr.bottom) return target;
+		return card.querySelector<HTMLElement>('.mc-title') ?? card;
 	}
 
-	// Assignment is ONE operation, addressable from either object. The mission
-	// card and the roster card both land here.
-	async function assignOperator(missionId: string, ciId: string) {
-		if (!$activeNet) return;
-		try {
-			await api.assignMissionOperator($activeNet.id, missionId, ciId);
-			assigningMissionId = null;
-			assigningCheckInId = null;
-		} catch (e) {
-			console.error('Assign failed:', e);
-			showToast('Assign failed — check the connection', 'error', 5000);
+	/**
+	 * The row's own control for this kind of change: its status pill after a
+	 * status change (MissionCard wraps it in [data-mission-focus="status"]);
+	 * its Assign after an assign or unassign (line 2's while it needs a
+	 * station, else the expanded region's). Else its title, else the row.
+	 */
+	function missionFocusTarget(card: HTMLElement | null, focus: MissionFocus): HTMLElement | null {
+		if (!card) return null;
+		if (typeof focus === 'object') {
+			// Where the NCS was in the picker (they may have arrowed on while the
+			// pick was in flight), else the picked row.
+			const pf = pickerFocus;
+			const at = pf && pf.missionId === card.dataset.missionId ? pf.checkInId : focus.pick;
+			const opt =
+				card.querySelector<HTMLElement>(`.mc-x-editor [role="option"][data-id="${CSS.escape(at)}"]`) ??
+				card.querySelector<HTMLElement>(`.mc-x-editor [role="option"][data-id="${CSS.escape(focus.pick)}"]`);
+			if (opt) return opt;
+			focus = 'assign';
 		}
+		const el = card.querySelector<HTMLElement>(`[data-mission-focus="${focus}"]`);
+		const target = el && !el.matches('button, select') ? el.querySelector<HTMLElement>('button, select') : el;
+		return target ?? card.querySelector<HTMLElement>('.mc-title') ?? card;
 	}
 
-	async function unassignOperator(missionId: string, ciId: string) {
-		if (!$activeNet) return;
-		try {
-			await api.unassignMissionOperator($activeNet.id, missionId, ciId);
-		} catch (e) {
-			console.error('Unassign failed:', e);
-			showToast('Unassign failed — check the connection', 'error', 5000);
+	function landMission(f: MissionFollow) {
+		missionFollow = null;
+		if (missionFollowTimer) { clearTimeout(missionFollowTimer); missionFollowTimer = null; }
+		if (currentTab !== 'missions') return;
+		void tick().then(() => {
+			const a = document.activeElement;
+			const card = missionCardEl(f.id);
+			const parked = f.reclaim != null && a instanceof HTMLElement &&
+				(a.closest('.toast-container') != null || a === missionCardEl(f.reclaim)?.querySelector('.mc-title'));
+			const free = !a || a === document.body || (card != null && card.contains(a)) || (f.from != null && a === f.from) || parked;
+			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
+			if (card && !f.leave) {
+				if (free) {
+					const target = missionFocusTarget(card, f.focus);
+					if (typeof f.focus === 'object' && target?.matches('[role="option"]')) {
+						// Picking in an open picker: focus only comes back to the
+						// picked row if the move remounted the picker (focus fell to
+						// <body>); if the NCS has already arrowed on, leave it there.
+						const inPicker = a instanceof HTMLElement && a.closest('.mc-x-editor') && card.contains(a);
+						if (!inPicker) {
+							target.focus({ preventScroll: true });
+							target.scrollIntoView({ behavior, block: 'nearest' });
+						}
+					} else if ((f.focus === 'priority' || f.focus === 'more') && target && target !== card && !target.matches('.mc-title')) {
+						// Escalating from the row's own control (M16): focus stays on it.
+						// A row taller than the list (a phone) would hand focus to its
+						// title, and the next arrow key would no longer change the
+						// priority; keep the control and centre it instead, clear of
+						// the sticky header.
+						const shown = revealMissionCard(card, target, behavior);
+						if (shown !== target) target.scrollIntoView({ behavior, block: 'center' });
+						if (a !== target) target.focus({ preventScroll: true });
+					} else {
+						revealMissionCard(card, target, behavior)?.focus({ preventScroll: true });
+					}
+				}
+				void flashMission(f.id);
+				return;
+			}
+			const m = $missions.find((x) => x.id === f.id);
+			// A close is already said by its toast; only a hidden card needs saying.
+			if (m && !card) announce(`${m.title} is now ${missionStatusMeta(m.status).label}, under Closed.`);
+			if (!free) return;
+			const next = f.neighbourId ? missionCardEl(f.neighbourId) : null;
+			if (!next) return;
+			// Its title: a real control (Up / Down go on through the list),
+			// and Enter there only expands, so it can't close a second mission.
+			const title = next.querySelector<HTMLElement>('.mc-title') ?? next;
+			revealMissionCard(next, title, behavior)?.focus({ preventScroll: true });
+		});
+	}
+
+	/**
+	 * Status from the Missions tab. Closing (Done or Cancelled) releases the
+	 * stations and says how many, with an Undo that puts the status and the
+	 * stations back (owner decisions Q2, Q4).
+	 */
+	function handleMissionStatusChange(m: NetMission, status: NetMission['status']) {
+		const net = $activeNet;
+		if (!net || status === m.status) return;
+		const prior = m.status;
+		const closing = isMissionClosed(status) && !isMissionClosed(prior);
+		const neighbourId = missionLandingNeighbour(visibleMissions, m.id);
+		return rosterAction({
+			key: missionKey(m.id),
+			what: `mark "${m.title}" ${missionStatusMeta(status).label}`,
+			run: () => api.updateMission(net.id, m.id, { status }),
+			// The flash waits for the card to land (followMission).
+			flash: false,
+			// Closing says it in the toast; any other move is only announced.
+			okAnnounce: closing ? undefined : `${m.title}: ${missionStatusMeta(status).label}`,
+			onSuccess: (res) => {
+				const landed = res.status ?? status;
+				followMission(m.id, (x) => x.status === landed, 'status', { leave: closing, neighbourId });
+				if (!closing) return;
+				const released = res.released ?? [];
+				showToast(missionCloseMessage(m.title, status, res.releasedCount ?? 0), 'success', 8000, {
+					label: 'Undo',
+					run: () => void undoMissionClose(m, prior, released, neighbourId)
+				});
+			}
+		});
+	}
+
+	/**
+	 * Undo a Done or Cancel: reopen, put the stations back, restore their
+	 * statuses. Planned when Undo is pressed, from the roster as it is then,
+	 * so a station someone has moved since keeps its new status.
+	 */
+	function undoMissionClose(m: NetMission, prior: NetMission['status'], released: ReleasedStation[], neighbourId: string | null = null): Promise<unknown> | undefined {
+		const net = $activeNet;
+		if (!net) return;
+		const title = m.title;
+		const plan = closeUndoPlan(m.id, prior, released, $checkIns);
+		return undoOrSayBusy(title, (): unknown => undoMissionClose(m, prior, released, neighbourId), {
+			key: [missionKey(plan.missionId), ...plan.assign],
+			what: `reopen "${title}"`,
+			run: () =>
+				runCloseUndo(plan, {
+					setMissionStatus: (st) => api.updateMission(net.id, plan.missionId, { status: st }),
+					assign: (ciId) => api.assignMissionOperator(net.id, plan.missionId, ciId),
+					setStationStatus: (ciId, st) => api.updateCheckIn(net.id, ciId, { status: st })
+				}),
+			flash: false,
+			onSuccess: (res) => {
+				showToast(
+					closeUndoMessage(title, res.restored, res.failed.length, plan.gone.length),
+					res.failed.length > 0 ? 'error' : 'success',
+					res.failed.length > 0 ? ROSTER_ERROR_TOAST_MS : 3000
+				);
+				// Back to the restored row's pill, even from the neighbour the
+				// close parked focus on.
+				followMission(plan.missionId, (x) => !isMissionClosed(x.status), 'status', { reclaim: neighbourId });
+			}
+		});
+	}
+
+	/**
+	 * Run an Undo through rosterAction, and say so when it is skipped because
+	 * a row it needs is busy: the toast with the Undo is gone by then, so a
+	 * silent skip would lose it. The busy toast offers the Undo again.
+	 */
+	async function undoOrSayBusy<T>(title: string, again: () => unknown, spec: RosterActionSpec<T>) {
+		const r = await rosterAction(spec);
+		if (r.status === 'skipped') {
+			showToast(undoBusyMessage(title), 'error', ROSTER_ERROR_TOAST_MS, { label: 'Undo', run: () => void again() });
 		}
+		return r;
 	}
 
-	// Roster-side wrapper: the chip strip is keyed by (checkIn, mission).
-	const handleUnassignMission = (ciId: string, missionId: string) => unassignOperator(missionId, ciId);
-
-	function toggleDeviceList(ciId: string) {
-		expandedDeviceId = expandedDeviceId === ciId ? null : ciId;
-		addDeviceCallsign = '';
+	// Assignment is ONE operation, addressable from either object: the
+	// mission card, the roster row and the command bar all land here, through
+	// rosterAction keyed by the mission and the station (review M19).
+	function assignStation(m: NetMission, ci: NetCheckIn, opts: { from: 'missions' | 'roster' | 'command'; pick?: boolean }) {
+		const net = $activeNet;
+		if (!net) return;
+		const label = missionStationLabel(ci, $rideMode);
+		const neighbourId = missionLandingNeighbour(visibleMissions, m.id);
+		return rosterAction({
+			key: assignKeys(m.id, ci.id),
+			what: `assign ${ci.callsign} to ${m.title}`,
+			run: () => api.assignMissionOperator(net.id, m.id, ci.id),
+			// The mission card flashes when it lands (followMission).
+			flash: opts.from !== 'missions',
+			ok: opts.from === 'command' ? `${label} assigned to ${m.title}` : undefined,
+			okAnnounce: `${label} assigned to ${m.title}`,
+			onSuccess: () => {
+				if (opts.from === 'missions') {
+					// From the picker it stays open for the next pick (M18); from
+					// anywhere else the editor folds back to the details.
+					if (!opts.pick && missionOpen?.id === m.id && missionOpen.section === 'assign') missionOpen = { id: m.id, section: 'details' };
+					// The station on it moves the row to Working, and the first one
+					// starts the mission. Land once both have arrived over the socket
+					// (either may come first), so the row is scrolled to where it ends up.
+					const wasOpen = m.status === 'open';
+					followMission(m.id, (x) => (!wasOpen || x.status !== 'open') && stationOnMission(x.id, ci.id), opts.pick ? { pick: ci.id } : 'assign', { neighbourId });
+				}
+				if (rowOpen?.id === ci.id && rowOpen.section === 'assign') rowOpen = { id: ci.id, section: 'details' };
+			}
+		});
 	}
 
-	async function handleAddTrackedStation(ciId: string) {
-		if (!$activeNet || !addDeviceCallsign.trim()) return;
-		try {
-			await api.addTrackedStation($activeNet.id, ciId, addDeviceCallsign.trim().toUpperCase());
-			addDeviceCallsign = '';
-		} catch (e) {
-			console.error('Add tracked station failed:', e);
-		}
+	/**
+	 * Unassign from either tab. Undoable, like check-out (review F10, M19):
+	 * Undo assigns the same mission again and puts back the working status
+	 * the unassign took away, unless someone has changed the station since.
+	 */
+	function unassignStation(ci: NetCheckIn, m: NetMission, opts: { from: 'missions' | 'roster'; pick?: boolean }) {
+		const net = $activeNet;
+		if (!net) return;
+		const label = missionStationLabel(ci, $rideMode);
+		const prior = ci.status;
+		const lastStation = operatorsForMission(m.id).length <= 1;
+		const neighbourId = missionLandingNeighbour(visibleMissions, m.id);
+		return rosterAction({
+			key: assignKeys(m.id, ci.id),
+			what: `unassign ${ci.callsign} from ${m.title}`,
+			run: () => api.unassignMissionOperator(net.id, m.id, ci.id),
+			flash: opts.from !== 'missions',
+			onSuccess: (left) => {
+				if (opts.from === 'missions') {
+					// The last station off puts an in-progress mission back to Open.
+					const settles = lastStation && m.status === 'active';
+					followMission(m.id, (x) => (!settles || x.status === 'open') && !stationOnMission(x.id, ci.id), opts.pick ? { pick: ci.id } : 'assign', { neighbourId });
+				}
+				const undo = (): unknown =>
+					undoOrSayBusy(m.title, undo, {
+						key: assignKeys(m.id, ci.id),
+						what: `assign ${ci.callsign} to ${m.title} again`,
+						run: async () => {
+							// Read the station before the assign: its echo over the socket
+							// would make the status look changed by someone else.
+							const now = $checkIns.find((c) => c.id === ci.id)?.status ?? left.status;
+							const back = stationRestore(prior, left.status, now);
+							await api.assignMissionOperator(net.id, m.id, ci.id);
+							if (back) await api.updateCheckIn(net.id, ci.id, { status: back });
+						},
+						// On the Missions tab the card flashes when it lands.
+						flash: opts.from !== 'missions',
+						okAnnounce: `${label} assigned to ${m.title} again`,
+						onSuccess: () => {
+							// Back on, an Open mission starts again and the card moves.
+							if (opts.from === 'missions') followMission(m.id, (x) => x.status !== 'open' && stationOnMission(x.id, ci.id), 'assign');
+						}
+					});
+				showToast(unassignMessage(label, m.title), 'info', 8000, { label: 'Undo', run: () => void undo() });
+			}
+		});
 	}
 
-	async function handleRemoveTrackedStation(ciId: string, callsign: string) {
-		if (!$activeNet) return;
-		try {
-			await api.removeTrackedStation($activeNet.id, ciId, callsign);
-		} catch (e) {
-			console.error('Remove tracked station failed:', e);
-		}
+	async function handleAddTrackedStation(ciId: string, dev: string): Promise<boolean> {
+		const net = $activeNet;
+		if (!net || !dev) return false;
+		const r = await rosterAction({
+			key: ciId,
+			what: `track ${dev}`,
+			run: () => api.addTrackedStation(net.id, ciId, dev),
+			okAnnounce: `Now tracking ${dev}`
+		});
+		return r.status === 'ok';
 	}
+
+	function handleRemoveTrackedStation(ciId: string, callsign: string) {
+		const net = $activeNet;
+		if (!net) return;
+		return rosterAction({
+			key: ciId,
+			what: `stop tracking ${callsign}`,
+			run: () => api.removeTrackedStation(net.id, ciId, callsign),
+			okAnnounce: `Stopped tracking ${callsign}`
+		});
+	}
+
+	/**
+	 * Unsent mission note text a jump folded away (goToMission), by mission id:
+	 * reopening that mission's note brings it back.
+	 */
+	const missionNoteDrafts = new Map<string, { content: string; category: NoteCategory; severity: NoteSeverity }>();
 
 	function openNoteComposer(opts: { checkInId?: string; missionId?: string }) {
 		noteCheckInId = opts.checkInId ?? null;
 		noteMissionId = opts.missionId ?? null;
 		showNetWideComposer = !opts.checkInId && !opts.missionId;
-		noteContent = '';
-		noteCategory = 'general';
-		noteSeverity = 'info';
+		const kept = opts.missionId ? missionNoteDrafts.get(opts.missionId) : undefined;
+		if (kept && opts.missionId) missionNoteDrafts.delete(opts.missionId);
+		noteContent = kept?.content ?? '';
+		noteCategory = kept?.category ?? 'general';
+		noteSeverity = kept?.severity ?? 'info';
 	}
 
 	function closeNoteComposer() {
@@ -2183,8 +2662,10 @@
 		noteSeverity = 'info';
 	}
 
+	let noteSaving = $state(false);
 	async function handleAddNote() {
-		if (!$activeNet || !noteContent.trim()) return;
+		if (!$activeNet || !noteContent.trim() || noteSaving) return;
+		noteSaving = true;
 		try {
 			const note = await api.addNetNote($activeNet.id, {
 				checkInId: noteCheckInId ?? undefined,
@@ -2193,40 +2674,71 @@
 				category: noteCategory,
 				severity: noteSeverity,
 			});
-			notes.update((list) => [...list, note]);
+			// The socket may have delivered it already (stores/netcontrol.ts dedupes the same way).
+			notes.update((list) => (list.some((n) => n.id === note.id) ? list : [...list, note]));
+			const ciId = noteCheckInId;
+			const mId = noteMissionId;
 			closeNoteComposer();
+			if (ciId && rowOpen?.id === ciId && rowOpen.section === 'note') rowOpen = { id: ciId, section: 'details' };
+			if (mId && missionOpen?.id === mId && missionOpen.section === 'note') missionOpen = { id: mId, section: 'details' };
+			showToast('Note saved.', 'success');
+			if (ciId) void flashCheckIn(ciId);
+			if (mId) void flashMission(mId);
 		} catch (e) {
-			console.error('Add note failed:', e);
+			// The composer stays open with the text, so nothing typed is lost.
+			showToast(actionErrorMessage('save the note', e), 'error', ROSTER_ERROR_TOAST_MS);
+		} finally {
+			noteSaving = false;
 		}
 	}
 
 	// Operators assigned to each mission
+	// Stations on each mission, built in one pass per roster change (review F29).
+	let opsByMission = $derived(checkInsByMission($checkIns));
+	function missionStationCount(missionId: string): number {
+		return opsByMission.get(missionId)?.length ?? 0;
+	}
 	function operatorsForMission(missionId: string): NetCheckIn[] {
-		return $checkIns.filter((ci) => ci.missionIds?.includes(missionId) && ci.status !== 'released');
+		return opsByMission.get(missionId) ?? [];
+	}
+	function stationOnMission(missionId: string, checkInId: string): boolean {
+		return operatorsForMission(missionId).some((c) => c.id === checkInId);
 	}
 
-	// Sort missions: emergency > priority > welfare > routine, then active > open > complete
-	const priorityOrder: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
-	const missionStatusOrder: Record<string, number> = { active: 0, open: 1, complete: 2 };
+	// Grouped by what each mission needs (lib/missionRow.ts, review M1):
+	// Needs a station → Working → Closed, with sticky headers and counts;
+	// priority, oldest, id inside a live group; newest close first in Closed.
+	// A position update or a clock tick never reorders; only an assign /
+	// unassign, a close or a priority does. Closed collapses, as Checked out
+	// does on the roster, and its open state is remembered (M25: no filter).
+	let missionGroupsView = $derived(missionSections($missions, missionStationCount));
+	let missionGroupOpen = $state<Partial<Record<MissionGroup, boolean>>>({ closed: readMissionGroupOpen('closed', groupStorage()) });
+	function isMissionGroupOpen(id: MissionGroup): boolean {
+		return missionGroupOpen[id] ?? true;
+	}
+	/** `remember: false` opens it for now without changing what the NCS chose (the metric's jump). */
+	function setMissionGroupOpen(id: MissionGroup, open: boolean, remember = true) {
+		missionGroupOpen = { ...missionGroupOpen, [id]: open };
+		if (remember) writeMissionGroupOpen(id, open, groupStorage());
+	}
+	/** The Missions tab's count (M3): missions that need a station, toned
+	 *  as the Needs a station header (red: an unassigned emergency; amber:
+	 *  one is late), ticking on ageClock so a row turning late shows here. */
+	let missionTab = $derived(missionTabCount($missions, missionStationCount, $ageClock));
+	/** The rows on screen, in order: where focus goes when a row leaves. */
+	let visibleMissions = $derived(visibleMissionOrder(missionGroupsView, isMissionGroupOpen));
 
-	let sortedMissions = $derived(
-		[...$missions].sort((a, b) => {
-			const sa = missionStatusOrder[a.status] ?? 1;
-			const sb = missionStatusOrder[b.status] ?? 1;
-			if (sa !== sb) return sa - sb;
-			const pa = priorityOrder[a.priority] ?? 3;
-			const pb = priorityOrder[b.priority] ?? 3;
-			return pa - pb;
-		})
-	);
-
-	let filteredMissions = $derived(
-		sortedMissions.filter((m) => {
-			if (missionFilter === 'active') return m.status !== 'complete';
-			if (missionFilter === 'complete') return m.status === 'complete';
-			return true;
-		})
-	);
+	/**
+	 * The Missions metric: open the tab at the top, on the most urgent row.
+	 * With nothing open and something closed, show Closed (for now only).
+	 */
+	async function openMissionsFromMetric() {
+		showTab('missions');
+		if (metricOpensClosed($missions) && !isMissionGroupOpen('closed')) setMissionGroupOpen('closed', true, false);
+		await tick();
+		const port = document.querySelector<HTMLElement>('.tab-content');
+		if (port) port.scrollTop = 0;
+	}
 
 	// Annotations linked to a specific mission
 	function annotationsForMission(missionId: string): Annotation[] {
@@ -2357,50 +2869,402 @@
 		return coords;
 	});
 
-	let activeMissionCount = $derived($missions.filter((m) => m.status !== 'complete').length);
-	let completeMissionCount = $derived($missions.filter((m) => m.status === 'complete').length);
 
-	// Roster filtered by metrics bar click + category filter (AND logic)
-	const STALE_MS = 20 * 60 * 1000;
-	let displayedCheckIns = $derived.by(() => {
+	// While focus is inside the roster, clock-only re-sorts wait: a station
+	// crossing 20 min would otherwise move the card under the operator and the
+	// keyed {#each} move blurs the focused control. Held from focusin, released
+	// on a focusout that leaves the roster (which also covers a focused node
+	// being removed by a data change). Ages, classes and counts stay live.
+	let sortHeldAt = $state<number | null>(null);
+	function rosterFocusIn() {
+		sortHeldAt ??= get(ageClock);
+	}
+	function rosterFocusOut(e: FocusEvent) {
+		const root = e.currentTarget as HTMLElement;
+		const next = e.relatedTarget as Node | null;
+		if (!next || !root.contains(next)) sortHeldAt = null;
+	}
+
+	// SitBoard's "Needs attention" stations: the Attention metric counts them
+	// and the Attention filter shows them, so the three always agree.
+	let attentionIds = $derived(new Set($netAttentionItems.map((i) => i.checkIn.id)));
+	/** SitBoard tab badge: the Attention metric's stations plus unacknowledged in-area NWS warnings. */
+	let sitBoardCount = $derived($netAttentionItems.length + $wxUnackedWarningsIn.length);
+	let sitBoardCountLabel = $derived(
+		[
+			$netAttentionItems.length > 0 ? `${$netAttentionItems.length} ${$netAttentionItems.length === 1 ? 'station needs' : 'stations need'} attention` : '',
+			$wxUnackedWarningsIn.length > 0 ? `${$wxUnackedWarningsIn.length} ${$wxUnackedWarningsIn.length === 1 ? 'warning' : 'warnings'} to acknowledge` : ''
+		].filter(Boolean).join(', ')
+	);
+	let attentionLevel = $derived(attentionTone($netAttentionItems, $ageClock));
+
+	// The roster after the filter. The stale filter reads ageClock, so a
+	// station going quiet joins it on the tick.
+	let displayedCheckIns = $derived(
 		// A checked-out station shows once, and not at all once it is back.
-		let list = rosterVisible($sortedCheckIns);
+		applyRosterFilter(rosterVisible($checkIns), rosterFilter, $ageClock, attentionIds)
+	);
+	let rosterFiltered = $derived(isFiltered(rosterFilter));
 
-		// Apply category filter first
-		if (categoryFilter) {
-			list = list.filter((ci) => (ci.category || 'general') === categoryFilter);
-		}
+	// ---- Roster sections (review F25) ----------------------------------------
+	// Needs attention / Available / Working / Standing by / Checked out, each
+	// alphabetical by the identity the row leads with (lib/rosterGroups.ts).
+	// Section membership reads the held sort clock, so a station crossing
+	// 20 min while the NCS works in the roster waits for focus to leave.
+	let rosterSections = $derived(
+		groupRoster(displayedCheckIns, {
+			now: rosterSortNow($ageClock, sortHeldAt),
+			leadTactical: $rideMode,
+			warningIds: $weatherCheckInIds
+		})
+	);
+	/** The flat row order on screen (open sections in order), for neighbours. */
+	let rosterRowOrder = $derived(rosterSections.flatMap((g) => (isGroupOpen(g.id) ? g.rows : [])));
 
-		if (!metricsFilter) return list;
-		const now = Date.now();
-		return list.filter((ci) => {
-			switch (metricsFilter) {
-				case 'available': return ci.status === 'available';
-				case 'assigned': return ci.status === 'assigned' || ci.status === 'enroute' || ci.status === 'onscene';
-				case 'missing': return ci.status === 'missing' || ci.traffic === 'emergency';
-				case 'stale': return ci.status !== 'released' && ci.status !== 'missing' && (now - new Date(ci.lastHeard).getTime()) > STALE_MS;
-				default: return true;
-			}
-		});
-	});
+	function groupStorage(): Storage | null {
+		try { return globalThis.localStorage ?? null; } catch { return null; }
+	}
+	/** Open state of the collapsible sections (Checked out), remembered across reloads. */
+	let groupOpen = $state<Partial<Record<RosterGroupId, boolean>>>({ out: readGroupOpen('out', groupStorage()) });
+	function isGroupOpen(id: RosterGroupId): boolean {
+		return groupOpen[id] ?? true;
+	}
+	/** `remember: false` opens it for now without changing what the NCS chose (a jump). */
+	function setGroupOpen(id: RosterGroupId, open: boolean, remember = true) {
+		groupOpen = { ...groupOpen, [id]: open };
+		if (remember) writeGroupOpen(id, open, groupStorage());
+	}
 
-	function handleMetricClick(filter: MetricsFilter) {
-		if (metricsFilter === filter) {
-			metricsFilter = null; // toggle off
-		} else {
-			metricsFilter = filter;
-			currentTab = 'roster'; // switch to roster when filtering
+	// ---- Roster rows (RosterCard) -------------------------------------------
+	const NO_NOTES: NetNote[] = [];
+	let missionsById = $derived(new Map($missions.map((m) => [m.id, m])));
+	let assignableMissions = $derived($missions.filter((m) => !isMissionClosed(m.status)));
+
+	/** Move the one expanded row; the note composer follows the 'note' section. */
+	function setRowOpen(next: RowOpen | null) {
+		const wasNote = rowOpen?.section === 'note' ? rowOpen.id : null;
+		rowOpen = next;
+		if (next?.section === 'note') {
+			// One composer: a mission's note editor folds back to its details.
+			if (missionOpen?.section === 'note') missionOpen = { id: missionOpen.id, section: 'details' };
+			if (noteCheckInId !== next.id) openNoteComposer({ checkInId: next.id });
+		} else if (wasNote && noteCheckInId === wasNote) {
+			closeNoteComposer();
 		}
 	}
 
-	function missionElapsed(m: NetMission): string {
-		const start = new Date(m.createdAt).getTime();
-		const end = m.completedAt ? new Date(m.completedAt).getTime() : Date.now();
-		const ms = end - start;
-		const h = Math.floor(ms / 3600000);
-		const min = Math.floor((ms % 3600000) / 60000);
-		if (h > 0) return `${h}h ${min}m`;
-		return `${min}m`;
+	/** Escape in an in-row editor folds back to the row's details. */
+	function closeRowEditor() {
+		if (rowOpen) setRowOpen({ id: rowOpen.id, section: 'details' });
+	}
+
+	// ---- Mission rows (MissionCard) -----------------------------------------
+	const NO_ANNOTATIONS: Annotation[] = [];
+	const NO_CHECKINS: NetCheckIn[] = [];
+
+	/** Move the one expanded mission; the note composer follows the 'note' section. */
+	function setMissionOpen(next: MissionOpen | null) {
+		const wasNote = missionOpen?.section === 'note' ? missionOpen.id : null;
+		missionOpen = next;
+		if (next?.section === 'note') {
+			if (rowOpen?.section === 'note') rowOpen = { id: rowOpen.id, section: 'details' };
+			if (noteMissionId !== next.id) openNoteComposer({ missionId: next.id });
+		} else if (wasNote && noteMissionId === wasNote) {
+			closeNoteComposer();
+		}
+	}
+
+	/** Escape in a mission's editor folds back to its details. */
+	function closeMissionEditor() {
+		if (missionOpen) setMissionOpen({ id: missionOpen.id, section: 'details' });
+	}
+
+	/** Something for Show on map to frame: its own point, a placed station or a linked location. */
+	function missionHasMapTarget(m: NetMission, stations: NetCheckIn[], links: Annotation[]): boolean {
+		return (m.lat != null && m.lon != null) || stations.some((s) => s.lat != null && s.lon != null) || links.some((a) => !!a.geometry);
+	}
+
+	/** The create form has its own station picker: an open mission editor folds
+	 *  back to its details so two pickers never stack (M18). */
+	function openNewMissionForm() {
+		if (missionOpen && missionOpen.section !== 'details') setMissionOpen({ id: missionOpen.id, section: 'details' });
+		showMissionForm = true;
+	}
+
+	// ---- The station picker (review M17, M18) --------------------------------
+	// Multi-select: each pick toggles the station on the mission and the
+	// picker stays open. Picks on one mission run one after another, so three
+	// quick picks are three assigns rather than one assign and two "busy"
+	// skips; each reads the mission and station as they are when it runs.
+	const pickChains = new Map<string, Promise<unknown>>();
+	function pickStation(missionId: string, checkInId: string) {
+		const run = async () => {
+			const m = $missions.find((x) => x.id === missionId);
+			const ci = $checkIns.find((c) => c.id === checkInId);
+			if (!m || !ci || isMissionClosed(m.status)) return;
+			if (stationOnMission(m.id, ci.id)) await unassignStation(ci, m, { from: 'missions', pick: true });
+			else await assignStation(m, ci, { from: 'missions', pick: true });
+		};
+		const next = (pickChains.get(missionId) ?? Promise.resolve()).then(run, run);
+		pickChains.set(missionId, next);
+		void next.finally(() => { if (pickChains.get(missionId) === next) pickChains.delete(missionId); });
+	}
+
+	/** The picker row the NCS was last on: a remounted row (it moved group
+	 *  mid-pick) puts focus back there. Cleared when the picker closes. */
+	let pickerFocus = $state<{ missionId: string; checkInId: string } | null>(null);
+
+	/** The mission whose station picker is open, if any: the create form
+	 *  folds its own picker while it is, so two never stack (M18). */
+	let assigningMission = $derived(
+		missionOpen?.section === 'assign' ? ($missions.find((x) => x.id === missionOpen?.id) ?? null) : null
+	);
+
+	/** Fold the open mission's picker and put focus in the create form's. */
+	function pickForNewMission() {
+		closeMissionEditor();
+		formStationsOpen = true;
+		void tick().then(() => document.querySelector<HTMLElement>('.mission-form .assign-picker [role="option"][tabindex="0"]')?.focus());
+	}
+
+	/** Open missions per station, for the picker's "· 2 missions". */
+	let pickerMissionCounts = $derived(openMissionCounts($checkIns, $missions));
+	// Ride nets (M26): SAG vehicles on an active leg, marked in the station
+	// picker so a committed vehicle doesn't look free for a mission.
+	const NO_SAG_LEGS: ReadonlyMap<string, string> = new Map();
+	let pickerSagLegs = $derived($rideMode ? sagLegLabels($sagBoard?.requests ?? []) : NO_SAG_LEGS);
+
+	// The picker's sections are held from when it opens until it closes, so a
+	// picked station keeps its place while it turns Assigned. Held here, not in
+	// the picker: the first pick moves the mission to Working and remounts it.
+	let pickerHeld = $state<{ missionId: string; held: Map<string, PickerSectionId> } | null>(null);
+	$effect(() => {
+		const id = missionOpen?.section === 'assign' ? missionOpen.id : null;
+		if (!id) {
+			if (pickerHeld) pickerHeld = null;
+			if (untrack(() => pickerFocus)) pickerFocus = null;
+			return;
+		}
+		if (pickerHeld?.missionId === id) return;
+		pickerFocus = null;
+		pickerHeld = untrack(() => ({
+			missionId: id,
+			held: holdPickerSections($activeCheckIns, { now: $ageClock, warningIds: $weatherCheckInIds })
+		}));
+	});
+
+	// An open picker stays still on screen while picks land (M18). A pick adds
+	// a station row above the picker and can move the mission to another
+	// group; without this the list slides under the pointer and the next click
+	// lands on the row above the one aimed at (often the station just picked,
+	// so it unassigns it). Before each update the picker's top is measured,
+	// after it the list is scrolled by however far the picker moved.
+	let pickerAnchor: { id: string; top: number } | null = null;
+	function openPickerEl(id: string): HTMLElement | null {
+		return missionCardEl(id)?.querySelector<HTMLElement>('.mc-x-editor .assign-picker') ?? null;
+	}
+	$effect.pre(() => {
+		void $missions;
+		void $checkIns;
+		const id = missionOpen?.section === 'assign' ? missionOpen.id : null;
+		const el = id ? openPickerEl(id) : null;
+		pickerAnchor = id && el ? { id, top: el.getBoundingClientRect().top } : null;
+	});
+	$effect(() => {
+		void $missions;
+		void $checkIns;
+		const a = pickerAnchor;
+		pickerAnchor = null;
+		if (!a) return;
+		const el = openPickerEl(a.id);
+		const port = el?.closest<HTMLElement>('.tab-content');
+		if (!el || !port) return;
+		const moved = el.getBoundingClientRect().top - a.top;
+		if (Math.abs(moved) >= 1) port.scrollTop += moved;
+	});
+
+	function missionCardActions(m: NetMission): MissionCardActions {
+		return {
+			toggle: (section: MissionSection) => setMissionOpen(toggleMissionOpen(missionOpen, m.id, section)),
+			open: (section: MissionSection) => setMissionOpen({ id: m.id, section }),
+			close: () => { if (missionOpen?.id === m.id) setMissionOpen(null); },
+			setStatus: async (st) => (await handleMissionStatusChange(m, st))?.status === 'ok',
+			assign: (ci) => void assignStation(m, ci, { from: 'missions' }),
+			unassign: (ci) => void unassignStation(ci, m, { from: 'missions' }),
+			pick: (ci) => pickStation(m.id, ci.id),
+			pickerActive: (ci) => { pickerFocus = { missionId: m.id, checkInId: ci.id }; },
+			setStationStatus: (ci, st) => handleStatusChange(ci, st, { from: 'missions' }),
+			link: (annId) => void handleLinkAnnotationToMission(m.id, annId),
+			unlink: (annId) => void handleUnlinkAnnotationFromMission(annId, m.id),
+			showOnMap: () => handleFlyToMission(m),
+			hover: (on) => {
+				if (on) hoveredMissionId.set(m.id);
+				else if (get(hoveredMissionId) === m.id) hoveredMissionId.set(null);
+			},
+			pickerHover: (ci) => handleAssignPickerHover(m, ci),
+			pickerHoverEnd: () => hoveredCheckInId.set(null),
+			// The row unmounts with the tab, so its hover can't end itself.
+			goToStation: (ci) => { hoveredMissionId.set(null); void goToStation(ci, { focus: true }); },
+			setPriority: async (p, el) => {
+				const r = await handleMissionPriorityChange(m, p, el);
+				// undefined: nothing to send, the mission already has that priority.
+				return r === undefined || r.status === 'ok';
+			},
+			saveEdit: (draft) => handleMissionEdit(m, draft)
+		};
+	}
+
+	/** Net locations an edited mission location can name, with their points (M16). */
+	const NO_PLACES: EditPlace[] = [];
+	// One entry per label: the datalist is keyed by it, and a typed label can
+	// only name one place (the first, as resolveEditedLocation takes it).
+	let editPlaces = $derived.by<EditPlace[]>(() => {
+		const seen = new Set<string>();
+		const out: EditPlace[] = [];
+		for (const a of locOptions) {
+			if (seen.has(a.label)) continue;
+			seen.add(a.label);
+			out.push({ label: a.label, point: annotationPickPoint(a) });
+		}
+		return out;
+	});
+	const resolveMissionPlace = (text: string) => resolveEditedLocation(text, editPlaces, currentRefPoint());
+
+	/**
+	 * Escalate or stand down a mission (M16). The row moves within its group
+	 * (priority sorts it) and the tab keeps the NCS's place: focus comes back
+	 * to the control they used, the select or the ⋯ button.
+	 */
+	function handleMissionPriorityChange(m: NetMission, priority: MissionPriority, el?: HTMLSelectElement) {
+		const stored = $missions.find((x) => x.id === m.id) ?? m;
+		// Nothing to send unless a write is in flight: then this undoes it.
+		if (!$activeNet || (priority === stored.priority && !missionPriorityWriter.inFlight(m.id))) return Promise.resolve(undefined);
+		// Each arrow key on the select is a change (Chromium); only the last
+		// one pressed while a write is in flight is sent next (latestWins).
+		return missionPriorityWriter.push(m.id, { priority, viaSelect: !!el });
+	}
+
+	type PriorityWrite = { priority: MissionPriority; viaSelect: boolean };
+	const missionPriorityWriter = createLatestWins<PriorityWrite, RosterActionResult<unknown> | undefined>(
+		async (id, { priority, viaSelect }) => {
+			const net = $activeNet;
+			// The latest stored mission: an earlier write in the chain may have changed it.
+			const m = $missions.find((x) => x.id === id);
+			if (!net || !m) return undefined;
+			const label = trafficLabel(priority);
+			return rosterAction({
+				key: missionKey(m.id),
+				what: `change the priority of "${m.title}"`,
+				run: () => api.updateMission(net.id, m.id, { priority }),
+				// No revert here: the row shows the value it is sending until the
+				// chain settles, and puts the stored one back if it didn't save.
+				flash: false,
+				okAnnounce: `${m.title}: ${label}`,
+				onSuccess: () => followMission(m.id, (x) => x.priority === priority, viaSelect ? 'priority' : 'more')
+			});
+		}
+	);
+
+	/**
+	 * Save an in-place edit (M16): only the fields that changed are sent, so
+	 * the server keeps the status and completedAt. The editor folds on
+	 * success; on failure it stays open with the text, and the toast says why.
+	 */
+	async function handleMissionEdit(m: NetMission, draft: MissionEditDraft): Promise<boolean> {
+		const net = $activeNet;
+		if (!net) return false;
+		const r = missionEditPatch(m, draft, resolveMissionPlace);
+		if (!r.ok) return false;
+		const fold = () => { if (missionOpen?.id === m.id && missionOpen.section === 'edit') setMissionOpen({ id: m.id, section: 'details' }); };
+		if (Object.keys(r.patch).length === 0) {
+			fold();
+			return true;
+		}
+		const title = r.patch.title ?? m.title;
+		const res = await rosterAction({
+			key: missionKey(m.id),
+			what: `save "${m.title}"`,
+			run: () => api.updateMission(net.id, m.id, r.patch),
+			ok: `Mission updated: ${title}`,
+			onSuccess: () => {
+				fold();
+				void flashMission(m.id);
+			}
+		});
+		return res.status === 'ok';
+	}
+
+	function rowActions(ci: NetCheckIn): RosterCardActions {
+		const flyTo = () => { if (ci.lat != null && ci.lon != null) onFlyTo?.(ci.lat, ci.lon); };
+		return {
+			toggle: (section: RowSection) => setRowOpen(toggleRowOpen(rowOpen, ci.id, section)),
+			open: (section: RowSection) => setRowOpen({ id: ci.id, section }),
+			close: () => { if (rowOpen?.id === ci.id) setRowOpen(null); },
+			setStatus: (st) => handleStatusChange(ci, st),
+			setTraffic: (t, el) => void handleTrafficChange(ci, t, el),
+			setCategory: (c, el) => void handleCategoryChange(ci, c, el),
+			checkOut: () => {
+				if (rowOpen?.id === ci.id) setRowOpen(null);
+				void handleCheckOut(ci);
+			},
+			checkBackIn: () => void handleReCheckIn(ci),
+			pin: () => void handlePinStation(ci.callsign),
+			unpin: () => void handleUnpinStation(ci.callsign),
+			showOnMap: flyTo,
+			place: () => onPlaceOperator?.(ci.id, ci.callsign),
+			rollCallResponded: () => void handleRollCallResponse(ci),
+			unassign: (mid) => { const m = missionsById.get(mid); if (m) void unassignStation(ci, m, { from: 'roster' }); },
+			assign: (mid) => { const m = missionsById.get(mid); if (m) void assignStation(m, ci, { from: 'roster' }); },
+			addDevice: (cs) => handleAddTrackedStation(ci.id, cs),
+			removeDevice: (cs) => void handleRemoveTrackedStation(ci.id, cs),
+			message: (to) => openConversation(to, { focusCompose: true }),
+			hoverMission: (id) => hoveredMissionId.set(id),
+			openMission: (id) => { hoveredMissionId.set(null); void goToMission(id); }
+		};
+	}
+	let catChips = $derived(categoryChips($categoryCounts));
+
+	function handleMetricClick(filter: StatusFilter) {
+		rosterFilter = toggleStatusFilter(rosterFilter, filter);
+		currentTab = 'roster';
+	}
+
+	/** The ride hint's link: open the SAG composer, carrying over whatever was
+	 *  typed in the mission bar as the request's reason (the palette's
+	 *  `sag …` handoff), so a pickup started here isn't typed twice.
+	 *  The typed text stays in the mission bar until the request is actually
+	 *  created; on Cancel the operator lands back here with it intact and focus
+	 *  on the link, rather than on <body> with the text gone. */
+	let sagTabEl = $state<HTMLButtonElement | null>(null);
+	let rideLinkEl = $state<HTMLButtonElement | null>(null);
+	function newSagFromMissions() {
+		const reason = newMissionTitle.trim();
+		currentTab = 'sag';
+		sagComposerSeed.set({
+			...(reason ? { reason } : {}),
+			onDone: (saved) => {
+				if (saved) {
+					// Only clear what was handed over, not something typed since.
+					if (reason && newMissionTitle.trim() === reason) newMissionTitle = '';
+					void tick().then(() => sagTabEl?.focus());
+					return;
+				}
+				currentTab = 'missions';
+				announce(reason ? 'SAG request cancelled; your text is still in the mission bar' : 'SAG request cancelled');
+				void tick().then(() => rideLinkEl?.focus());
+			}
+		});
+		announce(reason ? 'Opened a new SAG request with what you typed' : 'Opened a new SAG request');
+	}
+
+	function showTab(tab: Tab) {
+		currentTab = tab;
+		rosterFilter = NO_FILTER;
+	}
+
+	function clearRosterFilter() {
+		rosterFilter = NO_FILTER;
+		announce('Filter cleared');
 	}
 
 	function handleFlyToMission(m: NetMission) {
@@ -2495,13 +3359,19 @@
 		}
 	}
 
-	async function handleLinkAnnotationToMission(missionId: string, annId: string) {
-		try {
-			await api.linkAnnotation(annId, missionId);
-			linkingAnnotationMissionId = null;
-		} catch (e) {
-			console.error('Link annotation to mission failed:', e);
-		}
+	function handleLinkAnnotationToMission(missionId: string, annId: string) {
+		const label = $annotationList.find((a) => a.id === annId)?.label ?? 'Location';
+		return rosterAction({
+			key: missionKey(missionId),
+			what: 'link the location to the mission',
+			run: () => api.linkAnnotation(annId, missionId),
+			flash: false,
+			okAnnounce: `${label} linked`,
+			onSuccess: () => {
+				if (missionOpen?.id === missionId && missionOpen.section === 'link') missionOpen = { id: missionId, section: 'details' };
+				flashMission(missionId);
+			}
+		});
 	}
 
 	async function handleTogglePin(noteId: string) {
@@ -2511,17 +3381,22 @@
 			notes.update((list) =>
 				list.map((n) => (n.id === noteId ? updated : n))
 			);
+			announce(updated.pinned ? 'Note pinned' : 'Note unpinned');
 		} catch (e) {
-			console.error('Toggle pin failed:', e);
+			showToast(actionErrorMessage('change the note pin', e), 'error', ROSTER_ERROR_TOAST_MS);
 		}
 	}
 
-	async function handleUnlinkAnnotationFromMission(annId: string, missionId: string) {
-		try {
-			await api.unlinkAnnotation(annId, missionId);
-		} catch (e) {
-			console.error('Unlink annotation from mission failed:', e);
-		}
+	function handleUnlinkAnnotationFromMission(annId: string, missionId: string) {
+		const label = $annotationList.find((a) => a.id === annId)?.label ?? 'Location';
+		return rosterAction({
+			key: missionKey(missionId),
+			what: 'unlink the location from the mission',
+			run: () => api.unlinkAnnotation(annId, missionId),
+			flash: false,
+			okAnnounce: `${label} unlinked`,
+			onSuccess: () => flashMission(missionId)
+		});
 	}
 
 	function toggleAnnotationSelector(annId: string) {
@@ -2533,28 +3408,16 @@
 		}
 	}
 
-	let timelineFilter = $state('all');
+	let timelineFilter = $state<TimelineFilter>('all');
 	let timelineCallsignFilter = $state('');
 	// The Phone filter only appears once Tailgate has logged something here.
-	let timelineFilters = $derived.by(() => {
-		const base: [string, string][] = [['all', 'All'], ['checkins', 'Check-ins'], ['assignments', 'Status'], ['missions', 'Missions'], ['notes', 'Notes'], ['rollcalls', 'Roll Calls'], ['weather', 'Weather']];
-		if ($timeline.some((e) => e.type === 'tailgate_call' || e.type === 'tailgate_role')) base.push(['phone', 'Phone']);
-		return base;
-	});
+	let timelineFilters = $derived(buildTimelineFilters($timeline.some((e) => e.type === 'tailgate_call' || e.type === 'tailgate_role')));
 	let filteredTimeline = $derived(
 		$timeline.filter((e) => {
-			if (timelineFilter !== 'all') {
-				if (timelineFilter === 'checkins' && e.type !== 'checkin' && e.type !== 'checkout') return false;
-				if (timelineFilter === 'assignments' && e.type !== 'assignment' && e.type !== 'status_change') return false;
-				if (timelineFilter === 'missions' && e.type !== 'mission_created' && e.type !== 'mission_updated') return false;
-				if (timelineFilter === 'rollcalls' && e.type !== 'rollcall') return false;
-				if (timelineFilter === 'notes' && e.type !== 'note') return false;
-				if (timelineFilter === 'weather' && e.type !== 'wx_alert') return false;
-				if (timelineFilter === 'phone' && e.type !== 'tailgate_call' && e.type !== 'tailgate_role') return false;
-			}
+			if (!timelineFilterMatches(timelineFilter, e.type)) return false;
 			if (timelineCallsignFilter.trim()) {
 				const q = timelineCallsignFilter.trim().toUpperCase();
-				return e.callsign.toUpperCase().includes(q) || e.summary.toUpperCase().includes(q);
+				return e.callsign.toUpperCase().includes(q) || e.summary.toUpperCase().includes(q) || timelineSummary(e.type, e.summary).toUpperCase().includes(q);
 			}
 			return true;
 		}).reverse()
@@ -2572,6 +3435,49 @@
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
+
+<!-- The one note composer: a roster row and a mission row render it in place. -->
+{#snippet noteComposerBody(kind: 'roster' | 'mission', onEscape: () => void)}
+	<div class="note-composer">
+		<div class="note-cat-row" role="group" aria-label="Note category">
+			{#each Object.keys(noteCategoryMeta) as key (key)}
+				<button
+					class="note-cat-chip"
+					class:active={noteCategory === key}
+					aria-pressed={noteCategory === key}
+					onclick={() => { noteCategory = key as NoteCategory; }}
+				>{noteCategoryName(key)}</button>
+			{/each}
+		</div>
+		<!-- svelte-ignore a11y_autofocus -->
+		<textarea
+			class="note-textarea"
+			aria-label="Note text"
+			bind:value={noteContent}
+			placeholder={kind === 'mission' ? 'Mission note…' : 'Note text…'}
+			rows="2"
+			autofocus
+			onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onEscape(); } }}
+		></textarea>
+		<div class="note-sev-row">
+			<span class="note-sev-label" id="note-sev-label-{kind}">Severity</span>
+			<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-{kind}">
+				{#each Object.entries(severityMeta) as [key, meta] (key)}
+					<button
+						class="note-sev-opt"
+						class:active={noteSeverity === key}
+						aria-pressed={noteSeverity === key}
+						style="--sev-color: {cssVar(noteSeverityTextVar(key))}"
+						onclick={() => { noteSeverity = key as NoteSeverity; }}
+					><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
+				{/each}
+			</div>
+			<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
+		</div>
+	</div>
+{/snippet}
+{#snippet rowNoteComposer()}{@render noteComposerBody('roster', closeRowEditor)}{/snippet}
+{#snippet missionNoteComposer()}{@render noteComposerBody('mission', closeMissionEditor)}{/snippet}
 
 <div class="net-panel" bind:this={panelRootEl} tabindex="-1">
 	{#if showWxWatchSheet && $activeNet}
@@ -2671,7 +3577,20 @@
 	{:else}
 		<!-- Active net header. The net's lifecycle belongs to the status chip, not to
 		     the action row: ending a net is not a sibling of logging a note. -->
-		<div class="panel-header" data-net-header bind:this={headerEl} tabindex="-1">
+		<!-- The registry loads only for the create form; the active net's own
+		     profile view (stores/ride) carries the label otherwise. -->
+		{@const profileLabel = $netProfiles.find((p) => p.id === $activeNet?.profile)?.label ?? ($rideProfile?.netId === $activeNet?.id ? $rideProfile?.profile.label : undefined)}
+		{@const netFacts = netSummaryLines($activeNet, profileLabel)}
+		<div class="panel-header" class:has-close={!!onClose} data-net-header bind:this={headerEl} tabindex="-1">
+			{#if onClose}
+				<!-- Bottom sheet: the sheet's own "Net Control" bar is hidden while a
+				     net is open, so its close button lives here (review §3.6). -->
+				<button class="action-btn header-close" onclick={onClose} aria-label="Close Net Control">
+					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+						<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+					</svg>
+				</button>
+			{/if}
 			<div class="header-info">
 				<div class="header-title-row">
 					<span class="title">{$activeNet.name}</span>
@@ -2686,7 +3605,7 @@
 						}}
 						aria-haspopup="menu"
 						aria-expanded={lifecycleOpen}
-						aria-label="Net status: {$activeNet.status}{elapsed ? `, open ${elapsed}` : ''}. Net lifecycle actions."
+						aria-label="Net status: {$activeNet.status}{elapsed ? `, open ${elapsed}` : ''}. Net details and lifecycle actions."
 					>
 						<span class="chip-state">{$activeNet.status}</span>
 						{#if elapsed}<span class="chip-elapsed">{elapsed}</span>{/if}
@@ -2695,7 +3614,7 @@
 						</svg>
 					</button>
 					{#if $activeNet.profile !== 'general'}
-						<span class="net-profile-chip">{$netProfiles.find((p) => p.id === $activeNet?.profile)?.label ?? $activeNet.profile}</span>
+						<span class="net-profile-chip">{profileLabel ?? $activeNet.profile}</span>
 					{/if}
 					{#if $wxActiveWarningIn}
 						{@const wxWarn = $wxActiveWarningIn}
@@ -2723,20 +3642,31 @@
 			     Tab-reachable buttons. The two menus below do implement the
 			     menu contract (see menuNav). -->
 			<div class="header-actions" role="group" aria-label="Net actions">
-				<button class="action-btn labelled" onclick={handleRollCall} title="Roll Call" aria-label="Start roll call">
+				<!-- Roll call and notes are Operator writes; Observers keep the ⋯ menu. -->
+				{#if $canOperate}
+				<button
+					class="action-btn labelled rc-btn"
+					class:rc-btn--open={rollCallIsOpen}
+					onclick={handleRollCall}
+					title={rollCallIsOpen ? 'Roll call open' : 'Roll call'}
+					aria-label={rollCallNow ? `Roll call open, ${rollCallNow.answered} of ${rollCallNow.total} answered. Start a new roll call` : 'Start roll call'}
+					aria-busy={rollCallPending}
+				>
 					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 						<path d="M1 8h3l2-5 3 10 2-5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 					</svg>
-					<span class="action-text">Roll Call</span>
+					<span class="action-text">Roll call</span>
+					{#if rollCallNow}<span class="rc-badge" aria-hidden="true">{rollCallNow.answered}/{rollCallNow.total}</span>{/if}
 				</button>
 
-				<button class="action-btn labelled" onclick={() => openNoteComposer({})} title="Log Note" aria-label="Log a note to the net log">
+				<button class="action-btn labelled" onclick={() => openNoteComposer({})} title="Log note" aria-label="Log a note to the net log">
 					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 						<path d="M12 2l2 2-8 8H4v-2l8-8z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 						<path d="M2 14h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
 					</svg>
-					<span class="action-text">Log Note</span>
+					<span class="action-text">Log note</span>
 				</button>
+				{/if}
 
 				<button
 					class="action-btn more-btn"
@@ -2769,11 +3699,23 @@
 				data-blocks-escape="true"
 				style="top:{popTop}px; left:{popLeft}px"
 				use:topLayer
-				use:menuNav
+				use:menuNav={{ onLeave: closePopovers, trigger: () => (lifecycleOpen ? stateChipEl : moreBtnEl) }}
 			>
 				<div class="pop-meta">
 					<span class="pop-name">{$activeNet.name}</span>
 					<span class="pop-sub">Opened {$activeNet.openedAt ? timeAgo($activeNet.openedAt) : '—'} · NCS {$activeNet.ncsCallsign}</span>
+					<!-- Frequency, profile and brief: under the title on a wide panel,
+					     only here on a phone (the header is one row there, F27). -->
+					{#if netFacts.length}
+						<dl class="pop-facts">
+							{#each netFacts as fact (fact.kind)}
+								<div class="pop-fact pop-fact--{fact.kind}">
+									<dt>{fact.label}</dt>
+									<dd>{fact.text}</dd>
+								</div>
+							{/each}
+						</dl>
+					{/if}
 				</div>
 				{#if $activeNet.status === 'open'}
 					<button class="pop-row pop-row-danger" role="menuitem" onclick={requestCloseNet}>
@@ -2795,7 +3737,7 @@
 				data-blocks-escape="true"
 				style="top:{popTop}px; left:{popLeft}px"
 				use:topLayer
-				use:menuNav
+				use:menuNav={{ onLeave: closePopovers, trigger: () => (lifecycleOpen ? stateChipEl : moreBtnEl) }}
 			>
 				<button
 					class="pop-row"
@@ -2818,6 +3760,21 @@
 					</svg>
 					<span>ICS-309 Log</span>
 				</button>
+
+				<!-- Moved here from the roster's header band (review F1). A real link,
+				     so the browser downloads it. -->
+				<a
+					class="pop-row"
+					role="menuitem"
+					href={api.rosterExportUrl($activeNet.id)}
+					download
+					onclick={() => { closePopovers(); showToast('Roster export (CSV) downloading.', 'info'); }}
+				>
+					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+						<path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+					</svg>
+					<span>Export roster (CSV)</span>
+				</a>
 
 				<!-- Stays a real link: middle-click and copy-link matter when handing a
 				     URL to an agency rep. -->
@@ -2861,79 +3818,70 @@
 		<!-- Metrics bar -->
 		{#if $activeCheckIns.length > 0 || $missions.length > 0}
 			<!-- Also a group, not a toolbar — same reason as .header-actions. -->
-			<div class="metrics-bar" role="group" aria-label="Net status metrics">
+			<div class="metrics-bar" role="group" aria-label="Net status and roster filter">
+				<!-- "In" is every station: it shows the roster unfiltered. The other
+				     station metrics are the roster's status filter (aria-pressed);
+				     a selected metric is a neutral fill, never the accent (F22). -->
 				<button
 					class="metric"
-					class:active={metricsFilter === null && currentTab === 'roster'}
-					onclick={() => { metricsFilter = null; currentTab = 'roster'; }}
-					title="Total checked-in operators"
+					onclick={() => showTab('roster')}
+					title="Every checked-in station: show the roster unfiltered"
 				>
 					<span class="metric-value">{$netMetrics.totalIn}</span>
 					<span class="metric-label">In</span>
 				</button>
 				<button
 					class="metric metric-available"
-					class:active={metricsFilter === 'available'}
+					class:active={rosterFilter.status === 'available'}
+					aria-pressed={rosterFilter.status === 'available'}
 					onclick={() => handleMetricClick('available')}
-					title="Available for tasking"
+					title="Available for tasking: filter the roster"
 				>
 					<span class="metric-value">{$netMetrics.available}</span>
-					<span class="metric-label">Avail</span>
+					<span class="metric-label">{STATUS_FILTER_LABEL.available}</span>
 				</button>
 				<button
-					class="metric metric-assigned"
-					class:active={metricsFilter === 'assigned'}
-					onclick={() => handleMetricClick('assigned')}
-					title="Assigned / en route / on scene"
+					class="metric metric-tasked"
+					class:active={rosterFilter.status === 'tasked'}
+					aria-pressed={rosterFilter.status === 'tasked'}
+					onclick={() => handleMetricClick('tasked')}
+					title="Assigned, en route or on scene: filter the roster"
 				>
 					<span class="metric-value">{$netMetrics.assigned}</span>
-					<span class="metric-label">Tasked</span>
+					<span class="metric-label">{STATUS_FILTER_LABEL.tasked}</span>
 				</button>
 				<button
-					class="metric metric-missing"
-					class:active={metricsFilter === 'missing'}
-					class:alert={$netMetrics.missing > 0}
-					onclick={() => handleMetricClick('missing')}
-					title="Missing or emergency traffic"
+					class="metric metric-attention metric-tone-{attentionLevel}"
+					class:active={rosterFilter.status === 'attention'}
+					aria-pressed={rosterFilter.status === 'attention'}
+					onclick={() => handleMetricClick('attention')}
+					title="Needs attention, as listed on SitBoard (missing, emergency, weather, stale, missed roll calls): filter the roster"
 				>
-					<span class="metric-value">{$netMetrics.missing}</span>
-					<span class="metric-label">Alert</span>
+					<span class="metric-value">{$netAttentionItems.length}</span>
+					<span class="metric-label">{STATUS_FILTER_LABEL.attention}</span>
 				</button>
-				{#if $netMetrics.stale > 0}
+				{#if $netMetrics.stale > 0 || rosterFilter.status === 'stale'}
 					<button
 						class="metric metric-stale"
-						class:active={metricsFilter === 'stale'}
+						class:active={rosterFilter.status === 'stale'}
+						aria-pressed={rosterFilter.status === 'stale'}
 						onclick={() => handleMetricClick('stale')}
-						title="Not heard from in 20+ minutes"
+						title="Not heard from in 20+ minutes: filter the roster"
 					>
 						<span class="metric-value">{$netMetrics.stale}</span>
-						<span class="metric-label">Stale</span>
+						<span class="metric-label">{STATUS_FILTER_LABEL.stale}</span>
 					</button>
 				{/if}
-				<span class="metric-divider"></span>
+				<span class="metric-divider" aria-hidden="true"></span>
 				<button
 					class="metric metric-missions"
-					onclick={() => { metricsFilter = null; currentTab = 'missions'; missionFilter = 'active'; }}
-					title="Active missions"
+					onclick={() => void openMissionsFromMetric()}
+					aria-label="Missions: {$netMetrics.missionsActive} active, {$netMetrics.missionsDone} closed"
+					title={$netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'Open the Missions tab on closed missions' : 'Open the Missions tab'}
 				>
 					<span class="metric-value">{$netMetrics.missionsActive}</span>
-					<span class="metric-label">Active</span>
+					<span class="metric-label">Missions{#if $netMetrics.missionsDone > 0}<span class="metric-sub">{' '}· {$netMetrics.missionsDone} closed</span>{/if}</span>
 				</button>
-				<button
-					class="metric metric-done"
-					onclick={() => { metricsFilter = null; currentTab = 'missions'; missionFilter = 'complete'; }}
-					title="Completed missions"
-				>
-					<span class="metric-value">{$netMetrics.missionsDone}</span>
-					<span class="metric-label">Done</span>
-				</button>
-				{#if metricsFilter}
-					<button
-						class="metric-clear"
-						onclick={() => (metricsFilter = null)}
-						title="Clear filter"
-					>&times;</button>
-				{/if}
 			</div>
 		{/if}
 
@@ -2954,33 +3902,35 @@
 
 		<!-- Tabs -->
 		<div class="tabs" role="tablist" aria-label="Net control sections">
-			<button class="tab" role="tab" aria-selected={currentTab === 'situation'} class:active={currentTab === 'situation'} onclick={() => { currentTab = 'situation'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'situation'} class:active={currentTab === 'situation'} onclick={() => showTab('situation')}>
 				<span class="tab-label">SitBoard</span>
-				{#if $attentionItems.length + $wxUnackedWarningsIn.length > 0}<span class="tab-count tab-count-alert" aria-label="{$attentionItems.length + $wxUnackedWarningsIn.length} items need attention">{$attentionItems.length + $wxUnackedWarningsIn.length}</span>{/if}
+				<!-- Stations needing attention (the Attention metric's number) plus NWS warnings still to acknowledge. -->
+				{#if sitBoardCount > 0}<span class="tab-count tab-count-alert" aria-label={sitBoardCountLabel}>{sitBoardCount}</span>{/if}
 			</button>
 			{#if $rideMode}
-				<button class="tab" role="tab" aria-selected={currentTab === 'sag'} class:active={currentTab === 'sag'} onclick={() => { currentTab = 'sag'; metricsFilter = null; }}>
+				<button class="tab" role="tab" bind:this={sagTabEl} aria-selected={currentTab === 'sag'} class:active={currentTab === 'sag'} onclick={() => showTab('sag')}>
 					<span class="tab-label">SAG</span>
 					{#if $rideOpenItems.length > 0}<span class="tab-count" aria-label="{$rideOpenItems.length} open ride records">{$rideOpenItems.length}</span>{/if}
 				</button>
-				<button class="tab" role="tab" aria-selected={currentTab === 'course'} class:active={currentTab === 'course'} onclick={() => { currentTab = 'course'; metricsFilter = null; }}>
+				<button class="tab" role="tab" aria-selected={currentTab === 'course'} class:active={currentTab === 'course'} onclick={() => showTab('course')}>
 					<span class="tab-label">Course</span>
 					{#if $stationsAwaitingSweep.length > 0}<span class="tab-count tab-count-alert" aria-label="{$stationsAwaitingSweep.length} stops awaiting sweep">{$stationsAwaitingSweep.length}</span>{:else if $plannedShutoffCount > 0}<span class="tab-count">{$plannedShutoffCount}</span>{/if}
 				</button>
 			{/if}
-			<button class="tab" role="tab" aria-selected={currentTab === 'roster'} class:active={currentTab === 'roster'} onclick={() => { currentTab = 'roster'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'roster'} class:active={currentTab === 'roster'} onclick={() => showTab('roster')}>
 				<span class="tab-label">Roster</span>
 				<span class="tab-count">{$activeCheckIns.length}</span>
 			</button>
-			<button class="tab" role="tab" aria-selected={currentTab === 'missions'} class:active={currentTab === 'missions'} onclick={() => { currentTab = 'missions'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'missions'} class:active={currentTab === 'missions'} onclick={() => showTab('missions')}>
 				<span class="tab-label">Missions</span>
-				{#if activeMissionCount > 0}<span class="tab-count">{activeMissionCount}</span>{/if}
+				<!-- Missions waiting for a station, not all open ones (review M3). -->
+				{#if missionTab.count > 0}<span class="tab-count" class:tab-count-alert={missionTab.tone === 'alert'} class:tab-count-caution={missionTab.tone === 'caution'} aria-label={missionTab.label} title={missionTab.label}>{missionTab.count}</span>{/if}
 			</button>
-			<button class="tab" role="tab" aria-selected={currentTab === 'locations'} class:active={currentTab === 'locations'} onclick={() => { currentTab = 'locations'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'locations'} class:active={currentTab === 'locations'} onclick={() => showTab('locations')}>
 				<span class="tab-label">Locations</span>
 				{#if $netAnnotations.length > 0}<span class="tab-count">{$netAnnotations.length}</span>{/if}
 			</button>
-			<button class="tab" role="tab" aria-selected={currentTab === 'timeline'} class:active={currentTab === 'timeline'} onclick={() => { currentTab = 'timeline'; metricsFilter = null; }}>
+			<button class="tab" role="tab" aria-selected={currentTab === 'timeline'} class:active={currentTab === 'timeline'} onclick={() => showTab('timeline')}>
 				<span class="tab-label">Timeline</span>
 			</button>
 		</div>
@@ -2989,11 +3939,10 @@
 		<div class="tab-content">
 			{#if currentTab === 'situation'}
 				<SituationBoard
+					onOpenMission={(id) => void goToMission(id)}
 					onNavigateTab={(tab, filter) => {
 						currentTab = tab;
-						if (filter === 'missing') metricsFilter = 'missing';
-						else if (filter === 'stale') metricsFilter = 'stale';
-						else metricsFilter = null;
+						rosterFilter = { ...NO_FILTER, status: statusFilterFromSitBoard(filter) };
 					}}
 					onFlyTo={(lat, lon) => onFlyTo?.(lat, lon)}
 					{isDesktop}
@@ -3003,71 +3952,50 @@
 			{:else if currentTab === 'course'}
 				<CoursePanel onFlyTo={(lat, lon, zoom) => onFlyTo?.(lat, lon, zoom)} onNavigateTab={(tab) => { currentTab = tab as Tab; }} />
 			{:else if currentTab === 'roster'}
-				<!-- Tailgate degraded mode (#131): said once, above the roster -->
-				<TailgateDegradedLine />
-				<!-- Roster header with export -->
-				{#if $activeNet && $sortedCheckIns.length > 0}
-					<div class="roster-header">
-						<span class="roster-count">{#if metricsFilter || categoryFilter}{displayedCheckIns.length} of {$activeCheckIns.length}{:else}{$activeCheckIns.length} active{/if}</span>
-						<a href={api.rosterExportUrl($activeNet.id)} class="export-link" download>CSV</a>
-					</div>
-				{/if}
-				<!-- Category filter chips -->
-				{#if $categoryCounts.size > 1 || ($categoryCounts.size === 1 && !$categoryCounts.has('general'))}
-					<div class="category-chips">
-						<button class="cat-chip" class:active={categoryFilter === null}
-							onclick={() => { categoryFilter = null; }}>
-							All
-						</button>
-						{#each [...$categoryCounts.entries()].sort((a, b) => a[0].localeCompare(b[0])) as [cat, count]}
-							{@const meta = stationCategoryMeta[cat]}
-							<button class="cat-chip" class:active={categoryFilter === cat}
-								style="--cat-chip-color: {meta.color}"
-								onclick={() => { categoryFilter = categoryFilter === cat ? null : cat; currentTab = 'roster'; }}>
-								{meta.short} <span class="cat-chip-count">{count}</span>
-							</button>
-						{/each}
-						{#if categoryFilter}
-							<button class="cat-chip-clear" onclick={() => (categoryFilter = null)} title="Clear category filter">&times;</button>
-						{/if}
-					</div>
-				{/if}
-				<!-- Command Palette (Enhanced Quick Add) -->
+				<!-- Roster chrome (review §3.1): A command bar (sticky), B filter row,
+				     C+D pinned stations and notes, E Tailgate degraded line. Only A
+				     stays on screen while the list scrolls. -->
+				{#if $canOperate}
+				<!-- A: command bar. Every command writes, so Observers get a one-line
+				     explanation instead (review F13). -->
 				<div class="quick-add">
 					<div class="quick-add-wrap">
-						{#if cmdModeLabel}
-							<span class="cmd-mode-badge" style="background: {cmdModeColors[cmdParsed.type] ?? '#6b7280'}">{cmdModeLabel}</span>
-						{/if}
 						<input
 							bind:this={quickAddRef}
 							type="text"
 							bind:value={quickAddInput}
 							oninput={handleQuickAddInput}
 							onkeydown={handleCmdKeydown}
-							placeholder="KD7BBC R medical  ·  KD7BBC assigned  ·  mission Search Grid A"
+							aria-label="Roster command: check in or command a station"
+							aria-describedby={cmdModeLabel || cmdHint ? 'roster-cmd-mode' : undefined}
+							placeholder={isDesktop ? 'Check in or command a station — e.g. KD7BBC R' : 'Callsign or command…'}
+							autocomplete="off"
+							autocapitalize="characters"
+							spellcheck="false"
 							class="quick-add-input"
 						/>
-						<button class="quick-add-btn" onclick={handleQuickAdd} disabled={!quickAddInput.trim()} aria-label="Submit command">
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+						<button class="quick-add-btn" onclick={handleQuickAdd} disabled={!quickAddInput.trim()} aria-label={cmdModeLabel ? `Run: ${cmdModeLabel}` : 'Run command'}>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
 						</button>
+						<button
+							bind:this={cmdHelpBtn}
+							class="quick-add-help"
+							onclick={() => (cmdHelpOpen = true)}
+							aria-haspopup="dialog"
+							aria-label="Command bar help"
+							title="Command bar help"
+						>?</button>
 					</div>
-					<div class="quick-add-hint">
-						{#if !quickAddInput.trim()}
-							<span class="hint-key">R</span>outine
-							<span class="hint-key">P</span>riority
-							<span class="hint-key">W</span>elfare
-							<span class="hint-key">E</span>mergency
-							<span class="hint-sep">&middot;</span>
-							<span class="hint-muted">status · note · assign · loc · out · mission</span>
-						{:else}
-							{@const hint = getCmdHint(cmdParsed, cmdAutocomplete)}
-							{#if hint}
-								<span class="hint-muted">{hint}</span>
-							{/if}
-							<span class="hint-kbd">Tab</span> complete
-							<span class="hint-kbd">&uarr;&darr;</span> history
-						{/if}
-					</div>
+					{#if cmdModeLabel || cmdHint}
+						<!-- What Enter will do ("Check in · Routine", "Find", "Status → En route")
+						     and what to type next, on its own line under the input so the text
+						     field keeps the full row while typing. Read on focus through
+						     aria-describedby, not announced per keystroke. -->
+						<div class="cmd-status" id="roster-cmd-mode">
+							{#if cmdModeLabel}<span class="cmd-mode-badge">{cmdModeLabel}</span>{/if}
+							{#if cmdHint}<span class="cmd-hint">{cmdHint}</span>{/if}
+						</div>
+					{/if}
 					{#if cmdAutocomplete?.suggestions.length && quickAddInput.trim()}
 						<div class="search-dropdown">
 							{#each cmdAutocomplete.suggestions.slice(0, 8) as suggestion, i}
@@ -3081,7 +4009,7 @@
 									{#if cmdAutocomplete?.phase === 'callsign'}
 										{@const ci = findCheckInByCallsign(suggestion)}
 										{#if ci}
-											<span class="search-comment">{ci.status}{ci.tacticalCall ? ` · ${ci.tacticalCall}` : ''}</span>
+											<span class="search-comment">{statusLabel(ci.status)}{ci.tacticalCall ? ` · ${ci.tacticalCall}` : ''}</span>
 										{/if}
 									{/if}
 								</button>
@@ -3101,381 +4029,315 @@
 						</div>
 					{/if}
 				</div>
+				{:else if $activeNet}
+					<p class="roster-readonly">View only. Sign in as an operator to check stations in or change the roster.</p>
+				{/if}
+				{#if cmdHelpOpen}
+					<RosterCommandHelp
+						rideMode={$rideMode}
+						onClose={async () => { cmdHelpOpen = false; await tick(); cmdHelpBtn?.focus(); }}
+					/>
+				{/if}
 
-				<!-- Pinned/urgent notes banner -->
-				{#if $pinnedNotes.length > 0}
-					<div class="pinned-banner">
-						{#each $pinnedNotes as pn}
-							{@const pnCat = noteCategoryMeta[pn.category as NoteCategory]}
-							<div class="pinned-note" style="--note-border-color: {pnCat?.color ?? '#6b7280'}">
-								<span class="pinned-icon">📌</span>
-								<span class="pinned-cat" style="background: {pnCat?.color ?? '#6b7280'}">{pn.category}</span>
-								<span class="pinned-text">{pn.content}</span>
-								<span class="pinned-age">{timeAgo(pn.createdAt)}</span>
-								<button class="pinned-remove" title="Unpin" onclick={() => handleTogglePin(pn.id)}>✕</button>
+				<!-- B, C, D share one band and one hairline under it. -->
+				{#if showCategoryRow($categoryCounts, rosterFilter) || $pinnedCheckIns.length > 0 || $pinnedNotes.length > 0}
+				<div class="roster-chrome">
+				<div class="roster-chrome-inner">
+				<!-- B: one filter row. Category chips scroll sideways; the count and
+				     Clear stay put and clear the metrics-bar status filter too (F22). -->
+				{#if showCategoryRow($categoryCounts, rosterFilter)}
+					<div class="filter-row">
+						<!-- Phone width: the chips become one native select, so the
+						     filter shares a line with the pinned strip (see .roster-chrome). -->
+						<select
+							class="cat-select"
+							aria-label="Filter the roster by category"
+							value={rosterFilter.category ?? ''}
+							onchange={(e) => { rosterFilter = { ...rosterFilter, category: (e.currentTarget.value || null) as StationCategory | null }; }}
+						>
+							<!-- The chips' own words, so the closed select stays chip-narrow. -->
+							<option value="">All</option>
+							{#each catChips as chip (chip.category)}
+								<option value={chip.category}>{chip.short} {chip.count}</option>
+							{/each}
+						</select>
+						<div class="filter-scroll" role="group" aria-label="Filter the roster by category">
+							<button class="cat-chip" class:active={rosterFilter.category === null} aria-pressed={rosterFilter.category === null}
+								onclick={() => { rosterFilter = toggleCategoryFilter(rosterFilter, null); }}>
+								All
+							</button>
+							{#each catChips as chip (chip.category)}
+								<button class="cat-chip" class:active={rosterFilter.category === chip.category} aria-pressed={rosterFilter.category === chip.category}
+									aria-label="{chip.label}: {chip.count}"
+									onclick={() => { rosterFilter = toggleCategoryFilter(rosterFilter, chip.category); }}>
+									{chip.short} <span class="cat-chip-count" aria-hidden="true">{chip.count}</span>
+								</button>
+							{/each}
+						</div>
+						{#if rosterFiltered}
+							<div class="filter-summary">
+								<span class="filter-count" role="status" aria-label="Showing {filterCount(displayedCheckIns, $activeCheckIns.length)} stations: {filterDescription(rosterFilter)}">{filterCount(displayedCheckIns, $activeCheckIns.length)}</span>
+								<span class="filter-dot" aria-hidden="true">·</span>
+								<button class="filter-clear" onclick={clearRosterFilter} aria-label="Clear filter: {filterDescription(rosterFilter)}">Clear</button>
+							</div>
+						{/if}
+					</div>
+				{/if}
+
+				<!-- C + D: one pinned line. Pinned notes lead it as a chip that keeps
+				     the first note's preview and expands the notes in place below;
+				     pinned stations follow (review §3.1 C, D). One line instead of
+				     two keeps the first row within 150 px of the top. -->
+				{#if $pinnedCheckIns.length > 0 || $pinnedNotes.length > 0}
+					<div class="pin-strip" role="group" aria-label="Pinned notes and stations">
+						{#if $pinnedNotes.length > 0}
+							<button
+								class="pinned-notes-toggle"
+								class:pnt-alone={$pinnedCheckIns.length === 0}
+								aria-expanded={pinnedNotesOpen}
+								aria-controls="roster-pinned-notes"
+								title={pinnedNotesOpen ? undefined : $pinnedNotes[0].content}
+								onclick={() => (pinnedNotesOpen = !pinnedNotesOpen)}
+							>
+								<svg class="pnt-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+								<span class="pnt-label">{$pinnedNotes.length}{' '}<span class="pnt-word">pinned&nbsp;</span>note{$pinnedNotes.length === 1 ? '' : 's'}</span>
+								{#if !pinnedNotesOpen}
+									<span class="pnt-preview">— {$pinnedNotes[0].content}</span>
+								{/if}
+							</button>
+						{/if}
+						<!-- Urgent, then stale, first (pinStripOrder); the NCS's order holds within each. -->
+						{#each pinStripOrder($pinnedCheckIns, $ageClock) as pci (pci.callsign)}
+							{@const isStale = isStaleCheckIn(pci, $ageClock)}
+							{@const isUrgent = pci.status === 'missing' || pci.traffic === 'emergency' || staleLevel(pci.lastHeard, $ageClock) === 'overdue'}
+							{@const who = stationIdentity(pci, $rideMode)}
+							{@const age = ageShort(pci.lastHeard, $ageClock)}
+							<!-- The chip is a group of two real buttons (go to the row, unpin), so
+							     Enter and Space both work and no button nests in another (F14).
+							     Dragging to reorder is an Operator write. -->
+							<!-- svelte-ignore a11y_no_static_element_interactions -->
+							<div
+								class="pin-chip"
+								class:pin-stale={isStale && !isUrgent}
+								class:pin-urgent={isUrgent}
+								class:pin-busy={rosterBusy.has(pci.id) || rosterBusy.has('pins')}
+								draggable={$canOperate ? 'true' : 'false'}
+								ondragstart={(e) => { if ($canOperate) onPinDragStart(e, pci.callsign); }}
+								ondragover={onPinDragOver}
+								ondrop={(e) => onPinDrop(e, pci.callsign)}
+							>
+								<button
+									class="pin-chip-main"
+									aria-label="Go to {who.primary}{who.secondary ? ` (${who.secondary})` : ''}, {statusLabel(pci.status)}{pci.traffic === 'emergency' ? ', emergency traffic' : ''}, heard {ageLabel(pci.lastHeard, $ageClock)}"
+									onclick={() => goToStation(pci)}
+								>
+									<span class="pin-dot" style="background: {statusColor(pci.status)}" aria-hidden="true"></span>
+									<span class="pin-call" class:mono={who.primaryIsCallsign}>{who.primary}</span>
+									{#if who.secondary}
+										<span class="pin-tactical">{who.secondary}</span>
+									{/if}
+									<span class="pin-status" style="color: {statusTextColor(pci.status)}">{statusLabel(pci.status)}</span>
+									{#if age}<span class="pin-age {staleClass(pci.lastHeard, $ageClock)}">{age}</span>{/if}
+								</button>
+								{#if $canOperate}
+									<button class="pin-remove" aria-label="Unpin {pci.callsign}" title="Unpin {pci.callsign}" aria-disabled={rosterBusy.has(pci.id)} onclick={() => handleUnpinStation(pci.callsign)}>
+										<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+									</button>
+								{/if}
 							</div>
 						{/each}
 					</div>
 				{/if}
 
-				<!-- Pinned stations strip -->
-				{#if $pinnedCheckIns.length > 0}
-					<div class="pin-strip">
-						{#each $pinnedCheckIns as pci (pci.callsign)}
-							{@const staleMs = Date.now() - new Date(pci.lastHeard).getTime()}
-							{@const isStale = staleMs > 20 * 60 * 1000}
-							{@const isUrgent = pci.status === 'missing' || pci.traffic === 'emergency'}
-							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div
-								class="pin-chip"
-								role="button"
-								tabindex="0"
-								class:pin-stale={isStale && !isUrgent}
-								class:pin-urgent={isUrgent}
-								draggable="true"
-								ondragstart={(e) => onPinDragStart(e, pci.callsign)}
-								ondragover={onPinDragOver}
-								ondrop={(e) => onPinDrop(e, pci.callsign)}
-								onclick={() => scrollToOperator(pci.callsign)}
-								onkeydown={(e) => { if (e.key === 'Enter') scrollToOperator(pci.callsign); }}
-								title="{pci.callsign} — {pci.status} — click to scroll"
-							>
-								<span class="pin-dot" style="background: {statusColors[pci.status]}"></span>
-								<span class="pin-call">{pci.callsign}</span>
-								{#if pci.tacticalCall}
-									<span class="pin-tactical">{pci.tacticalCall}</span>
-								{/if}
-								<span class="pin-age {stalenessClass(pci.lastHeard)}">{stalenessLabel(pci.lastHeard)}</span>
-								<button class="pin-remove" title="Unpin" onclick={(e) => { e.stopPropagation(); handleUnpinStation(pci.callsign); }}>✕</button>
-							</div>
-						{/each}
+				<!-- D, expanded: the pinned notes in full, under the pinned line. -->
+				{#if $pinnedNotes.length > 0}
+					{#if pinnedNotesOpen}
+						<div class="pinned-banner" id="roster-pinned-notes">
+							{#each $pinnedNotes as pn (pn.id)}
+								<!-- Neutral edge (M10): a category is not an alarm, so medical
+								     is not red here any more than it is on the row. -->
+								<div class="pinned-note">
+									<span class="pinned-cat">{noteCategoryName(pn.category)}</span>
+									<span class="pinned-text">{pn.content}</span>
+									<span class="pinned-age">{timeAgo(pn.createdAt)}</span>
+									{#if $canOperate}
+										<button class="pinned-remove" title="Unpin note" aria-label="Unpin note: {pn.content}" onclick={() => handleTogglePin(pn.id)}>
+											<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+										</button>
+									{/if}
+								</div>
+							{/each}
+						</div>
+					{/if}
+				{/if}
+				</div>
+				</div>
+				{/if}
+
+				<!-- E: Tailgate degraded mode (#131), said once above the roster -->
+				<TailgateDegradedLine />
+
+				<!-- Roll call in progress (review F8): how many have answered, and
+				     the way to end it. Unanswered rows say "Roll call: awaiting". -->
+				{#if rollCallNow}
+					{@const pct = rollCallNow.total === 0 ? 100 : Math.round((rollCallNow.answered / rollCallNow.total) * 100)}
+					<div class="rc-line" role="group" aria-label="Roll call in progress">
+						<svg class="rc-glyph" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M1 8h3l2-5 3 10 2-5h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+						</svg>
+						<span class="rc-text">
+							<span class="rc-count">{rollCallProgressText(rollCallNow)}</span>
+							<span class="rc-meta">{rollCallMetaText(rollCallNow, $ageClock)}</span>
+						</span>
+						{#if $canOperate}
+							<button class="rc-close" onclick={closeRollCall} aria-disabled={rollCallPending} aria-describedby="rc-close-help">Close roll call</button>
+							<span class="sr-only" id="rc-close-help">Stations that have not answered are recorded as missed.</span>
+						{/if}
+						<span class="rc-meter" aria-hidden="true"><span class="rc-meter-fill" style="width: {pct}%"></span></span>
 					</div>
 				{/if}
 
 				<!-- Roster -->
-				<div class="roster">
-					{#each displayedCheckIns as ci (ci.id)}
-						{@const phone = $phoneBook.forCheckIn(ci.id)}
-						{@const phoneHolder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
-						{@const phoneFallback = phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
-						<div class="operator-card" data-callsign={ci.callsign} class:released={ci.status === 'released'} class:highlighted={highlightedCheckInId === ci.id} class:mission-highlighted={$highlightedCheckIns.has(ci.id)}>
-							<div class="op-status-bar" class:wx-warning={$weatherCheckInIds.has(ci.id)} style="background: {statusColors[ci.status]}"></div>
-							<div class="op-main">
-								<div class="op-header">
-									<span class="op-callsign">{ci.callsign}</span>
-									{#if $weatherCheckInIds.has(ci.id)}
-										<WxTierGlyph tier="warning" size={11} title="Inside an active NWS warning" />
-									{/if}
-									{#if ci.tacticalCall}
-										<span class="op-tactical">"{ci.tacticalCall}"</span>
-									{/if}
-									{#if phone}
-										<PhoneChip chip={phone} size="sm" />
-									{/if}
-									{#if ci.source === 'voice'}
-										<span class="source-badge vox">VOX</span>
-									{/if}
-									{#if ci.category && ci.category !== 'general'}
-										{@const catMeta = stationCategoryMeta[ci.category as StationCategory]}
-										{#if catMeta}
-											<span class="source-badge cat-badge" style="background: {catMeta.color}">{catMeta.short}</span>
-										{/if}
-									{/if}
-									{#if ci.trackedStations?.length > 0}
-										<button class="device-badge" onclick={() => toggleDeviceList(ci.id)}>{ci.trackedStations.length} dev</button>
-									{/if}
-									{#if ci.traffic && ci.traffic !== 'none'}
-										<span class="traffic-badge" style="background: {trafficColors[ci.traffic]}">{trafficLabels[ci.traffic as TrafficType]}</span>
-									{/if}
-									<span class="op-age {stalenessClass(ci.lastHeard)}">{stalenessLabel(ci.lastHeard)}</span>
-								</div>
-								{#if ci.operatorName || ci.location}
-									<div class="op-detail">
-										{#if ci.operatorName}
-											<span>{ci.operatorName}</span>
-										{/if}
-										{#if ci.location}
-											<span class="op-location">{ci.location}</span>
-										{/if}
-									</div>
+				<!-- One roster row; rendered by each section below. -->
+				{#snippet rosterRow(ci: NetCheckIn)}
+					{@const phone = $phoneBook.forCheckIn(ci.id)}
+					{@const holder = phone ? ($phoneBook.seatForCheckIn(ci.id)?.role?.holder ?? null) : null}
+					<RosterCard
+						{ci}
+						now={$ageClock}
+						netId={$activeNet?.id ?? ''}
+						leadTactical={$rideMode}
+						canOperate={$canOperate}
+						{phone}
+						phoneHolder={phone && holder && holderDiffers(holder, ci) ? phone.holder : null}
+						phoneFallback={phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
+						missions={(ci.missionIds ?? []).map((mid) => missionsById.get(mid)).filter((mm) => !!mm)}
+						sagLeg={pickerSagLegs.get(ci.id) ?? null}
+						assignable={assignableMissions}
+						missionStationCount={missionStationCount}
+						notes={$notesByCheckIn.get(ci.id) ?? NO_NOTES}
+						pinned={isPinned(ci.callsign)}
+						inWarning={$weatherCheckInIds.has(ci.id)}
+						awaiting={rollCallAwaiting.has(ci.id)}
+						busy={rosterBusy.has(ci.id)}
+						highlighted={highlightedCheckInId === ci.id}
+						missionHighlighted={$highlightedCheckIns.has(ci.id)}
+						hoveredMissionId={$hoveredMissionId}
+						section={rowOpen?.id === ci.id ? rowOpen.section : null}
+						canCheckBackIn={ci.status === 'released' && canCheckBackIn(ci, $checkIns)}
+						checkedOutText={checkedOutLabel(ci)}
+						actions={rowActions(ci)}
+						noteComposer={rowNoteComposer}
+					/>
+				{/snippet}
+
+				<!-- F: sections with sticky headers and counts (review F25). Alphabetical
+				     inside each, so only a status (or attention) change moves a row. -->
+				<div class="roster" class:roster--no-cmd={!$canOperate} onfocusin={rosterFocusIn} onfocusout={rosterFocusOut}>
+					{#each rosterSections as g (g.id)}
+						{@const open = isGroupOpen(g.id)}
+						{@const tone = g.id === 'attention' ? groupTone(g.rows, $ageClock) : 'neutral'}
+						<section class="roster-group rg-{g.id}" aria-labelledby="rg-h-{g.id}">
+							<h3 class="rg-head" id="rg-h-{g.id}">
+								{#if g.collapsible}
+									<button
+										class="rg-toggle"
+										aria-expanded={open}
+										aria-controls="rg-rows-{g.id}"
+										aria-label="{g.label}, {g.count} station{g.count === 1 ? '' : 's'}. {open ? 'Hide' : 'Show'}"
+										onclick={() => setGroupOpen(g.id, !open)}
+									>
+										<svg class="rg-chevron" class:open width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+										<span class="rg-label">{g.label}</span>
+										<span class="rg-count">{g.count}</span>
+									</button>
+								{:else}
+									<span class="rg-label">{g.label}</span>
+									<span class="rg-count rg-count--{tone}">{g.count}<span class="sr-only">{g.count === 1 ? ' station' : ' stations'}</span></span>
 								{/if}
-								{#if phone && phoneHolder && holderDiffers(phoneHolder, ci)}
-									<div class="op-detail op-phone-holder">Phone: {phone.holder}</div>
-								{/if}
-								<div class="op-position">
-									{#if ci.lat != null && ci.lon != null}
-										<button class="pos-flyto" onclick={() => onFlyTo?.(ci.lat!, ci.lon!)}>
-											📍 {ci.lat!.toFixed(4)}, {ci.lon!.toFixed(4)}
-										</button>
-										{#if ci.source === 'voice'}
-											<button class="pos-place-btn" title="Update position"
-												onclick={() => onPlaceOperator?.(ci.id, ci.callsign)}>⊕</button>
-										{/if}
-									{:else}
-										<button class="pos-place-btn pos-no-position"
-											onclick={() => onPlaceOperator?.(ci.id, ci.callsign)}>
-											📍 Place on map
-										</button>
-									{/if}
-								</div>
-								{#if ci.missionIds?.length > 0}
-									<div class="op-mission-chips">
-									{#each ci.missionIds as mid (mid)}
-										{@const linkedMission = $missions.find((m) => m.id === mid)}
-										{#if linkedMission}
-											<!-- svelte-ignore a11y_no_static_element_interactions -->
-											<div
-													class="op-mission-chip"
-													class:chip-highlighted={$hoveredMissionId === mid}
-													style="--mission-color: {trafficColors[linkedMission.priority] ?? '#6b7280'}"
-													onmouseenter={() => hoveredMissionId.set(mid)}
-													onmouseleave={() => hoveredMissionId.set(null)}
-												>
-													<span class="mission-chip-dot"></span>
-													<span class="mission-chip-title">{linkedMission.title}</span>
-													<button class="mission-chip-remove" title="Unassign mission" aria-label="Unassign {linkedMission.title}" onclick={(e) => { e.stopPropagation(); handleUnassignMission(ci.id, mid); }}>✕</button>
-												</div>
-										{/if}
+							</h3>
+							<!-- Always rendered so the toggle's aria-controls resolves; rows mount only when open. -->
+							<div class="rg-rows" id="rg-rows-{g.id}" hidden={!open}>
+								{#if open}
+									{#each g.rows as ci (ci.id)}
+										{@render rosterRow(ci)}
 									{/each}
-									</div>
-								{/if}
-								{#if ci.missedRollCalls > 0}
-									<div class="missed-badge">
-										<span>Missed {ci.missedRollCalls} roll call{ci.missedRollCalls > 1 ? 's' : ''}</span>
-										<button class="rollcall-respond-btn" onclick={() => handleRollCallResponse(ci)} title="Mark as responded">Responded</button>
-									</div>
-								{/if}
-								<!-- Inline note preview -->
-								{#if ($notesByCheckIn.get(ci.id)?.length ?? 0) > 0}
-									{@const ciNotes = $notesByCheckIn.get(ci.id)!}
-									{@const latest = ciNotes[0]}
-									{@const catMeta = noteCategoryMeta[latest.category as NoteCategory]}
-									<button class="note-preview" onclick={() => { expandedNotesCheckInId = expandedNotesCheckInId === ci.id ? null : ci.id; }}>
-										<span class="note-preview-cat" style="background: {catMeta?.color ?? '#6b7280'}">{latest.category}</span>
-										<span class="note-preview-text">{latest.content}</span>
-										{#if ciNotes.length > 1}
-											<span class="note-preview-count">+{ciNotes.length - 1}</span>
-										{/if}
-										<span class="note-preview-age">{timeAgo(latest.createdAt)}</span>
-									</button>
 								{/if}
 							</div>
-							{#if ci.status === 'released'}
-							<div class="op-action-bar op-action-bar--out">
-								<span class="bar-out-label">{checkedOutLabel(ci)}</span>
-								{#if canCheckBackIn(ci, $checkIns)}
-									<button class="bar-btn bar-btn--checkin" aria-label="Check {ci.callsign} back in" disabled={rosterBusy.has(ci.id)} onclick={() => handleReCheckIn(ci)}>
-										{rosterBusy.has(ci.id) ? 'Checking in…' : 'Check back in'}
-									</button>
-								{/if}
-							</div>
+						</section>
+					{/each}
+					{#if $checkIns.length === 0}
+						<div class="roster-empty">
+							<p class="roster-empty-title">No stations checked in yet</p>
+							{#if $canOperate}
+								<p class="roster-empty-body">Type a callsign above and press Enter. Add R, P, W or E for traffic: <kbd>KD7BBC R</kbd></p>
+								<button class="roster-empty-btn" onclick={() => quickAddRef?.focus()}>Check in a station</button>
 							{:else}
-							<div class="op-action-bar">
-								<select
-									class="bar-select"
-									value={ci.status}
-									onchange={(e) => handleStatusChange(ci, (e.target as HTMLSelectElement).value as OperatorStatus)}
-								>
-									<option value="available">Available</option>
-									<option value="assigned">Assigned</option>
-									<option value="enroute">En Route</option>
-									<option value="onscene">On Scene</option>
-									<option value="brb">BRB</option>
-									<option value="missing">Missing</option>
-								</select>
-								<select
-									class="bar-select"
-									value={ci.traffic || 'none'}
-									onchange={(e) => handleTrafficChange(ci, (e.target as HTMLSelectElement).value as TrafficType)}
-								>
-									<option value="none">Traffic</option>
-									<option value="routine">Routine</option>
-									<option value="priority">Priority</option>
-									<option value="welfare">Welfare</option>
-									<option value="emergency">Emergency</option>
-								</select>
-								<select
-									class="bar-select"
-									value={ci.category || 'general'}
-									onchange={(e) => handleCategoryChange(ci, (e.target as HTMLSelectElement).value as StationCategory)}
-								>
-									{#each Object.entries(stationCategoryMeta) as [key, meta]}
-										<option value={key}>{meta.label}</option>
-									{/each}
-								</select>
-								<!-- Actions stay together; the group wraps onto its own line when the row is full. -->
-								<div class="bar-actions">
-								<CallButton chip={phone} netId={$activeNet?.id ?? ''} />
-								{#if phoneFallback}
-									<!-- Phone DOWN / No phone (#134): the radio side, next to Call. -->
-									<button class="bar-btn bar-btn--aprs" aria-label={phoneFallback.label} title={phoneFallback.label} onclick={() => openConversation(phoneFallback.to, { focusCompose: true })}>
-										<span aria-hidden="true">✉</span><span class="bar-btn-word">&nbsp;{phoneFallback.to}</span>
-									</button>
-								{/if}
-								<button class="bar-btn" class:active={assigningCheckInId === ci.id} aria-expanded={assigningCheckInId === ci.id} title="Assign Mission" onclick={() => { assigningCheckInId = assigningCheckInId === ci.id ? null : ci.id; }}>Assign</button>
-								<button class="bar-btn" title="Note" onclick={() => { if (noteCheckInId === ci.id) { closeNoteComposer(); } else { openNoteComposer({ checkInId: ci.id }); } }}>Note</button>
-								<button class="bar-btn bar-btn--checkout" title="Check {ci.callsign} out of the net" aria-label="Check out {ci.callsign}" disabled={rosterBusy.has(ci.id)} onclick={() => handleCheckOut(ci)}>Check out</button>
-									<div class="overflow-wrap">
-									<button class="bar-btn overflow-trigger" onclick={(e) => toggleOverflow(e, ci.id)} title="More actions" aria-label="More actions for {ci.callsign}" aria-haspopup="menu" aria-expanded={overflowOpenId === ci.id}>
-										<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="12" cy="8" r="1.5" fill="currentColor"/></svg>
-									</button>
-									{#if overflowOpenId === ci.id}
-										<div class="overflow-menu" role="menu" aria-label="More actions for {ci.callsign}" style="top:{overflowPos.top}px; left:{overflowPos.left}px" class:above={overflowAbove} bind:this={overflowMenuEl} use:topLayer use:focusFirstItem>
-											{#if ci.lat != null && ci.lon != null}
-												<button role="menuitem" class="overflow-item" onclick={() => { onFlyTo?.(ci.lat!, ci.lon!); overflowOpenId = null; }}>Fly to</button>
-											{/if}
-											<button role="menuitem" class="overflow-item" class:active={expandedDeviceId === ci.id} onclick={() => { toggleDeviceList(ci.id); overflowOpenId = null; }}>Tracked devices</button>
-											{#if isPinned(ci.callsign)}
-												<button role="menuitem" class="overflow-item" onclick={() => { handleUnpinStation(ci.callsign); overflowOpenId = null; }}>Unpin from strip</button>
-											{:else}
-												<button role="menuitem" class="overflow-item" onclick={() => { handlePinStation(ci.callsign); overflowOpenId = null; }}>Pin to strip</button>
-											{/if}
-											{#if ci.missedRollCalls > 0}
-												<button role="menuitem" class="overflow-item" onclick={() => { handleRollCallResponse(ci); overflowOpenId = null; }}>Roll call response</button>
-											{/if}
-										</div>
-									{/if}
-									</div>
-								</div>
-							</div>
-							{/if}
-
-							<!-- Expandable sections (full card width) -->
-							{#if expandedDeviceId === ci.id}
-								<div class="card-expand">
-									<div class="device-list">
-										{#each ci.trackedStations || [] as dev}
-											<div class="device-chip">
-												<span class="device-call">{dev.callsign}</span>
-												<span class="device-type">{dev.autoLinked ? 'SSID' : 'manual'}</span>
-												<button class="device-remove" onclick={() => handleRemoveTrackedStation(ci.id, dev.callsign)} title="Remove">×</button>
-											</div>
-										{/each}
-										<div class="device-add">
-											<input
-												type="text"
-												bind:value={addDeviceCallsign}
-												placeholder="Callsign"
-												class="device-add-input"
-												onkeydown={(e) => { if (e.key === 'Enter') handleAddTrackedStation(ci.id); if (e.key === 'Escape') { expandedDeviceId = null; } }}
-											/>
-											<button class="device-add-btn" onclick={() => handleAddTrackedStation(ci.id)} disabled={!addDeviceCallsign.trim()}>+</button>
-										</div>
-									</div>
-								</div>
-							{/if}
-
-							{#if assigningCheckInId === ci.id}
-								<div class="card-expand">
-									<MissionPicker
-										missions={$missions.filter((mm) => mm.status !== 'complete')}
-										excludeIds={ci.missionIds ?? []}
-										ariaLabel="Assign mission to {ci.callsign}"
-										onSelect={(mm) => assignOperator(mm.id, ci.id)}
-										onClose={() => { assigningCheckInId = null; }}
-									/>
-								</div>
-							{/if}
-
-							{#if noteCheckInId === ci.id}
-								<div class="card-expand">
-									<div class="note-composer">
-										<div class="note-cat-row">
-											{#each Object.entries(noteCategoryMeta) as [key, meta]}
-												<button
-													class="note-cat-chip"
-													class:active={noteCategory === key}
-													style="--cat-color: {meta.color}"
-													onclick={() => { noteCategory = key as NoteCategory; }}
-												>{meta.label}</button>
-											{/each}
-										</div>
-										<textarea
-											class="note-textarea"
-											bind:value={noteContent}
-											placeholder="Note text..."
-											rows="2"
-											onkeydown={(e) => { if (e.key === 'Escape') closeNoteComposer(); }}
-										></textarea>
-										<div class="note-sev-row">
-											<span class="note-sev-label">Severity:</span>
-											{#each Object.entries(severityMeta) as [key, meta]}
-												<button
-													class="note-sev-dot"
-													class:active={noteSeverity === key}
-													style="--sev-color: {meta.color}"
-													title={meta.label}
-													onclick={() => { noteSeverity = key as NoteSeverity; }}
-												></button>
-											{/each}
-											<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim()}>Save</button>
-										</div>
-									</div>
-								</div>
-							{/if}
-
-							<!-- Expanded note history -->
-							{#if expandedNotesCheckInId === ci.id}
-								{@const ciNotes = $notesByCheckIn.get(ci.id) || []}
-								<div class="card-expand">
-									<div class="note-history">
-										{#each ciNotes as n}
-											{@const nCat = noteCategoryMeta[n.category as NoteCategory]}
-											<div class="note-history-item" style="--note-border-color: {nCat?.color ?? '#6b7280'}">
-												<div class="note-history-header">
-													<span class="note-history-cat" style="background: {nCat?.color ?? '#6b7280'}">{n.category}</span>
-													{#if n.severity && n.severity !== 'info'}
-														<span class="note-history-sev" style="color: {severityMeta[n.severity as NoteSeverity]?.color ?? '#6b7280'}">{n.severity}</span>
-													{/if}
-													<span class="note-history-author">{n.authorName}</span>
-													<span class="note-history-time">{timeAgo(n.createdAt)}</span>
-												</div>
-												<p class="note-history-content">{n.content}</p>
-											</div>
-										{/each}
-										{#if ciNotes.length === 0}
-											<p class="empty" style="padding: 0.5rem;">No notes for this operator.</p>
-										{/if}
-									</div>
-								</div>
+								<p class="roster-empty-body">Stations appear here as net control checks them in.</p>
 							{/if}
 						</div>
-					{/each}
-					{#if $sortedCheckIns.length === 0}
-						<p class="empty">No operators checked in. Use the input above to add.</p>
-					{:else if displayedCheckIns.length === 0 && (metricsFilter || categoryFilter)}
-						<p class="empty">No operators match filter. <button class="link-btn" onclick={() => { metricsFilter = null; categoryFilter = null; }}>Clear filters</button></p>
+					{:else if displayedCheckIns.length === 0 && rosterFiltered}
+						<div class="roster-empty">
+							<p class="roster-empty-title">No stations match {filterDescription(rosterFilter)}</p>
+							<p class="roster-empty-body">{$activeCheckIns.length} station{$activeCheckIns.length === 1 ? ' is' : 's are'} checked in.</p>
+							<button class="roster-empty-btn" onclick={clearRosterFilter}>Clear filter</button>
+						</div>
 					{/if}
 				</div>
 
 			{:else if currentTab === 'missions'}
-				<!-- Mission toolbar -->
-				<div class="mission-toolbar">
-					{#if !showMissionForm}
-						<button class="btn-secondary btn-sm" onclick={() => (showMissionForm = true)}>+ Mission</button>
-					{/if}
-					<div class="mission-filter-chips">
-						<button class="filter-chip" class:active={missionFilter === 'all'} onclick={() => (missionFilter = 'all')}>All {$missions.length}</button>
-						<button class="filter-chip" class:active={missionFilter === 'active'} onclick={() => (missionFilter = 'active')}>Active {activeMissionCount}</button>
-						{#if completeMissionCount > 0}
-							<button class="filter-chip" class:active={missionFilter === 'complete'} onclick={() => (missionFilter = 'complete')}>Done {completeMissionCount}</button>
+				<!-- Quick create (review §3.1 A, M20): a sticky title bar. Enter
+				     creates the mission (Routine unless More says otherwise) and
+				     focus lands on the new row's Assign. More opens the rest of the
+				     form below; its fields are kept while it is folded, and the More
+				     button counts them so a fold never hides what Enter will send. -->
+				{#if $canOperate}
+					<div class="quick-add mission-quick">
+						<div class="quick-add-wrap">
+							<input
+								type="text"
+								class="quick-add-input mission-quick-input"
+								bind:value={newMissionTitle}
+								bind:this={titleEl}
+								placeholder={isDesktop ? 'New mission — type a title and press Enter' : 'New mission…'}
+								aria-label="New mission title"
+								aria-describedby={formError ? 'mission-form-error' : undefined}
+								aria-invalid={!!formError}
+								autocomplete="off"
+								oninput={() => { if (formError === MISSION_TITLE_ERROR && newMissionTitle.trim()) formError = ''; }}
+								onkeydown={onQuickCreateKeydown}
+							/>
+							{#if !showMissionForm}
+								<button
+									class="quick-add-btn"
+									onclick={handleCreateMission}
+									disabled={missionSubmitting || !newMissionTitle.trim()}
+									aria-busy={missionSubmitting}
+									aria-label={newMissionTitle.trim() ? `Create mission: ${newMissionTitle.trim()}` : 'Create mission'}
+									title="Create mission"
+								><RosterIcon name="plus" size={16} /></button>
+							{/if}
+							<button
+								class="bar-btn mission-more"
+								class:active={showMissionForm}
+								aria-expanded={showMissionForm}
+								aria-controls="mission-form"
+								aria-label={missionExtras > 0 ? `More options, ${missionExtras} set` : 'More options'}
+								onclick={toggleMissionMore}
+							>
+								More{#if missionExtras > 0 && !showMissionForm}<span class="mission-more-count" aria-hidden="true">{missionExtras}</span>{/if}
+								<svg class="mission-more-chev" class:open={showMissionForm} width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+							</button>
+						</div>
+						{#if formError && !showMissionForm}
+							<div class="form-error mission-quick-error" id="mission-form-error" role="alert">{formError}</div>
 						{/if}
 					</div>
-				</div>
+				{/if}
 
-				{#if showMissionForm}
-					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div class="mission-form" onkeydown={onFormKeydown}>
-						<input
-							type="text"
-							class="mission-title-input"
-							bind:value={newMissionTitle}
-							bind:this={titleEl}
-							placeholder="Mission title"
-							aria-label="Mission title"
-							onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleCreateMission(); } }}
-						/>
-
+				{#if showMissionForm && $canOperate}
+					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+					<div class="mission-form" id="mission-form" role="group" aria-label="More options for the new mission" onkeydown={onFormKeydown}>
 						<div class="mission-loc-field">
 							{#if pickingOnMap}
 								<button type="button" class="loc-trigger picking" bind:this={locFieldTriggerEl} onclick={onLocTriggerClick}>
@@ -3511,11 +4373,11 @@
 										}
 									>
 										{#if missionLocAnn}
-											<span class="loc-chip-icon" style="--loc-cat-color: {categoryMeta[missionLocAnn.category]?.defaultColor ?? '#6b7280'}">
+											<span class="loc-chip-icon" style="--loc-cat-color: {categoryMeta[missionLocAnn.category]?.defaultColor ?? 'var(--color-tag-neutral)'}">
 												<svg width="16" height="16" viewBox="0 0 16 16"><path d={categoryMeta[missionLocAnn.category]?.icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
 											</span>
 										{:else}
-											<span class="loc-chip-icon" style="--loc-cat-color: #6b7280">
+											<span class="loc-chip-icon" style="--loc-cat-color: var(--color-tag-neutral)">
 												<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 1C5.24 1 3 3.24 3 6c0 3.75 5 9 5 9s5-5.25 5-9c0-2.76-2.24-5-5-5zm0 7a2 2 0 110-4 2 2 0 010 4z" fill="currentColor"/></svg>
 											</span>
 										{/if}
@@ -3542,7 +4404,7 @@
 									<button type="button" class="loc-chip-map" title="Pick on map" aria-label="Pick on map" onclick={startMapPick}>
 										<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1C5.24 1 3 3.24 3 6c0 3.75 5 9 5 9s5-5.25 5-9c0-2.76-2.24-5-5-5zm0 7a2 2 0 110-4 2 2 0 010 4z" fill="currentColor"/></svg>
 									</button>
-									<button type="button" class="loc-chip-clear" title="Clear location" aria-label="Clear location" onclick={clearLocation}>✕</button>
+									<button type="button" class="loc-chip-clear" title="Clear location" aria-label="Clear location" onclick={clearLocation}><RosterIcon name="close" size={14} /></button>
 								</div>
 								{#if missionLocLat != null && missionLocLon != null}
 									<div class="loc-reverse" aria-label="This location in other formats">
@@ -3610,7 +4472,7 @@
 											class:highlight={locHighlight === 0}
 											onmousedown={() => startMapPick()}
 										>
-											📍 Choose on map
+											<RosterIcon name="mapPin" size={14} />Choose on map
 										</button>
 
 										{#if geocodeRowCount === 1 && locGeocode && !isGeocodeError(locGeocode)}
@@ -3696,7 +4558,7 @@
 												class:highlight={locHighlight === rowIdx}
 												onmousedown={() => selectLocationAnnotation(ann)}
 											>
-												<span class="loc-opt-icon" style="--loc-cat-color: {categoryMeta[ann.category]?.defaultColor ?? '#6b7280'}">
+												<span class="loc-opt-icon" style="--loc-cat-color: {categoryMeta[ann.category]?.defaultColor ?? 'var(--color-tag-neutral)'}">
 													<svg width="16" height="16" viewBox="0 0 16 16"><path d={categoryMeta[ann.category]?.icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
 												</span>
 												<span class="loc-opt-label">{ann.label}</span>
@@ -3751,11 +4613,23 @@
 							{/each}
 						</div>
 
-						<div class="mission-assign-field">
-							<span class="mission-assign-label">
-								Assign operators
-								{#if newMissionAssigneeIds.length > 0}<span class="link-count">({newMissionAssigneeIds.length})</span>{/if}
-							</span>
+						<textarea class="mission-desc" bind:value={newMissionDesc} rows="2" placeholder="Description (optional)" aria-label="Description"></textarea>
+
+						<!-- The two long lists fold behind their counts, so Create stays on screen (§3.6). -->
+						<div class="mission-form-lists">
+							<button type="button" class="bar-btn" class:active={formStationsOpen} aria-expanded={formStationsOpen} aria-controls="mf-stations" onclick={() => (formStationsOpen = !formStationsOpen)}>
+								<svg class="mission-more-chev" class:open={formStationsOpen} width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+								Assign stations{newMissionAssigneeIds.length > 0 ? ` (${newMissionAssigneeIds.length})` : ''}
+							</button>
+							{#if linkableAnnotations.length > 0}
+								<button type="button" class="bar-btn" class:active={formLinksOpen} aria-expanded={formLinksOpen} aria-controls="mf-links" onclick={() => (formLinksOpen = !formLinksOpen)}>
+									<svg class="mission-more-chev" class:open={formLinksOpen} width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+									Link locations{selectedAnnotationIds.length > 0 ? ` (${selectedAnnotationIds.length})` : ''}
+								</button>
+							{/if}
+						</div>
+						<div class="mission-assign-field" id="mf-stations" hidden={!formStationsOpen}>
+							{#if formStationsOpen}
 							{#if newMissionAssigneeIds.length > 0}
 								<div class="mission-operators">
 									{#each newMissionAssigneeIds as ciId (ciId)}
@@ -3763,8 +4637,9 @@
 										{#if pickedCi}
 											<MissionOpChip
 												callsign={pickedCi.callsign}
+												tacticalCall={pickedCi.tacticalCall}
+												leadTactical={$rideMode}
 												status={pickedCi.status}
-												color={statusColors[pickedCi.status]}
 												removable
 												onRemove={() => toggleMissionAssignee(pickedCi.id)}
 											/>
@@ -3772,292 +4647,150 @@
 									{/each}
 								</div>
 							{/if}
-							<OperatorPicker
-								candidates={$activeCheckIns}
-								selectedIds={newMissionAssigneeIds}
-								mode="multi"
-								ariaLabel="Assign operators to this mission"
-								emptyLabel="No operators checked in"
-								onSelect={(ci) => toggleMissionAssignee(ci.id)}
-							/>
+							{#if assigningMission}
+								<!-- A mission's own picker is open below: one station picker
+								     on screen at a time (M18). -->
+								<p class="form-picker-held">
+									<span>Picking stations for {assigningMission.title}.</span>
+									<button type="button" class="btn-mini" onclick={pickForNewMission}>Pick for this mission</button>
+								</p>
+							{:else}
+								<OperatorPicker
+									candidates={$activeCheckIns}
+									selectedIds={newMissionAssigneeIds}
+									ariaLabel="Assign stations to this mission"
+									leadTactical={$rideMode}
+									now={$ageClock}
+									warningIds={$weatherCheckInIds}
+									missionCounts={pickerMissionCounts}
+									sagLegs={pickerSagLegs}
+									emptyLabel="No stations checked in"
+									onSelect={(ci) => toggleMissionAssignee(ci.id)}
+								/>
+							{/if}
+							{/if}
+						</div>
+						<div class="annotation-link-section" id="mf-links" hidden={!formLinksOpen}>
+							{#if formLinksOpen}
+								<div class="annotation-chips-wrap" role="group" aria-label="Locations to link">
+									{#each linkableAnnotations as ann}
+										{@const cat = ann.category || 'general'}
+										{@const selected = selectedAnnotationIds.includes(ann.id)}
+										<button
+											type="button"
+											class="annotation-chip"
+											class:selected
+											aria-pressed={selected}
+											onclick={() => toggleAnnotationSelector(ann.id)}
+										>
+											<svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+												<path d={categoryMeta[cat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+											</svg>
+											{ann.label}
+										</button>
+									{/each}
+								</div>
+							{/if}
 						</div>
 
-						<button type="button" class="details-toggle" onclick={() => (detailsOpen = !detailsOpen)} aria-expanded={detailsOpen}>
-							<span aria-hidden="true">{detailsOpen ? '▾' : '▸'}</span>
-							Details & links
-							{#if newMissionDesc.trim() || selectedAnnotationIds.length > 0}
-								<span class="details-badge">
-									{[newMissionDesc.trim() ? 'note' : null, selectedAnnotationIds.length > 0 ? `${selectedAnnotationIds.length} linked` : null].filter(Boolean).join(' · ')}
-								</span>
-							{/if}
-						</button>
-
-						{#if detailsOpen}
-							<div class="mission-details">
-								<textarea bind:value={newMissionDesc} rows="2" placeholder="Description (optional)"></textarea>
-								{#if linkableAnnotations.length > 0}
-									<div class="annotation-link-section">
-										<span class="field-label-sm">Link Annotations {#if selectedAnnotationIds.length > 0}<span class="link-count">({selectedAnnotationIds.length})</span>{/if}</span>
-										<div class="annotation-chips-wrap">
-											{#each linkableAnnotations as ann}
-												{@const cat = ann.category || 'general'}
-												{@const selected = selectedAnnotationIds.includes(ann.id)}
-												<button
-													class="annotation-chip"
-													class:selected
-													onclick={() => toggleAnnotationSelector(ann.id)}
-												>
-													<svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-														<path d={categoryMeta[cat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-													</svg>
-													{ann.label}
-												</button>
-											{/each}
-										</div>
-									</div>
-								{/if}
-							</div>
-						{/if}
-
 						{#if formError}
-							<div class="form-error" role="alert">{formError}</div>
+							<div class="form-error" id="mission-form-error" role="alert">{formError}</div>
 						{/if}
 
 						<div class="sr-live" aria-live="polite">{srMessage}</div>
 
 						<div class="form-actions" class:submitting={missionSubmitting}>
-							<button type="button" class="btn-secondary" disabled={missionSubmitting} onclick={cancelMissionForm}>Cancel</button>
-							<button type="button" class="btn-primary" onclick={handleCreateMission} disabled={missionSubmitting || !newMissionTitle.trim()} aria-busy={missionSubmitting}>{missionSubmitting ? 'Creating…' : 'Create mission'}</button>
+							<button type="button" class="bar-btn" disabled={missionSubmitting} onclick={cancelMissionForm}>Cancel</button>
+							<button type="button" class="bar-btn bar-btn--primary" onclick={handleCreateMission} disabled={missionSubmitting || !newMissionTitle.trim()} aria-busy={missionSubmitting}>{missionSubmitting ? 'Creating…' : 'Create mission'}</button>
 						</div>
 					</div>
 				{/if}
 
-				<!-- Mission list -->
-				<div class="mission-list">
-					{#each filteredMissions as m (m.id)}
-						{@const assignedOps = operatorsForMission(m.id)}
-						{@const hasNoOperators = assignedOps.length === 0}
-						<!-- Bound once: annotationsForMission() scans every annotation in the
-						     app, and it was called twice per card (guard + each loop). Same
-						     call, same result and ordering — purely fewer scans. -->
-						{@const missionAnns = annotationsForMission(m.id)}
-						<div
-							class="mission-card priority-{m.priority}"
-							class:complete={m.status === 'complete'}
-							class:just-moved={recentlyChangedMissionId === m.id}
-							role="article"
-							onmouseenter={() => hoveredMissionId.set(m.id)}
-							onmouseleave={() => hoveredMissionId.set(null)}
-							onfocus={() => hoveredMissionId.set(m.id)}
-							onblur={() => hoveredMissionId.set(null)}
-						>
-							<div class="mission-body">
-								<div class="mission-header">
-									<span class="mission-title">{m.title}</span>
-									<span class="priority-badge priority-{m.priority}">{m.priority}</span>
-									<span class="mission-age">{missionElapsed(m)}</span>
-									<button
-										class="fly-to-btn"
-										onclick={() => handleFlyToMission(m)}
-										title="Fit map to mission area"
-									>
-										<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-											<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/>
-											<circle cx="8" cy="8" r="2" fill="currentColor"/>
-											<path d="M8 1v3M8 12v3M1 8h3M12 8h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-										</svg>
-									</button>
-								</div>
-								{#if m.description}
-									<p class="mission-desc">{m.description}</p>
-								{/if}
-								{#if m.location || (m.lat != null && m.lon != null)}
-									{#if isW3WLocation(m.location)}
-										{@const words = extractWords(m.location)}
-										{@const suffix = w3wSuffix(m.location)}
-										<div class="mission-location" aria-label={words ? `what3words location ${words.split('.').join(' dot ')}` : undefined}>
-											<span class="w3w-mark" aria-hidden="true">///</span><span class="w3w-words" aria-hidden="true">{words}</span>{#if suffix}<span class="w3w-near" aria-hidden="true"> · {suffix}</span>{/if}
-										</div>
-									{:else}
-										{@const geo = extractGeocode(m.location)}
-										{#if geo}
-											{@const suffix = geocodeNearSuffix(m.location)}
-											{@const geoLabel = geo.format === 'mgrs' ? formatMGRSGroups(geo.code) : geo.code}
-											<div class="mission-location" aria-label={`${geo.format === 'mgrs' ? 'MGRS grid reference' : 'Plus Code'} ${geoLabel}`}>
-												📍 <span class="geocode-code" aria-hidden="true">{geoLabel}</span>{#if suffix}<span class="w3w-near" aria-hidden="true"> · near {suffix}</span>{/if}
-											</div>
-										{:else}
-											<div class="mission-location">📍 {m.location || formatCoord(m.lat ?? 0, m.lon ?? 0)}</div>
-										{/if}
-									{/if}
-								{/if}
-
-								<!-- Assigned operators -->
-								<div class="mission-operators">
-									{#each assignedOps as op (op.id)}
-										<MissionOpChip
-											callsign={op.callsign}
-											status={op.status}
-											color={statusColors[op.status]}
-											removable={m.status !== 'complete'}
-											onRemove={() => unassignOperator(m.id, op.id)}
-										/>
-									{/each}
-									{#if hasNoOperators && m.status !== 'complete'}
-										<span class="mission-unassigned">No operators assigned</span>
-									{/if}
-								</div>
-
-								<!-- Linked annotations -->
-								{#if missionAnns.length > 0}
-									<div class="mission-annotations">
-										{#each missionAnns as ann}
-											{@const annCat = ann.category || 'general'}
-											<div class="mission-ann-chip">
-												<svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-													<path d={categoryMeta[annCat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-												</svg>
-												<span class="mission-ann-label">{ann.label}</span>
-												{#if m.status !== 'complete'}
-													<button class="mission-ann-remove" title="Unlink" onclick={() => handleUnlinkAnnotationFromMission(ann.id, m.id)}>×</button>
-												{/if}
-											</div>
-										{/each}
-									</div>
-								{/if}
-
-								<!-- Annotation link picker -->
-								{#if linkingAnnotationMissionId === m.id}
-									{@const availableAnns = linkableAnnotations.filter((a) => !a.missionIds?.includes(m.id))}
-									<div class="assign-picker">
-										{#each availableAnns as ann}
-											{@const annCat = ann.category || 'general'}
-											<button class="assign-option" onclick={() => handleLinkAnnotationToMission(m.id, ann.id)}>
-												<svg width="10" height="10" viewBox="0 0 16 16" fill="none">
-													<path d={categoryMeta[annCat].icon} stroke="currentColor" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-												</svg>
-												{ann.label}
-											</button>
-										{/each}
-										{#if availableAnns.length === 0}
-											<span class="assign-empty">No available annotations</span>
-										{/if}
-									</div>
-								{/if}
-
-								<!-- Assign operator picker (from mission side) -->
-								{#if assigningMissionId === m.id}
-									<OperatorPicker
-										candidates={$activeCheckIns}
-										selectedIds={$activeCheckIns.filter((ci) => ci.missionIds?.includes(m.id)).map((ci) => ci.id)}
-										mode="single"
-										ariaLabel="Assign operator to {m.title}"
-										onSelect={(ci) => assignOperator(m.id, ci.id)}
-										onHover={(ci) => handleAssignPickerHover(m, ci)}
-										onHoverEnd={() => hoveredCheckInId.set(null)}
-										onClose={() => { assigningMissionId = null; }}
-									/>
-								{/if}
-
-								<!-- Inline note preview on mission card -->
-								{#if ($notesByMission.get(m.id)?.length ?? 0) > 0}
-									{@const mNotes = $notesByMission.get(m.id)!}
-									{@const mLatest = mNotes[0]}
-									{@const mNoteCat = noteCategoryMeta[mLatest.category as NoteCategory]}
-									<button class="note-preview" onclick={() => { expandedNotesMissionId = expandedNotesMissionId === m.id ? null : m.id; }}>
-										<span class="note-preview-cat" style="background: {mNoteCat?.color ?? '#6b7280'}">{mLatest.category}</span>
-										<span class="note-preview-text">{mLatest.content}</span>
-										{#if mNotes.length > 1}
-											<span class="note-preview-count">+{mNotes.length - 1}</span>
-										{/if}
-										<span class="note-preview-age">{timeAgo(mLatest.createdAt)}</span>
-									</button>
-								{/if}
-
-								<!-- Expanded mission note history -->
-								{#if expandedNotesMissionId === m.id}
-									{@const mNotesAll = $notesByMission.get(m.id) || []}
-									<div class="note-history">
-										{#each mNotesAll as n}
-											{@const nCat = noteCategoryMeta[n.category as NoteCategory]}
-											<div class="note-history-item" style="--note-border-color: {nCat?.color ?? '#6b7280'}">
-												<div class="note-history-header">
-													<span class="note-history-cat" style="background: {nCat?.color ?? '#6b7280'}">{n.category}</span>
-													{#if n.severity && n.severity !== 'info'}
-														<span class="note-history-sev" style="color: {severityMeta[n.severity as NoteSeverity]?.color ?? '#6b7280'}">{n.severity}</span>
-													{/if}
-													<span class="note-history-author">{n.authorName}</span>
-													<span class="note-history-time">{timeAgo(n.createdAt)}</span>
-												</div>
-												<p class="note-history-content">{n.content}</p>
-											</div>
-										{/each}
-										{#if mNotesAll.length === 0}
-											<p class="empty" style="padding: 0.5rem;">No notes for this mission.</p>
-										{/if}
-									</div>
-								{/if}
-
-								<!-- Mission note composer -->
-								{#if noteMissionId === m.id}
-									<div class="note-composer">
-										<div class="note-cat-row">
-											{#each Object.entries(noteCategoryMeta) as [key, meta]}
-												<button
-													class="note-cat-chip"
-													class:active={noteCategory === key}
-													style="--cat-color: {meta.color}"
-													onclick={() => { noteCategory = key as NoteCategory; }}
-												>{meta.label}</button>
-											{/each}
-										</div>
-										<textarea
-											class="note-textarea"
-											bind:value={noteContent}
-											placeholder="Mission note..."
-											rows="2"
-											onkeydown={(e) => { if (e.key === 'Escape') closeNoteComposer(); }}
-										></textarea>
-										<div class="note-sev-row">
-											<span class="note-sev-label">Severity:</span>
-											{#each Object.entries(severityMeta) as [key, meta]}
-												<button
-													class="note-sev-dot"
-													class:active={noteSeverity === key}
-													style="--sev-color: {meta.color}"
-													title={meta.label}
-													onclick={() => { noteSeverity = key as NoteSeverity; }}
-												></button>
-											{/each}
-											<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim()}>Save</button>
-										</div>
-									</div>
-								{/if}
-
-							</div>
-							<div class="mission-action-bar">
-								<span class="mission-status-badge mission-status-{m.status}">{m.status}</span>
-								<span class="bar-spacer"></span>
-								{#if m.status !== 'complete'}
-									<button class="bar-btn" title="Link annotation" onclick={() => { linkingAnnotationMissionId = linkingAnnotationMissionId === m.id ? null : m.id; }}>+ Ann</button>
-									<button class="bar-btn" class:active={assigningMissionId === m.id} aria-expanded={assigningMissionId === m.id} title="Assign operator" onclick={() => { assigningMissionId = assigningMissionId === m.id ? null : m.id; }}>+ Assign</button>
-									<button class="bar-btn" title="Add note" onclick={() => { if (noteMissionId === m.id) { closeNoteComposer(); } else { openNoteComposer({ missionId: m.id }); } }}>+ Note</button>
-								{/if}
-								{#if m.status === 'open'}
-									<button class="bar-btn" onclick={() => handleMissionStatusChange(m, 'active')}>Start</button>
-								{:else if m.status === 'active'}
-									<button class="bar-btn" onclick={() => handleMissionStatusChange(m, 'complete')}>Complete</button>
-								{/if}
-							</div>
-						</div>
-					{/each}
-					{#if filteredMissions.length === 0}
-						{#if $missions.length === 0}
-							<p class="empty">No missions. Create one above.</p>
-						{:else}
-							<p class="empty">No {missionFilter} missions.</p>
+				{#if $rideMode}
+					<!-- Ride nets (review M26, owner Q6): two job lists, one rule.
+					     A pickup logged here would get no seats, bibs or legs. Drawn
+					     after the More form so the form stays attached to the bar that
+					     opened it; Observers get the rule without the link. -->
+					<p class="mission-ride-hint">
+						<span>Rider pickups go in SAG.<span class="mission-ride-rest">{' '}Missions are for everything else.</span></span>
+						{#if $canOperate}
+							<button type="button" class="mission-ride-link" bind:this={rideLinkEl} onclick={newSagFromMissions}>New SAG request<span aria-hidden="true">›</span></button>
 						{/if}
+					</p>
+				{/if}
+
+				<!-- Mission list: one MissionCard per mission (review §3.2-§3.4), one
+				     expanded at a time (missionOpen), in sections by what the mission
+				     needs (M1) with sticky headers and counts, the roster's markup. -->
+				{#snippet missionRow(m: NetMission)}
+					{@const stations = operatorsForMission(m.id)}
+					{@const links = annotationsForMission(m.id)}
+					<MissionCard
+						{m}
+						now={$ageClock}
+						{stations}
+						{links}
+						linkable={missionOpen?.id === m.id && missionOpen.section === 'link' ? linkableAnnotations : NO_ANNOTATIONS}
+						candidates={missionOpen?.id === m.id && missionOpen.section === 'assign' ? $activeCheckIns : NO_CHECKINS}
+						pickerHeld={pickerHeld?.missionId === m.id ? pickerHeld.held : undefined}
+						pickerFocusId={pickerFocus?.missionId === m.id ? pickerFocus.checkInId : undefined}
+						missionCounts={pickerMissionCounts}
+						sagLegs={pickerSagLegs}
+						warningIds={$weatherCheckInIds}
+						busyIds={rosterBusy}
+						notes={$notesByMission.get(m.id) ?? NO_NOTES}
+						workedBy={isMissionClosed(m.status) ? workedByLine(m.workedBy, $checkIns, $rideMode) : ''}
+						leadTactical={$rideMode}
+						canOperate={$canOperate}
+						canShowOnMap={missionHasMapTarget(m, stations, links)}
+						busy={rosterBusy.has(missionKey(m.id))}
+						highlighted={recentlyChangedMissionId === m.id}
+						section={missionOpen?.id === m.id ? missionOpen.section : null}
+						actions={missionCardActions(m)}
+						noteComposer={missionNoteComposer}
+						editPlaces={missionOpen?.id === m.id && missionOpen.section === 'edit' ? editPlaces : NO_PLACES}
+						resolvePlace={resolveMissionPlace}
+					/>
+				{/snippet}
+				<div class="mission-list" class:mission-list--no-cmd={!$canOperate}>
+					{#if $missions.length === 0}
+						<p class="empty">{$canOperate ? 'No missions. Type a title above to create one.' : 'No missions.'}</p>
+					{:else if openMissionCount === 0}
+						<p class="empty">No open missions.</p>
 					{/if}
+					{#each missionGroupsView as g (g.id)}
+						{@const open = isMissionGroupOpen(g.id)}
+						{@const tone = g.id === 'needs' ? missionSectionTone(g.rows, missionStationCount, $ageClock) : 'neutral'}
+						{@const noun = g.count === 1 ? 'mission' : 'missions'}
+						<section class="mission-group mg-{g.id}" aria-labelledby="mg-h-{g.id}">
+							<h3 class="rg-head" id="mg-h-{g.id}">
+								{#if g.collapsible}
+									<button
+										class="rg-toggle"
+										aria-expanded={open}
+										aria-controls="mg-rows-{g.id}"
+										aria-label="{g.label}, {g.count} {noun}. {open ? 'Hide' : 'Show'}"
+										onclick={() => setMissionGroupOpen(g.id, !open)}
+									>
+										<svg class="rg-chevron" class:open width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+										<span class="rg-label">{g.label}</span>
+										<span class="rg-count">{g.count}</span>
+									</button>
+								{:else}
+									<span class="rg-label">{g.label}</span>
+									<span class="rg-count rg-count--{tone}">{g.count}<span class="sr-only"> {noun}</span></span>
+								{/if}
+							</h3>
+							<!-- Always rendered so the toggle's aria-controls resolves; rows mount only when open. -->
+							<div class="mg-rows" id="mg-rows-{g.id}" hidden={!open}>
+								{#if open}
+									{#each g.rows as m (m.id)}
+										{@render missionRow(m)}
+									{/each}
+								{/if}
+							</div>
+						</section>
+					{/each}
 				</div>
 
 			{:else if currentTab === 'locations'}
@@ -4079,53 +4812,63 @@
 				<!-- Net-wide note composer -->
 				{#if showNetWideComposer}
 					<div class="note-composer note-composer-top">
-						<div class="note-cat-row">
-							{#each Object.entries(noteCategoryMeta) as [key, meta]}
+						<div class="note-cat-row" role="group" aria-label="Note category">
+							{#each Object.keys(noteCategoryMeta) as key (key)}
 								<button
 									class="note-cat-chip"
 									class:active={noteCategory === key}
-									style="--cat-color: {meta.color}"
+									aria-pressed={noteCategory === key}
 									onclick={() => { noteCategory = key as NoteCategory; }}
-								>{meta.label}</button>
+								>{noteCategoryName(key)}</button>
 							{/each}
 						</div>
 						<textarea
 							class="note-textarea"
+							aria-label="Note text"
 							bind:value={noteContent}
 							placeholder="Net-wide note..."
 							rows="2"
 							onkeydown={(e) => { if (e.key === 'Escape') closeNoteComposer(); }}
 						></textarea>
 						<div class="note-sev-row">
-							<span class="note-sev-label">Severity:</span>
-							{#each Object.entries(severityMeta) as [key, meta]}
-								<button
-									class="note-sev-dot"
-									class:active={noteSeverity === key}
-									style="--sev-color: {meta.color}"
-									title={meta.label}
-									onclick={() => { noteSeverity = key as NoteSeverity; }}
-								></button>
-							{/each}
-							<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim()}>Save</button>
+							<span class="note-sev-label" id="note-sev-label-net">Severity</span>
+							<div class="note-sev-options" role="group" aria-labelledby="note-sev-label-net">
+								{#each Object.entries(severityMeta) as [key, meta]}
+									<button
+										class="note-sev-opt"
+										class:active={noteSeverity === key}
+										aria-pressed={noteSeverity === key}
+										style="--sev-color: {cssVar(noteSeverityTextVar(key))}"
+										onclick={() => { noteSeverity = key as NoteSeverity; }}
+									><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
+								{/each}
+							</div>
+							<button class="note-save-btn" onclick={handleAddNote} disabled={!noteContent.trim() || noteSaving}>{noteSaving ? 'Saving…' : 'Save'}</button>
 						</div>
 					</div>
 				{/if}
 
 				<!-- Timeline filters -->
-				<div class="timeline-filters">
-					{#each timelineFilters as [value, label]}
-						<button
-							class="filter-chip"
-							class:active={timelineFilter === value}
-							onclick={() => (timelineFilter = value)}
-						>{label}</button>
-					{/each}
+				<!-- One filter row, as on the roster: chips scroll sideways, search stays put. -->
+				<div class="timeline-filters filter-row">
+					<div class="filter-scroll" role="group" aria-label="Show events">
+						{#each timelineFilters as [value, label]}
+							<button
+								class="cat-chip"
+								class:active={timelineFilter === value}
+								aria-pressed={timelineFilter === value}
+								onclick={() => (timelineFilter = value)}
+							>{label}</button>
+						{/each}
+					</div>
 					<input
 						type="text"
 						class="timeline-search"
 						bind:value={timelineCallsignFilter}
-						placeholder="Filter by callsign..."
+						aria-label="Filter events by callsign"
+						placeholder="Callsign…"
+						autocapitalize="characters"
+						spellcheck="false"
 					/>
 				</div>
 
@@ -4134,11 +4877,11 @@
 					{#each filteredTimeline as evt (evt.id)}
 						{@const noteCat = evt.type === 'note' ? parseNoteCategory(evt.summary) : null}
 						{#if evt.type === 'note' && noteCat}
-							<div class="timeline-entry timeline-note" style="--note-border-color: {noteCategoryMeta[noteCat]?.color ?? '#6b7280'}">
-								<span class="tl-icon">{eventIcons[evt.type] ?? '•'}</span>
+							<div class="timeline-entry timeline-note">
+								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type, evt.summary)} size={14} /></span>
 								<div class="tl-content">
 									<div class="tl-note-header">
-										<span class="tl-note-cat" style="background: {noteCategoryMeta[noteCat]?.color ?? '#6b7280'}">{noteCat}</span>
+										<span class="note-tag">{noteCategoryName(noteCat)}</span>
 									</div>
 									<span class="tl-summary">{evt.summary.replace(/^\[\w+\]\s*/, '')}</span>
 									<span class="tl-time">{timeAgo(evt.createdAt)}</span>
@@ -4146,9 +4889,9 @@
 							</div>
 						{:else}
 							<div class="timeline-entry">
-								<span class="tl-icon">{eventIcons[evt.type] ?? '•'}</span>
+								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type, evt.summary)} size={14} /></span>
 								<div class="tl-content">
-									<span class="tl-summary">{evt.summary}</span>
+									<span class="tl-summary">{timelineSummary(evt.type, evt.summary)}</span>
 									<span class="tl-time">{timeAgo(evt.createdAt)}</span>
 								</div>
 							</div>
@@ -4187,7 +4930,7 @@
 
 			<div class="cn-header">
 				<span class="cn-title" id="close-net-title">End net</span>
-				<button class="cn-x" onclick={() => finishCloseDialog(false)} disabled={closePending} aria-label="Close">&times;</button>
+				<button class="cn-x" onclick={() => finishCloseDialog(false)} disabled={closePending} aria-label="Close"><RosterIcon name="close" size={16} /></button>
 			</div>
 
 			<div class="cn-body">
@@ -4230,6 +4973,41 @@
 				<button class="cn-btn" bind:this={closeCancelEl} onclick={() => finishCloseDialog(false)} disabled={closePending}>Keep net open</button>
 				<button class="cn-btn cn-btn-danger" onclick={confirmCloseNet} disabled={closePending} aria-busy={closePending}>
 					{closePending ? 'Ending…' : `End “${$activeNet.name}”`}
+				</button>
+			</div>
+		</dialog>
+	{/if}
+
+	<!-- Start-a-new-roll-call confirm (review F8): a new roll call closes the
+	     open one and records its unanswered stations as missed. Same native
+	     modal pattern as the close-net dialog. -->
+	{#if showRollCallDialog && $activeNet}
+		<dialog
+			class="cn-dialog"
+			bind:this={rollCallDialogEl}
+			use:modalDialog
+			role="alertdialog"
+			data-blocks-escape="true"
+			aria-labelledby="rc-dialog-title"
+			aria-describedby="rc-dialog-body"
+			oncancel={(e) => { e.preventDefault(); cancelRollCallDialog(); }}
+			onmousedown={(e) => { if (e.target === e.currentTarget) cancelRollCallDialog(); }}
+		>
+			<div class="cn-grab" aria-hidden="true"></div>
+			<div class="cn-header">
+				<span class="cn-title" id="rc-dialog-title">Start a new roll call?</span>
+				<button class="cn-x" onclick={cancelRollCallDialog} disabled={rollCallPending} aria-label="Close"><RosterIcon name="close" size={16} /></button>
+			</div>
+			<div class="cn-body">
+				<p class="rc-dialog-body" id="rc-dialog-body">
+					{rollCallNow ? rollCallRestartPrompt(rollCallNow) : 'A roll call is still open. Starting a new one closes it.'}
+				</p>
+				{#if rollCallError}<div class="cn-error" role="alert">{rollCallError}</div>{/if}
+			</div>
+			<div class="cn-footer">
+				<button class="cn-btn" bind:this={rollCallCancelEl} onclick={cancelRollCallDialog} disabled={rollCallPending}>Keep this roll call</button>
+				<button class="cn-btn cn-btn-strong" onclick={() => startRollCall(true)} disabled={rollCallPending} aria-busy={rollCallPending}>
+					{rollCallPending ? 'Starting…' : 'Start new roll call'}
 				</button>
 			</div>
 		</dialog>
@@ -4313,13 +5091,13 @@
 		min-height: 24px;
 		padding: 0 var(--space-sm);
 		background: var(--color-bg);
-		border: 1px solid var(--color-accent);
+		border: 1px solid var(--color-tag-border);
 		border-radius: var(--radius-full);
-		font-size: 0.65rem;
+		font-size: var(--roster-t-tag);
 		font-weight: 700;
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		color: var(--color-accent);
+		letter-spacing: var(--roster-tag-tracking);
+		color: var(--color-text-muted);
 	}
 	.net-state-chip.state-open .chip-state { color: #22c55e; }
 	.net-state-chip.state-closed .chip-state { color: var(--color-text-muted); }
@@ -4397,7 +5175,7 @@
 	}
 
 	.action-btn:hover {
-		border-color: var(--color-accent);
+		background: var(--color-raised-strong);
 		color: var(--color-text);
 	}
 
@@ -4450,6 +5228,33 @@
 	.pop-sub {
 		font-size: 0.7rem;
 		color: var(--color-text-muted);
+	}
+
+	/* Frequency, profile, brief (netHeader.ts): label column + value. */
+	.pop-facts {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: var(--space-2xs) var(--space-sm);
+		margin: var(--space-xs) 0 0;
+		font-size: 0.75rem;
+	}
+
+	.pop-fact {
+		display: contents;
+	}
+
+	.pop-fact dt {
+		color: var(--color-text-muted);
+	}
+
+	.pop-fact dd {
+		margin: 0;
+		color: var(--color-text);
+		overflow-wrap: anywhere;
+	}
+
+	.pop-fact--brief dd {
+		font-style: italic;
 	}
 
 	.pop-row {
@@ -4535,15 +5340,28 @@
 		font-size: 0.9rem;
 	}
 
+	/* Icon-only close (the panel's SVG close glyph), square, 32 px; 44 px
+	   under pointer: coarse. */
 	.cn-x {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		width: var(--control-h);
+		height: var(--control-h);
+		padding: 0;
 		background: none;
 		border: none;
 		color: var(--color-text-muted);
-		font-size: 1.2rem;
-		line-height: 1;
 		cursor: pointer;
-		padding: 4px 8px;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
+	}
+
+	@media (pointer: coarse) {
+		.cn-x {
+			width: var(--control-h-coarse);
+			height: var(--control-h-coarse);
+		}
 	}
 
 	.cn-x:hover:not(:disabled) {
@@ -4659,6 +5477,126 @@
 		color: #fff;
 	}
 
+	/* Roll-call confirm: the default outline, in full-strength text. Not the
+	   accent fill (review §3.5 keeps that for submit/Save) and not red. */
+	.cn-btn-strong {
+		color: var(--color-text);
+		border-color: rgba(255, 255, 255, 0.25);
+		font-weight: 600;
+	}
+
+	.rc-dialog-body {
+		margin: 0;
+		font-size: var(--roster-t-body);
+		line-height: 1.5;
+	}
+
+	/* ---- Roll call (review F8) ------------------------------------------- */
+	/* Header button: the open roll call's answered count, amber. */
+	.rc-btn {
+		position: relative;
+	}
+
+	.rc-badge {
+		font-size: var(--roster-t-meta);
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		color: var(--color-warning);
+	}
+
+	.rc-btn--open {
+		border-color: var(--color-warning);
+	}
+
+	/* Progress line above the roster: amber, one line, with a thin meter. */
+	.rc-line {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		min-height: var(--control-h-coarse);
+		padding: var(--space-xs) var(--space-md);
+		border-bottom: 1px solid var(--color-hairline);
+		background: color-mix(in srgb, var(--color-warning) 8%, transparent);
+		color: var(--color-warning);
+	}
+
+	.rc-glyph {
+		flex-shrink: 0;
+	}
+
+	.rc-text {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: var(--space-sm);
+	}
+
+	.rc-count {
+		font-size: var(--roster-t-body);
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.rc-meta {
+		font-size: var(--roster-t-meta);
+		color: var(--color-text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.rc-close {
+		flex-shrink: 0;
+		height: var(--control-h);
+		padding: 0 var(--space-sm);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font: inherit;
+		font-size: var(--roster-t-body);
+		font-weight: 600;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.rc-close:hover:not([aria-disabled='true']) {
+		background: var(--color-raised-strong);
+	}
+
+	.rc-close[aria-disabled='true'] {
+		opacity: 0.55;
+		cursor: progress;
+	}
+
+	.rc-close:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+	}
+
+	.rc-meter {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: -1px;
+		height: 2px;
+		background: transparent;
+	}
+
+	.rc-meter-fill {
+		display: block;
+		height: 100%;
+		background: var(--color-warning);
+		transition: width var(--duration-fast);
+	}
+
+	@media (pointer: coarse) {
+		.rc-close {
+			height: var(--control-h-coarse);
+		}
+	}
+
 	/* After-action card: "Duration 3m · 0 check-ins" makes an accidental end
 	   self-evident, where the panel used to just silently empty. */
 	.summary-card {
@@ -4673,10 +5611,10 @@
 	}
 
 	.summary-kicker {
-		font-size: 0.65rem;
+		font-size: var(--roster-t-tag);
 		font-weight: 700;
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		letter-spacing: var(--roster-tag-tracking);
 		color: var(--color-text-muted);
 	}
 
@@ -4701,9 +5639,9 @@
 	}
 
 	.summary-label {
-		font-size: 0.65rem;
+		font-size: var(--roster-t-tag);
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		letter-spacing: var(--roster-tag-tracking);
 		color: var(--color-text-muted);
 	}
 
@@ -4718,8 +5656,8 @@
 	.tabs {
 		display: flex;
 		align-items: stretch;
-		gap: 2px;
-		padding: 0 var(--space-xs);
+		gap: 0;
+		padding: 0;
 		border-bottom: 1px solid var(--color-primary);
 		flex-shrink: 0;
 		overflow-x: auto;
@@ -4735,14 +5673,16 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		gap: 6px;
+		gap: var(--space-xs);
 		min-height: 44px;
-		padding: 0 var(--space-sm);
+		/* Tight padding and the meta size, so the seven ride tabs (SAG and
+		   Course added) fit a 480 px panel without scrolling. */
+		padding: 0 var(--space-xs);
 		background: none;
 		border: none;
 		border-bottom: 2px solid transparent;
 		color: var(--color-text-muted);
-		font-size: 0.8rem;
+		font-size: var(--roster-t-meta);
 		font-weight: 500;
 		letter-spacing: 0.01em;
 		white-space: nowrap;
@@ -4757,9 +5697,13 @@
 		outline-offset: -2px;
 		border-radius: var(--radius-sm);
 	}
+	/* Selected is the neutral treatment (review §3.5): raised fill and a
+	   --color-text rule. Accent is only for the primary button and focus. */
 	.tab.active {
 		color: var(--color-text);
-		border-bottom-color: var(--color-accent);
+		background: var(--color-raised-strong);
+		border-bottom-color: var(--color-text);
+		border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 	}
 
 	.tab-count {
@@ -4768,26 +5712,35 @@
 		justify-content: center;
 		min-width: 18px;
 		height: 18px;
-		padding: 0 5px;
+		padding: 0 var(--space-xs);
 		border-radius: var(--radius-full);
 		background: var(--color-primary);
 		color: var(--color-text-muted);
-		font-size: 0.68rem;
+		font-size: var(--roster-t-tag);
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		line-height: 1;
 		transition: background var(--duration-fast), color var(--duration-fast);
 	}
+	/* Only alert counts are red; the active tab's count stays neutral (§3.1). */
 	.tab.active .tab-count {
-		background: var(--color-accent);
-		color: #fff;
+		background: var(--color-raised-strong);
+		color: var(--color-text);
 	}
 
 	.tab-count-alert,
 	.tab.active .tab-count-alert {
 		background: var(--color-error);
-		color: #fff;
+		/* Black on the red fill: 5.50:1 (white was 3.82:1). */
+		color: var(--color-on-status);
 		animation: tab-alert-pulse 2s ease-in-out infinite;
+	}
+	/* A late (amber) count: steady, no pulse; red stays for emergencies. */
+	.tab-count-caution,
+	.tab.active .tab-count-caution {
+		background: var(--color-warning);
+		/* Black on the amber fill: 9.78:1. */
+		color: var(--color-on-warning);
 	}
 	@keyframes tab-alert-pulse {
 		0%, 100% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0.55); }
@@ -4798,14 +5751,23 @@
 	}
 	/* Phone widths: tighten so all five tabs fit without scrolling. */
 	@media (max-width: 480px) {
-		.tabs { gap: 0; padding: 0; }
-		.tab { padding: 0 4px; gap: 3px; font-size: 0.75rem; }
+		.tab { gap: var(--space-2xs); }
 	}
 
 	.tab-content {
 		flex: 1;
 		overflow-y: auto;
 		overflow-x: hidden;
+		/* The sticky roster command bar: control, padding, hairline. The
+		   control follows the button rule: 32 px, 44 px under pointer: coarse. */
+		--roster-control-height: var(--control-h);
+		--roster-cmd-height: calc(var(--roster-control-height) + 2 * var(--space-xs) + 1px);
+	}
+
+	@media (pointer: coarse) {
+		.tab-content {
+			--roster-control-height: var(--control-h-coarse);
+		}
 	}
 
 	/* Metrics bar */
@@ -4815,7 +5777,7 @@
 		gap: 2px;
 		padding: 6px var(--space-md);
 		border-bottom: 1px solid var(--color-primary);
-		background: rgba(15, 52, 96, 0.3);
+		background: color-mix(in srgb, var(--color-primary) 30%, transparent);
 		flex-shrink: 0;
 		flex-wrap: wrap;
 	}
@@ -4836,14 +5798,14 @@
 	}
 
 	.metric:hover {
-		background: rgba(255, 255, 255, 0.05);
+		background: var(--color-raised-strong);
 		border-color: var(--color-primary);
 		color: var(--color-text);
 	}
 
 	.metric.active {
-		background: rgba(233, 69, 96, 0.1);
-		border-color: var(--color-accent);
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
 		color: var(--color-text);
 	}
 
@@ -4855,22 +5817,33 @@
 	}
 
 	.metric-label {
-		font-size: 0.6rem;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		opacity: 0.7;
+		font-size: 0.6875rem;
+		letter-spacing: 0.02em;
+		color: var(--color-text-muted);
+		white-space: nowrap;
 	}
 
-	.metric-available .metric-value { color: #22c55e; }
-	.metric-assigned .metric-value { color: #3b82f6; }
-	.metric-missing .metric-value { color: #6b7280; }
-	.metric-missing.alert .metric-value { color: #ef4444; }
-	.metric-missing.alert {
+	.metric:hover .metric-label,
+	.metric.active .metric-label {
+		color: var(--color-text);
+	}
+
+	.metric-sub {
+		font-weight: 400;
+	}
+
+	.metric-available .metric-value { color: var(--status-available-text); }
+	.metric-tasked .metric-value { color: var(--status-working-text); }
+	/* Attention: red only when the list holds Missing, emergency traffic or an
+	   overdue station (rosterOrder.ts attentionTone); amber otherwise. */
+	.metric-tone-neutral .metric-value { color: var(--color-text-muted); }
+	.metric-tone-caution .metric-value { color: var(--color-warning); }
+	.metric-tone-alert .metric-value { color: var(--status-missing-text); }
+	.metric-tone-alert:not(.active) {
 		animation: pulse-alert 2s ease-in-out infinite;
 	}
-	.metric-stale .metric-value { color: #f59e0b; }
-	.metric-missions .metric-value { color: #8b5cf6; }
-	.metric-done .metric-value { color: #6b7280; }
+	.metric-stale .metric-value { color: var(--color-warning); }
+	.metric-missions .metric-value { color: var(--color-text); }
 
 	.metric-divider {
 		width: 1px;
@@ -4880,48 +5853,20 @@
 		flex-shrink: 0;
 	}
 
-	.metric-clear {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 22px;
-		height: 22px;
-		background: none;
-		border: 1px solid rgba(239, 68, 68, 0.4);
-		border-radius: var(--radius-sm);
-		color: #ef4444;
-		cursor: pointer;
-		font-size: 0.9rem;
-		line-height: 1;
-		margin-left: auto;
-		transition: all var(--duration-fast);
-	}
-
-	.metric-clear:hover {
-		background: rgba(239, 68, 68, 0.15);
-		border-color: #ef4444;
-	}
-
 	@keyframes pulse-alert {
 		0%, 100% { background: transparent; }
-		50% { background: rgba(239, 68, 68, 0.1); }
+		50% { background: var(--status-missing-soft); }
 	}
 
-	.link-btn {
-		background: none;
-		border: none;
-		color: var(--color-accent);
-		cursor: pointer;
-		font-size: inherit;
-		text-decoration: underline;
-		padding: 0;
-	}
-
-	/* Command Palette (Quick Add) */
+	/* Command bar (review §3.1 A): sticky at the top of the tab's scroll area,
+	   44 px controls, so it never scrolls away while everything else can. */
 	.quick-add {
-		position: relative;
-		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
+		position: sticky;
+		top: 0;
+		z-index: var(--z-roster-sticky);
+		padding: var(--space-xs) var(--space-md);
+		background: var(--color-bg);
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	.quick-add-wrap {
@@ -4930,17 +5875,70 @@
 		gap: var(--space-xs);
 	}
 
-	.cmd-mode-badge {
-		flex-shrink: 0;
-		padding: 3px 8px;
-		font-size: 0.6rem;
-		font-weight: 700;
+	.quick-add-input {
+		flex: 1;
+		height: var(--roster-control-height);
+		box-sizing: border-box;
+		background: var(--color-surface);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font-family: monospace;
+		font-size: 1rem;
+		padding: 0 var(--space-sm);
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		color: #fff;
+		min-width: 0;
+	}
+
+	.quick-add-input:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -1px;
+		border-color: transparent;
+	}
+
+	/* Sentence-case sans placeholder: it fits the 480 px panel unclipped. */
+	.quick-add-input::placeholder {
+		text-transform: none;
+		font-family: var(--font-sans);
+		font-size: 0.875rem;
+		color: var(--color-text-muted);
+		opacity: 1;
+	}
+
+	/* What Enter will do, plus the next-step hint: a thin line under the
+	   input, shown only while typing. Neutral: the word names the mode. */
+	.cmd-status {
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		min-width: 0;
+		margin-top: var(--space-xs);
+		font-size: 0.75rem;
+		line-height: 1.4;
+	}
+
+	.cmd-mode-badge {
+		flex-shrink: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		padding: 0 var(--space-xs);
+		font-weight: 600;
+		background: var(--color-raised-strong);
+		border: 1px solid var(--color-control-border);
+		color: var(--color-text);
 		border-radius: var(--radius-sm);
 		white-space: nowrap;
 		animation: cmd-badge-in 150ms ease-out;
+	}
+
+	.cmd-hint {
+		flex-shrink: 2;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--color-text-muted);
 	}
 
 	@keyframes cmd-badge-in {
@@ -4948,76 +5946,13 @@
 		to { opacity: 1; transform: scale(1); }
 	}
 
-	.quick-add-input {
-		flex: 1;
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		color: var(--color-text);
-		font-family: monospace;
-		font-size: 1rem;
-		padding: 10px 12px;
-		outline: none;
-		text-transform: uppercase;
-		min-width: 0;
-	}
-
-	.quick-add-input:focus {
-		border-color: var(--color-accent);
-	}
-
-	.quick-add-input::placeholder {
-		text-transform: none;
-		color: var(--color-text-muted);
-		font-size: 0.8rem;
-	}
-
-	.quick-add-hint {
-		font-size: 0.6rem;
-		color: var(--color-text-muted);
-		padding: 2px var(--space-sm) 0;
-		opacity: 0.7;
-		letter-spacing: 0.01em;
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		flex-wrap: wrap;
-	}
-
-	.hint-key {
-		font-weight: 700;
-		color: var(--color-accent);
-	}
-
-	.hint-sep {
-		opacity: 0.4;
-	}
-
-	.hint-muted {
-		color: var(--color-text-muted);
-		opacity: 0.6;
-	}
-
-	.hint-kbd {
-		display: inline-flex;
-		align-items: center;
-		padding: 0 4px;
-		font-size: 0.55rem;
-		font-family: inherit;
-		color: var(--color-text-muted);
-		background: var(--color-primary);
-		border-radius: 3px;
-		margin-left: 4px;
-	}
-
 	.quick-add-btn {
-		width: 44px;
-		height: 44px;
-		background: var(--color-accent);
+		width: var(--roster-control-height);
+		height: var(--roster-control-height);
+		background: var(--color-accent-strong);
 		border: none;
 		border-radius: var(--radius-sm);
-		color: white;
-		font-size: 1.2rem;
+		color: var(--color-on-accent);
 		cursor: pointer;
 		flex-shrink: 0;
 		display: flex;
@@ -5025,9 +5960,30 @@
 		justify-content: center;
 	}
 
+	.quick-add-btn:hover:not(:disabled) {
+		background: var(--color-accent-strong-hover);
+	}
+
 	.quick-add-btn:disabled {
-		opacity: 0.4;
+		opacity: 0.55;
 		cursor: default;
+	}
+
+	.quick-add-help {
+		width: var(--roster-control-height);
+		height: var(--roster-control-height);
+		flex-shrink: 0;
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font-size: 1rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.quick-add-help:hover {
+		background: var(--color-raised-strong);
 	}
 
 	.search-dropdown {
@@ -5077,400 +6033,94 @@
 		color: var(--color-text-muted);
 	}
 
-	/* Roster header */
-	.roster-header {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		padding: 6px var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-	}
-
-	.export-link {
-		color: var(--color-accent);
-		text-decoration: none;
-		font-weight: 600;
-		font-size: 0.75rem;
-	}
-
-	.export-link:hover {
-		text-decoration: underline;
-	}
-
-	/* Roster */
+	/* Roster. A size container, so a row moves its actions to their own line
+	   when the panel is phone-narrow (RosterCard @container roster). */
 	.roster {
 		padding: 0;
+		container: roster / inline-size;
 	}
 
-	.operator-card {
-		display: flex;
-		flex-wrap: wrap;
-		border-bottom: 1px solid var(--color-primary);
-		transition: opacity var(--duration-fast), background var(--duration-fast);
+	/* Observers have no sticky command bar: headers stick at the top. */
+	.roster--no-cmd {
+		--roster-cmd-height: 0px;
 	}
 
-	.card-expand {
-		flex-basis: 100%;
-		padding: 0 var(--space-sm) var(--space-sm) calc(4px + var(--space-sm));
-		min-width: 0;
-		overflow: hidden;
+	.rg-head {
+		position: sticky;
+		top: var(--roster-cmd-height);
+		z-index: calc(var(--z-roster-sticky) - 1);
 		box-sizing: border-box;
-	}
-
-	/* Dim the record, not the way back: the check-in bar keeps full contrast. */
-	.operator-card.released > :not(.op-action-bar--out) {
-		opacity: 0.5;
-	}
-
-	.operator-card.highlighted {
-		animation: highlight-flash 2s ease-out;
-	}
-
-	@keyframes highlight-flash {
-		0% { background: rgba(59, 130, 246, 0.3); }
-		100% { background: transparent; }
-	}
-
-	.operator-card.mission-highlighted {
-		background: rgba(59, 130, 246, 0.08);
-	}
-
-	.op-status-bar {
-		width: 4px;
-		flex-shrink: 0;
-	}
-
-	.op-status-bar.wx-warning {
-		box-shadow: inset 0 -4px 0 var(--color-wx-warning);
-	}
-
-	.op-main {
-		flex: 1;
-		padding: 8px var(--space-sm) 4px var(--space-sm);
-		min-width: 0;
-	}
-
-	.op-header {
+		height: var(--roster-group-height);
+		margin: 0;
+		padding: 0 var(--space-md);
 		display: flex;
 		align-items: center;
-		gap: var(--space-xs);
-		flex-wrap: wrap;
-	}
-
-	.op-callsign {
-		font-family: monospace;
-		font-weight: 700;
-		font-size: 1rem;
-	}
-
-	.op-tactical {
-		font-size: 0.8rem;
-		color: var(--color-accent);
-	}
-
-	.source-badge {
-		font-size: 0.65rem;
-		font-weight: 700;
-		padding: 2px 6px;
-		border-radius: 3px;
-		letter-spacing: 0.03em;
-	}
-
-	.source-badge.vox {
-		background: #6b7280;
-		color: #fff;
-	}
-
-	.traffic-badge {
-		font-size: 0.7rem;
-		font-weight: 700;
-		color: #000;
-		padding: 2px 8px;
-		border-radius: 3px;
-	}
-
-	.op-age {
-		font-size: 0.8rem;
-		color: var(--color-text-muted);
-		margin-left: auto;
-	}
-
-	.op-age.stale-yellow { color: #f59e0b; }
-	.op-age.stale-amber { color: #f97316; }
-	.op-age.overdue { color: #ef4444; font-weight: 700; }
-
-	.op-detail {
-		display: flex;
 		gap: var(--space-sm);
-		font-size: 0.8rem;
-		color: var(--color-text-muted);
-		margin-top: 3px;
-	}
-
-	.op-location { font-style: italic; }
-
-	/* Tailgate's holder when it isn't the check-in's operator (#129). */
-	.op-phone-holder {
-		margin-top: 1px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.op-position {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		margin-top: 2px;
-	}
-
-	.pos-flyto {
-		background: none;
-		border: none;
-		color: var(--color-text-muted);
-		font-size: 0.72rem;
-		font-family: monospace;
-		cursor: pointer;
-		padding: 2px 4px;
-		border-radius: var(--radius-sm);
-		transition: color var(--duration-fast);
-	}
-
-	.pos-flyto:hover {
-		color: var(--color-accent);
-	}
-
-	.pos-place-btn {
-		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
-		font-size: 0.72rem;
-		cursor: pointer;
-		padding: 2px 6px;
-		min-height: 24px;
-		transition: all var(--duration-fast);
-	}
-
-	.pos-place-btn:hover {
-		border-color: var(--color-accent);
-		color: var(--color-text);
-	}
-
-	.pos-no-position {
-		color: var(--color-accent);
-		border-color: var(--color-accent);
-	}
-
-	/* Roster mission chips */
-	.op-mission-chips {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		margin-top: 6px;
-	}
-
-	.op-mission-chip {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
 		background: var(--color-bg);
-		border: 1px solid var(--mission-color);
-		border-radius: var(--radius-sm);
-		padding: 4px 10px;
-		font-size: 0.75rem;
-		color: var(--color-text);
-		min-height: 32px;
-		transition: background var(--duration-fast), box-shadow var(--duration-fast);
-		cursor: default;
-	}
-
-	.op-mission-chip.chip-highlighted {
-		box-shadow: 0 0 0 2px var(--mission-color);
-		background: rgba(255, 255, 255, 0.06);
-	}
-
-	.mission-chip-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--mission-color);
-		flex-shrink: 0;
-	}
-
-	.mission-chip-title {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		max-width: 140px;
-	}
-
-	.mission-chip-remove {
-		background: none;
-		border: none;
-		color: var(--color-text-muted);
-		cursor: pointer;
-		font-size: 0.85rem;
-		padding: 2px 4px;
-		line-height: 1;
-		min-width: 28px;
-		min-height: 28px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		transition: color var(--duration-fast);
-	}
-
-	.mission-chip-remove:hover {
-		color: #ef4444;
-	}
-
-	.missed-badge {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 0.75rem;
-		color: #ef4444;
-		font-weight: 600;
-		margin-top: 3px;
-	}
-
-	.rollcall-respond-btn {
-		font-size: 0.65rem;
-		padding: 2px 8px;
-		background: rgba(34, 197, 94, 0.15);
-		border: 1px solid rgba(34, 197, 94, 0.4);
-		border-radius: var(--radius-sm);
-		color: #22c55e;
-		cursor: pointer;
-		font-weight: 600;
-		transition: all var(--duration-fast);
-	}
-
-	.rollcall-respond-btn:hover {
-		background: rgba(34, 197, 94, 0.25);
-		border-color: #22c55e;
-	}
-
-	.device-badge {
-		font-size: 0.65rem;
+		border-bottom: 1px solid var(--color-hairline);
+		font-size: var(--roster-t-tag);
 		font-weight: 700;
-		padding: 3px 8px;
-		border-radius: 3px;
-		background: var(--color-primary);
+		letter-spacing: var(--roster-tag-tracking);
+		text-transform: uppercase;
 		color: var(--color-text-muted);
-		border: 1px solid var(--color-primary);
-		cursor: pointer;
-		letter-spacing: 0.03em;
-		transition: all var(--duration-fast);
 	}
 
-	.device-badge:hover {
-		border-color: var(--color-accent);
+	.rg-count {
+		min-width: 1.5em;
+		padding: 0 var(--space-xs);
+		border-radius: var(--radius-full);
+		background: var(--color-raised-strong);
 		color: var(--color-text);
+		font-variant-numeric: tabular-nums;
+		text-align: center;
+		letter-spacing: 0;
+		line-height: 1.6;
 	}
-
-	.device-list {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		padding: var(--space-sm);
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		min-width: 0;
+	.rg-count--alert { color: var(--color-error-text); }
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
 		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
 	}
+	.rg-count--caution { color: var(--color-warning); }
 
-	.device-chip {
-		display: inline-flex;
+	/* The Checked out header is a toggle spanning the header. */
+	.rg-toggle {
+		display: flex;
 		align-items: center;
-		gap: 6px;
-		font-size: 0.8rem;
-		min-height: 36px;
-	}
-
-	.device-call {
-		font-family: monospace;
-		font-weight: 600;
-	}
-
-	.device-type {
-		font-size: 0.65rem;
-		color: var(--color-text-muted);
-		padding: 2px 6px;
-		border: 1px solid var(--color-primary);
-		border-radius: 3px;
-	}
-
-	.device-remove {
+		gap: var(--space-sm);
+		width: calc(100% + 2 * var(--space-md));
+		height: 100%;
+		margin: 0 calc(-1 * var(--space-md));
+		padding: 0 var(--space-md);
 		background: none;
 		border: none;
-		color: var(--color-text-muted);
-		font-size: 1rem;
-		cursor: pointer;
-		padding: 8px;
-		line-height: 1;
-		min-width: 36px;
-		min-height: 36px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.device-remove:hover {
-		color: #ef4444;
-	}
-
-	.device-add {
-		display: flex;
-		gap: var(--space-xs);
-		margin-top: 4px;
-	}
-
-	.device-add-input {
-		flex: 1;
-		min-width: 0;
-		background: var(--color-surface);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		color: var(--color-text);
-		font-family: monospace;
-		font-size: 0.85rem;
-		padding: 8px 10px;
-		outline: none;
-		text-transform: uppercase;
-		box-sizing: border-box;
-	}
-
-	.device-add-input:focus {
-		border-color: var(--color-accent);
-	}
-
-	.device-add-input::placeholder {
-		text-transform: none;
-		color: var(--color-text-muted);
-	}
-
-	.device-add-btn {
-		width: 36px;
-		height: 36px;
-		background: var(--color-primary);
-		border: none;
-		border-radius: var(--radius-sm);
-		color: var(--color-text);
-		font-size: 1rem;
+		font: inherit;
+		letter-spacing: inherit;
+		text-transform: inherit;
+		color: inherit;
 		cursor: pointer;
 	}
+	.rg-toggle:hover { color: var(--color-text); background: var(--color-raised); }
+	.rg-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+	.rg-chevron { flex-shrink: 0; transition: transform var(--duration-fast); }
+	.rg-chevron.open { transform: rotate(90deg); }
 
-	.device-add-btn:disabled {
-		opacity: 0.4;
-		cursor: default;
+	@media (pointer: coarse) {
+		/* 44 px toggle plus the header's 1 px hairline (border-box). */
+		.rg-out,
+		.mg-closed { --roster-group-height: calc(var(--control-h-coarse) + 1px); }
 	}
+
+	.pin-age.stale-yellow { color: var(--color-age-quiet); }
+	.pin-age.stale-amber { color: var(--color-age-stale); }
+	.pin-age.overdue { color: var(--color-age-overdue); font-weight: 700; }
 
 	/* Note composer */
 	.note-composer {
@@ -5503,24 +6153,36 @@
 
 	.note-cat-row::-webkit-scrollbar { display: none; }
 
+	/* Same chip as the roster's category filter (.cat-chip): radius-sm, 3:1
+	   outline, neutral selected state. The category colour is a dot only. */
 	.note-cat-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
 		flex-shrink: 0;
-		min-height: 36px;
-		padding: 6px 12px;
+		min-height: 32px;
+		padding: 0 var(--space-sm);
 		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 		font-weight: 600;
 		cursor: pointer;
-		transition: all var(--duration-fast);
+		transition: background var(--duration-fast), border-color var(--duration-fast);
+	}
+
+	/* No colour dot: the word says the category, and red / green are
+	   reserved on this panel (missions review M10). */
+	.note-cat-chip:hover {
+		background: var(--color-raised-strong);
+		color: var(--color-text);
 	}
 
 	.note-cat-chip.active {
-		background: var(--cat-color);
-		border-color: var(--cat-color);
-		color: #fff;
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
+		color: var(--color-text);
 	}
 
 	.note-textarea {
@@ -5544,7 +6206,7 @@
 	.note-sev-row {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: var(--space-sm);
 		flex-wrap: wrap;
 	}
 
@@ -5554,19 +6216,45 @@
 		flex-shrink: 0;
 	}
 
-	.note-sev-dot {
-		width: 28px;
-		height: 28px;
-		border-radius: 50%;
-		border: 2px solid var(--sev-color);
-		background: none;
-		cursor: pointer;
-		transition: all var(--duration-fast);
-		padding: 0;
+	/* Severity is a word with a dot, never colour alone (review F14). */
+	.note-sev-options {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-xs);
 	}
 
-	.note-sev-dot.active {
+	.note-sev-opt {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-xs);
+		min-height: 32px;
+		padding: 0 var(--space-sm);
+		background: none;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-muted);
+		font-size: 0.875rem;
+		cursor: pointer;
+		transition: background var(--duration-fast), border-color var(--duration-fast);
+	}
+
+	.note-sev-opt:hover {
+		background: var(--color-raised-strong);
+	}
+
+	.note-sev-opt.active {
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
+		color: var(--color-text);
+		font-weight: 600;
+	}
+
+	.note-sev-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
 		background: var(--sev-color);
+		flex-shrink: 0;
 	}
 
 	.note-save-btn {
@@ -5587,76 +6275,55 @@
 		cursor: default;
 	}
 
-	.op-action-bar {
-		flex-basis: 100%;
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 6px;
-		padding: 0 var(--space-sm) 8px calc(4px + var(--space-sm));
-		min-width: 0;
+	/* Touch: every composer control is a 44 px target (review F26). */
+	@media (pointer: coarse) {
+		.note-cat-chip,
+		.note-sev-opt,
+		.note-save-btn {
+			min-height: var(--control-h-coarse);
+		}
 	}
 
-	.bar-select {
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
+	/* The roster's default button variant (review §3.5), used by the Missions
+	   tab: 3:1 border, text colour, neutral hover; open = the same fill with a
+	   text-colour border. Never the accent. */
+	.bar-btn {
+		background: transparent;
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
 		color: var(--color-text);
-		font-size: 0.72rem;
-		padding: 4px 6px;
+		font: inherit;
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
+		gap: var(--space-xs);
+		padding: 0 var(--space-sm);
 		cursor: pointer;
-		min-height: 32px;
-	}
-
-	.bar-btn {
-		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
-		font-size: 0.72rem;
-		padding: 4px 8px;
-		cursor: pointer;
-		min-height: 32px;
-		display: flex;
+		height: var(--control-h);
+		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		transition: all var(--duration-fast);
+		transition: background var(--duration-fast);
 		white-space: nowrap;
 	}
 
 	.bar-btn:hover {
-		border-color: var(--color-accent);
-		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
 	.bar-btn.active {
-		border-color: var(--color-accent);
-		color: var(--color-accent);
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
 	}
 
-	.bar-btn--aprs {
-		border-color: var(--color-info-text);
-		color: var(--color-info-text);
-	}
-
-	/* The target call stays visible at every width (no hover tooltips on
-	   touch); long SSIDs ellipsise rather than wrap the action bar. */
-	.bar-btn--aprs {
-		display: inline-flex;
-		align-items: center;
-		max-width: 12ch;
-	}
-
-	.bar-btn--aprs .bar-btn-word {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	.bar-btn:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
 	}
 
 	@media (pointer: coarse) {
-		.bar-btn--aprs {
-			min-height: 44px;
-			min-width: 44px;
+		.bar-btn {
+			height: var(--control-h-coarse);
+			min-width: var(--control-h-coarse);
 		}
 	}
 
@@ -5664,137 +6331,37 @@
 		flex: 1;
 	}
 
-	/* Right-aligned action group; wraps as a unit before anything clips. */
-	.bar-actions {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: flex-end;
-		align-items: center;
-		gap: 6px;
-		margin-left: auto;
-		min-width: 0;
-	}
-
 	.bar-btn:disabled {
 		opacity: 0.6;
 		cursor: default;
 	}
 
-	.bar-btn--checkout:not(:disabled):hover {
-		border-color: var(--color-error-text);
-		color: var(--color-error-text);
+	/* The one primary on the tab (review §3.5): Create mission. */
+	.bar-btn--primary {
+		background: var(--color-accent-strong);
+		border-color: var(--color-accent-strong);
+		color: var(--color-on-accent);
 	}
 
-	/* Checked-out card: when, and the way back. */
-	.op-action-bar--out {
-		justify-content: space-between;
+	.bar-btn--primary:hover:not(:disabled) {
+		background: var(--color-accent-strong-hover);
+		border-color: var(--color-accent-strong-hover);
 	}
 
-	.bar-out-label {
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		font-variant-numeric: tabular-nums;
+	/* A pin write is in flight (rosterAction): aria-disabled, not native
+	   `disabled`, which blurs the focused control and drops focus to <body>.
+	   Rows do the same in RosterCard. */
+	.pin-remove[aria-disabled='true'] {
+		opacity: 0.55;
+		cursor: progress;
 	}
 
-	.bar-btn--checkin {
-		border-color: var(--color-info-text);
-		color: var(--color-info-text);
-		font-weight: 600;
-	}
-
-	.bar-btn--checkin:not(:disabled):hover {
-		background: color-mix(in srgb, var(--color-info-text) 15%, transparent);
-	}
-
-	/* Overflow menu */
-	.overflow-wrap {
-		position: relative;
-	}
-
-	.overflow-trigger {
-		padding: 6px 8px;
-	}
-
-	/* Top layer, fixed under (or above) its trigger: see toggleOverflow. */
-	.overflow-menu {
-		position: fixed;
-		inset: auto;
+	.roster-readonly {
 		margin: 0;
-		padding: 0;
-		width: 200px;
-		max-width: calc(100vw - 16px);
-		background: var(--color-surface);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		z-index: var(--z-overlay, 1000);
-		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-		color: var(--color-text);
-	}
-
-	.overflow-menu.above {
-		transform: translateY(-100%);
-	}
-
-	.overflow-item:focus-visible {
-		outline: 2px solid var(--color-text);
-		outline-offset: -2px;
-	}
-
-	.overflow-item {
-		display: block;
-		width: 100%;
-		padding: 10px 14px;
-		background: none;
-		border: none;
-		border-bottom: 1px solid var(--color-primary);
-		color: var(--color-text);
-		font-size: 0.8rem;
-		text-align: left;
-		cursor: pointer;
-		min-height: 44px;
-	}
-
-	.overflow-item:hover {
-		background: var(--color-primary);
-	}
-
-	.overflow-item:last-child {
-		border-bottom: none;
-	}
-
-	.overflow-item.overflow-danger {
-		color: #ef4444;
-	}
-
-	.overflow-item.overflow-danger:hover {
-		background: rgba(239, 68, 68, 0.1);
-	}
-
-	/* Old op-btn kept for mission card unassign buttons */
-	.op-btn {
-		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
+		padding: var(--space-sm) var(--space-md);
 		font-size: 0.75rem;
-		padding: 4px 8px;
-		cursor: pointer;
-		transition: all var(--duration-fast);
-		min-width: 32px;
-		min-height: 32px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.op-btn:hover {
-		border-color: var(--color-accent);
-		color: var(--color-text);
-	}
-
-	.op-btn.active {
-		border-color: var(--color-accent);
-		color: var(--color-accent);
+		color: var(--color-text-muted);
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	/* ---- Mission location field (task #92) ---- */
@@ -5802,16 +6369,16 @@
 
 	.loc-trigger {
 		display: flex; align-items: center; gap: var(--space-sm);
-		width: 100%; min-height: 44px; padding: 10px 12px;
-		background: var(--color-bg); border: 1px solid var(--color-primary);
+		width: 100%; min-height: var(--control-h); padding: 0 var(--space-sm);
+		background: var(--color-bg); border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm); color: var(--color-text-muted);
-		font-size: 0.85rem; text-align: left; cursor: pointer;
+		font-size: var(--roster-t-body); text-align: left; cursor: pointer;
 		transition: border-color var(--duration-fast), color var(--duration-fast);
 	}
 	.loc-trigger:hover { border-color: var(--color-text-muted); color: var(--color-text); }
 	.loc-trigger .chev { margin-left: auto; opacity: 0.6; }
 	.loc-trigger.picking {
-		border-color: var(--color-accent); color: var(--color-accent);
+		border-color: var(--color-text); color: var(--color-text); background: var(--color-raised-strong);
 		animation: locPulse 1.4s ease-in-out infinite;
 	}
 	@keyframes locPulse { 0%,100% { opacity: 1 } 50% { opacity: 0.55 } }
@@ -5819,9 +6386,12 @@
 	/* ---- Selected chip ---- */
 	.loc-chip {
 		display: flex; align-items: center; gap: var(--space-sm);
-		min-height: 44px; padding: 6px 8px 6px 10px;
+		min-height: var(--control-h); padding: var(--space-2xs) var(--space-sm);
 		background: var(--color-bg);
-		border: 1px solid var(--color-accent); border-radius: var(--radius-sm);
+		border: 1px solid var(--color-control-border); border-radius: var(--radius-sm);
+	}
+	@media (pointer: coarse) {
+		.loc-trigger, .loc-chip { min-height: var(--control-h-coarse); }
 	}
 	/* A what3words resolve hasn't been visually confirmed on the map yet —
 	   the map fly-to is the safety check, not a nicety, so this stays
@@ -5834,7 +6404,7 @@
 		flex: 1; min-width: 0; background: none; border: none; padding: 0;
 		color: var(--color-text); text-align: left; cursor: pointer;
 	}
-	.loc-chip-icon { flex: 0 0 16px; color: var(--loc-cat-color, #6b7280); }
+	.loc-chip-icon { flex: 0 0 16px; color: var(--loc-cat-color, var(--color-tag-neutral)); }
 	.loc-chip-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 	.loc-chip-label {
 		font-size: 0.85rem; font-weight: 600; color: var(--color-text);
@@ -5883,7 +6453,7 @@
 	}
 	.loc-reverse-token { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 	.loc-reverse-kind {
-		font-size: 0.62rem; letter-spacing: 0.06em; text-transform: uppercase;
+		font-size: var(--roster-t-tag); letter-spacing: var(--roster-tag-tracking); text-transform: uppercase;
 		color: var(--color-text-muted); flex: none;
 	}
 	.loc-reverse-value {
@@ -5922,13 +6492,13 @@
 		transition: background var(--duration-fast);
 	}
 	.loc-opt:hover, .loc-opt.highlight { background: rgba(255,255,255,0.06); }
-	.loc-opt-map { color: var(--color-accent); font-weight: 600; border-bottom: 1px solid var(--color-primary); }
-	.loc-opt-icon { flex: 0 0 16px; color: var(--loc-cat-color, #6b7280); }
+	.loc-opt-map { display: flex; align-items: center; gap: var(--space-sm); color: var(--color-text); font-weight: 600; border-bottom: 1px solid var(--color-primary); }
+	.loc-opt-icon { flex: 0 0 16px; color: var(--loc-cat-color, var(--color-tag-neutral)); }
 	.loc-opt-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.loc-opt-short {
 		font-family: 'SF Mono','Fira Code',monospace; font-size: 0.7rem;
 		color: var(--color-text-muted); padding: 1px 5px;
-		background: rgba(255,255,255,0.06); border-radius: 3px;
+		background: rgba(255,255,255,0.06); border-radius: var(--radius-sm);
 	}
 	.loc-empty { padding: var(--space-md); font-size: 0.78rem; color: var(--color-text-muted); text-align: center; }
 	.loc-coords { border-top: 1px solid var(--color-primary); padding: var(--space-sm) 10px; }
@@ -5950,7 +6520,7 @@
 
 	/* ---- Offline geocode resolve row + error (#94) ---- */
 	.loc-opt-geocode { align-items: center; gap: var(--space-sm); min-height: 44px; }
-	.loc-opt-geocode-icon { flex: 0 0 14px; color: var(--color-accent); }
+	.loc-opt-geocode-icon { flex: 0 0 14px; color: var(--color-text-muted); }
 	.loc-opt-geocode-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 	.loc-opt-geocode-line1 {
 		font-size: 0.8rem; color: var(--color-text);
@@ -5976,45 +6546,37 @@
 	.loc-w3w-hint p { margin: 0 0 2px; }
 	.loc-w3w-hint-title { color: var(--color-text); font-weight: 600; }
 	.loc-w3w-hint-link {
-		background: none; border: none; padding: 0; color: var(--color-accent);
-		font-size: inherit; cursor: pointer; text-decoration: underline;
+		background: none; border: none; padding: 0; color: var(--color-text); text-decoration: underline;
+		font-size: inherit; cursor: pointer;
 	}
 
 	/* ---- Priority chips (same geometry as .annotation-chip) ---- */
-	.mission-priority-group { display: flex; gap: 6px; }
+	.mission-priority-group { display: flex; gap: var(--space-sm); }
+	/* Priority picker: the roster's chip shape (radius-sm, 3:1 border) and its
+	   traffic colours from rosterMeta (welfare is blue, routine neutral). */
 	.priority-chip {
-		flex: 1; min-height: 40px; padding: 6px 10px;
-		background: none; border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full); color: var(--color-text-muted);
-		font-size: 0.75rem; font-weight: 600; cursor: pointer;
-		transition: all var(--duration-fast);
+		flex: 1; min-height: var(--control-h); padding: 0 var(--space-sm);
+		background: none; border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm); color: var(--color-text-muted);
+		font: inherit; font-size: 0.75rem; font-weight: 600; cursor: pointer;
+		transition: background var(--duration-fast);
 	}
-	.priority-chip:hover { border-color: var(--color-text-muted); color: var(--color-text); }
-	.priority-chip[aria-checked='true'] { color: var(--color-text); }
-	.priority-chip.priority-routine[aria-checked='true']   { border-color: var(--color-text-muted); background: rgba(255,255,255,0.06); }
-	.priority-chip.priority-priority[aria-checked='true']  { border-color: var(--color-warning); color: var(--color-warning); }
-	.priority-chip.priority-welfare[aria-checked='true']   { border-color: var(--color-success); color: var(--color-success); }
-	.priority-chip.priority-emergency[aria-checked='true'] { border-color: var(--color-error);   color: var(--color-error-text); background: rgba(233,69,96,0.08); }
+	.priority-chip:hover { background: var(--color-raised-strong); color: var(--color-text); }
+	.priority-chip[aria-checked='true'] { color: var(--color-text); background: var(--color-raised-strong); border-color: var(--color-text); }
+	.priority-chip.priority-priority[aria-checked='true']  { border-color: var(--traffic-priority); color: var(--traffic-priority-text); }
+	.priority-chip.priority-welfare[aria-checked='true']   { border-color: var(--traffic-welfare-text); color: var(--traffic-welfare-text); }
+	.priority-chip.priority-emergency[aria-checked='true'] { border-color: var(--traffic-emergency); color: var(--traffic-emergency-text); background: var(--traffic-emergency-soft); }
+	@media (pointer: coarse) { .priority-chip { min-height: var(--control-h-coarse); } }
 
-	/* ---- Details disclosure ---- */
-	.details-toggle {
-		display: flex; align-items: center; gap: var(--space-sm);
-		min-height: 36px; padding: 6px 2px;
-		background: none; border: none; color: var(--color-text-muted);
-		font-size: 0.75rem; cursor: pointer;
-	}
-	.details-toggle:hover { color: var(--color-text); }
-	.details-badge { color: var(--color-accent); }
-	.mission-details { display: flex; flex-direction: column; gap: var(--space-sm); }
 
 	.btn-mini {
 		flex: 0 0 auto; min-height: 32px; padding: 4px 10px;
-		background: none; border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm); color: var(--color-text-muted);
+		background: none; border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm); color: var(--color-text);
 		font-size: 0.75rem; cursor: pointer;
 		transition: all var(--duration-fast);
 	}
-	.btn-mini:hover { border-color: var(--color-accent); color: var(--color-text); }
+	.btn-mini:hover { background: var(--color-raised-strong); color: var(--color-text); }
 
 	/* ---- Feedback ---- */
 	.form-error { font-size: 0.75rem; color: var(--color-error-text); }
@@ -6025,34 +6587,90 @@
 		.loc-popover { max-height: min(320px, 40vh); }
 		.loc-opt-w3w { min-height: 44px; }
 		.loc-opt-w3w-meta { font-size: 0.72rem; }
-		.mission-priority-group { flex-wrap: wrap; }
-		.priority-chip { flex: 1 1 45%; }
 	}
 
 	/* Missions */
-	.mission-toolbar {
+
+	/* The quick-create bar (M20): the roster's command bar, holding a
+	   sentence-case title rather than a callsign. */
+	.mission-quick-input {
+		font-family: var(--font-sans);
+		text-transform: none;
+	}
+
+	.mission-quick-error {
+		margin-top: var(--space-xs);
+	}
+
+	/* Ride nets: one muted line under the bar (§3.1 A′). Not sticky, so the
+	   group headers keep the bar's height to stick under. */
+	.mission-ride-hint {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: var(--space-sm);
-		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
+		column-gap: var(--space-sm);
+		margin: 0;
+		padding: var(--space-xs) var(--space-md);
+		border-bottom: 1px solid var(--color-hairline);
+		color: var(--color-text-muted);
+		font-size: var(--roster-t-meta);
+		line-height: 1.4;
+	}
+	.mission-ride-link {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2xs);
+		min-height: var(--control-h-row);
+		padding: 0;
+		background: none;
+		border: none;
+		color: var(--color-text);
+		font: inherit;
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		cursor: pointer;
+	}
+	.mission-ride-link:hover { text-decoration-thickness: 2px; }
+	.mission-ride-link:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+		border-radius: var(--radius-sm);
+	}
+	@media (pointer: coarse) {
+		.mission-ride-link { min-height: var(--control-h-coarse); }
+	}
+	/* Phone widths: the rule's first half, so the link stays on its line. */
+	@media (max-width: 480px) {
+		.mission-ride-rest { display: none; }
 	}
 
-	.mission-filter-chips {
-		display: flex;
-		gap: 6px;
-		margin-left: auto;
+	.mission-more-count {
+		min-width: 1.25em;
+		padding: 0 var(--space-xs);
+		border-radius: var(--radius-full);
+		background: var(--color-raised-strong);
+		border: 1px solid var(--color-control-border);
+		font-size: var(--roster-t-tag);
+		line-height: 1.4;
+		text-align: center;
+		font-variant-numeric: tabular-nums;
 	}
 
-	.btn-sm {
-		font-size: 0.8rem;
-		padding: 6px 14px;
-		min-height: 36px;
+	.mission-more-chev {
+		flex-shrink: 0;
+		transition: transform var(--duration-fast);
 	}
 
+	.mission-more-chev.open {
+		transform: rotate(180deg);
+	}
+
+	/* The rest of the new mission, under the bar. Not sticky: the list
+	   scrolls over it. Controls on the button scale (32 px, 44 coarse). */
 	.mission-form {
 		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
+		border-bottom: 1px solid var(--color-hairline);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-sm);
@@ -6060,191 +6678,111 @@
 
 	.mission-form input,
 	.mission-form textarea {
+		box-sizing: border-box;
 		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
 		color: var(--color-text);
-		font-size: 0.85rem;
-		padding: 10px 12px;
-		outline: none;
-		min-height: 44px;
+		font: inherit;
+		font-size: var(--roster-t-body);
+		padding: 0 var(--space-sm);
+		min-height: var(--control-h);
 	}
 
 	.mission-form textarea {
+		padding: var(--space-xs) var(--space-sm);
 		resize: vertical;
+		line-height: 1.4;
+	}
+
+	.mission-form input:focus-visible,
+	.mission-form textarea:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -1px;
+		border-color: transparent;
+	}
+
+	.mission-form .mission-desc {
+		min-height: calc(2 * var(--control-h) - var(--space-sm));
+	}
+
+	/* Folded lists take no gap in the form. */
+	.mission-form [hidden] {
+		display: none;
+	}
+
+	/* One row of four, also on a phone ("Emergency" fits at 83 px). */
+	.mission-form .priority-chip {
+		padding: 0 var(--space-xs);
+	}
+
+	.mission-form .form-actions {
+		margin-top: 0;
+	}
+
+	.mission-form-lists {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-sm);
+	}
+
+	@media (pointer: coarse) {
+		.mission-form input,
+		.mission-form textarea {
+			min-height: var(--control-h-coarse);
+			font-size: 1rem;
+		}
 	}
 
 	.mission-assign-field {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
-		min-width: 0;
-	}
-
-	.mission-assign-label {
-		font-size: 0.7rem;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		color: var(--color-text-muted);
-	}
-
-	.mission-list {
-		padding: 6px 6px 0;
-		display: flex;
-		flex-direction: column;
-	}
-
-	.mission-card {
-		display: flex;
-		flex-direction: column;
-		margin-bottom: 6px;
-		border-radius: 6px;
-		border: 1px solid rgba(255, 255, 255, 0.06);
-		transition: background var(--duration-fast), border-color var(--duration-fast), box-shadow var(--duration-fast);
-		border-left: 4px solid transparent;
-	}
-
-	.mission-card:hover {
-		border-color: rgba(255, 255, 255, 0.15);
-		box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25);
-	}
-
-	/* Priority tint backgrounds */
-	.mission-card.priority-emergency {
-		background: linear-gradient(to right, rgba(239, 68, 68, 0.12), rgba(239, 68, 68, 0.04));
-		border-left-color: #ef4444;
-	}
-
-	.mission-card.priority-emergency:hover {
-		background: linear-gradient(to right, rgba(239, 68, 68, 0.2), rgba(239, 68, 68, 0.08));
-	}
-
-	.mission-card.priority-priority {
-		background: linear-gradient(to right, rgba(245, 158, 11, 0.1), rgba(245, 158, 11, 0.03));
-		border-left-color: #f59e0b;
-	}
-
-	.mission-card.priority-priority:hover {
-		background: linear-gradient(to right, rgba(245, 158, 11, 0.18), rgba(245, 158, 11, 0.07));
-	}
-
-	.mission-card.priority-welfare {
-		background: linear-gradient(to right, rgba(59, 130, 246, 0.08), rgba(59, 130, 246, 0.02));
-		border-left-color: #3b82f6;
-	}
-
-	.mission-card.priority-welfare:hover {
-		background: linear-gradient(to right, rgba(59, 130, 246, 0.16), rgba(59, 130, 246, 0.06));
-	}
-
-	.mission-card.priority-routine {
-		background: linear-gradient(to right, rgba(34, 197, 94, 0.06), rgba(34, 197, 94, 0.02));
-		border-left-color: #22c55e;
-	}
-
-	.mission-card.priority-routine:hover {
-		background: linear-gradient(to right, rgba(34, 197, 94, 0.14), rgba(34, 197, 94, 0.06));
-	}
-
-	.mission-card.complete {
-		opacity: 0.45;
-	}
-
-	.mission-card.just-moved {
-		animation: card-flash 2s ease-out;
-	}
-
-	@keyframes card-flash {
-		0% { box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.8), 0 0 12px rgba(250, 204, 21, 0.4); }
-		30% { box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.5), 0 0 8px rgba(250, 204, 21, 0.2); }
-		100% { box-shadow: none; }
-	}
-
-	.mission-body {
-		flex: 1;
-		padding: 8px var(--space-sm) 4px var(--space-sm);
-		min-width: 0;
-	}
-
-	/* Fly-to button in mission header */
-	.fly-to-btn {
-		background: none;
-		border: none;
-		color: var(--color-text-muted);
-		cursor: pointer;
-		padding: 4px;
-		display: flex;
-		align-items: center;
-		flex-shrink: 0;
-		transition: color var(--duration-fast);
-		min-width: 28px;
-		min-height: 28px;
-		justify-content: center;
-	}
-
-	.fly-to-btn:hover {
-		color: var(--color-accent);
-	}
-
-	.mission-header {
-		display: flex;
-		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
 	}
 
-	.mission-title {
-		font-weight: 600;
-		font-size: 0.9rem;
+
+	/* Mission rows on hairlines, the roster's shell (MissionCard). A size
+	   container, so a row stacks its line 2 when the panel is phone-narrow
+	   (MissionCard @container missions). */
+	.mission-list {
+		display: flex;
+		flex-direction: column;
+		container: missions / inline-size;
+	}
+	/* Observers have no quick-create bar: group headers stick at the top, and
+	   a row scrolled into view clears only its header (MissionCard). */
+	.mission-list--no-cmd {
+		--roster-cmd-height: 0px;
+	}
+	.mg-rows {
+		display: flex;
+		flex-direction: column;
 	}
 
-	.mission-age {
-		font-size: 0.7rem;
-		font-family: monospace;
-		color: var(--color-text-muted);
-		margin-left: auto;
-		flex-shrink: 0;
-	}
-
-	.priority-badge {
-		font-size: 0.65rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		padding: 2px 8px;
-		border-radius: 3px;
-		flex-shrink: 0;
-	}
-
-	.priority-badge.priority-routine { background: #22c55e; color: #000; }
-	.priority-badge.priority-priority { background: #f59e0b; color: #000; }
-	.priority-badge.priority-welfare { background: #3b82f6; color: #fff; }
-	.priority-badge.priority-emergency { background: #ef4444; color: #fff; }
-
-	.mission-desc {
-		font-size: 0.8rem;
-		color: var(--color-text-muted);
-		margin: 3px 0;
-	}
-
-	.mission-location {
-		font-size: 0.8rem;
-		color: var(--color-text-muted);
-		margin-top: 3px;
-	}
-
-	/* A w3w-sourced mission is instantly identifiable in a scrolling list —
-	   the one place the brand accent appears on the mission card. */
-	.w3w-mark { color: var(--color-accent); font-family: var(--w3w-mono); }
+	/* what3words words and Plus Code / MGRS codes in the create form's
+	   location control (MissionCard draws its own). */
 	.w3w-words { font-family: var(--w3w-mono); color: var(--color-text); }
-	.w3w-near { color: var(--color-text-muted); font-size: 0.75rem; }
-	/* Offline-geocode (Plus Code / MGRS) mission card treatment (#94) —
-	   matching visual weight to the w3w treatment above, minus the accent
-	   colour (that stays w3w's one place to appear). */
 	.geocode-code {
 		font-family: 'SF Mono','Fira Code',monospace; color: var(--color-text);
 		letter-spacing: 0.02em;
 	}
 
-	/* Assigned operators on mission card */
+	/* The create form's picker, folded while a mission's own is open. */
+	.form-picker-held {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-xs) var(--space-sm);
+		margin: var(--space-xs) 0 0;
+		font-size: var(--roster-t-meta);
+		color: var(--color-text-muted);
+	}
+	.form-picker-held .btn-mini { min-height: var(--control-h); }
+	.form-picker-held .btn-mini:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+	@media (pointer: coarse) { .form-picker-held .btn-mini { min-height: var(--control-h-coarse); } }
+
+	/* Stations picked in the create form */
 	.mission-operators {
 		display: flex;
 		flex-wrap: wrap;
@@ -6252,97 +6790,11 @@
 		margin-top: 4px;
 	}
 
-	/* Chip visuals live in MissionOpChip.svelte — the create form and the
-	   mission card render the same component so they cannot drift. */
-
-	.mission-unassigned {
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		font-style: italic;
-	}
-
-	/* Shell for the annotation-link picker, the one picker left in this file.
-	   OperatorPicker/MissionPicker carry their own copy — Svelte scoped styles
-	   cannot be shared, and hoisting these to app.css would leak globals. */
-	.assign-picker {
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		max-height: 160px;
-		overflow-y: auto;
-		min-width: 0;
-	}
-
-	.assign-option {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 10px 12px;
-		background: none;
-		border: none;
-		border-bottom: 1px solid var(--color-primary);
-		color: var(--color-text);
-		font-size: 0.8rem;
-		text-align: left;
-		cursor: pointer;
-		min-height: 44px;
-	}
-
-	.assign-option:hover {
-		background: var(--color-primary);
-	}
-
-	.assign-option:last-of-type {
-		border-bottom: none;
-	}
-
-	.assign-option:focus-visible {
-		outline: 2px solid var(--color-accent);
-		outline-offset: -2px;
-	}
-
-	.assign-empty {
-		padding: 10px 12px;
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		font-style: italic;
-	}
-
-	.mission-action-bar {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding: 4px var(--space-sm) 8px var(--space-sm);
-	}
-
-	.mission-status-badge {
-		font-size: 0.7rem;
-		font-weight: 600;
-		text-transform: uppercase;
-		padding: 2px 8px;
-		border-radius: 3px;
-	}
-
-	.mission-status-open {
-		color: var(--color-text-muted);
-	}
-
-	.mission-status-active {
-		color: #22c55e;
-	}
-
-	.mission-status-complete {
-		color: #6b7280;
-	}
-
 	/* Annotation linking in mission form */
 	.annotation-link-section {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: var(--space-sm);
 	}
 
 	.field-label-sm {
@@ -6352,13 +6804,13 @@
 	}
 
 	.link-count {
-		color: var(--color-accent);
+		color: var(--color-text-muted);
 	}
 
 	.annotation-chips-wrap {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 6px;
+		gap: var(--space-sm);
 		max-height: 120px;
 		overflow-y: auto;
 	}
@@ -6369,8 +6821,8 @@
 		gap: 4px;
 		padding: 6px 12px;
 		background: none;
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
 		cursor: pointer;
@@ -6383,84 +6835,17 @@
 		color: var(--color-text);
 	}
 
+	/* Selected: neutral fill, text-colour border (review F4). */
 	.annotation-chip.selected {
-		border-color: var(--color-accent);
-		color: var(--color-accent);
-		background: rgba(230, 57, 70, 0.08);
-	}
-
-	/* Annotation chips on mission cards */
-	.mission-annotations {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		margin-top: var(--space-sm);
-	}
-
-	.mission-ann-chip {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		padding: 6px 10px;
-		font-size: 0.75rem;
-		color: var(--color-text-muted);
-		min-height: 36px;
-	}
-
-	.mission-ann-label {
-		max-width: 120px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.mission-ann-remove {
-		background: none;
-		border: none;
-		color: var(--color-text-muted);
-		font-size: 0.85rem;
-		padding: 4px 8px;
-		cursor: pointer;
-		line-height: 1;
-		min-width: 32px;
-		min-height: 32px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.mission-ann-remove:hover {
-		color: #ef4444;
+		border-color: var(--color-text);
+		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
 	/* Timeline */
-	.timeline-filters {
-		display: flex;
-		gap: 6px;
+	.timeline-filters.filter-row {
 		padding: var(--space-sm) var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		flex-wrap: wrap;
-	}
-
-	.filter-chip {
-		background: var(--color-bg);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-full);
-		color: var(--color-text-muted);
-		font-size: 0.75rem;
-		padding: 6px 12px;
-		cursor: pointer;
-		transition: all var(--duration-fast);
-		min-height: 32px;
-	}
-
-	.filter-chip.active {
-		background: var(--color-accent);
-		border-color: var(--color-accent);
-		color: white;
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	.timeline-search {
@@ -6472,10 +6857,10 @@
 		font-family: monospace;
 		padding: 6px 10px;
 		outline: none;
-		width: 110px;
+		width: 7.5rem;
 		text-transform: uppercase;
-		margin-left: auto;
-		min-height: 32px;
+		height: var(--control-h);
+		flex-shrink: 0;
 	}
 
 	.timeline-search:focus {
@@ -6485,6 +6870,13 @@
 	.timeline-search::placeholder {
 		text-transform: none;
 		color: var(--color-text-muted);
+	}
+
+	/* After the base rule so the 44 px touch height wins (same specificity). */
+	@media (pointer: coarse) {
+		.timeline-search {
+			height: var(--control-h-coarse);
+		}
 	}
 
 	.timeline-feed {
@@ -6499,15 +6891,16 @@
 	}
 
 	.timeline-entry.timeline-note {
-		background: rgba(255, 255, 255, 0.02);
-		border-left: 3px solid var(--note-border-color, #6b7280);
+		background: var(--color-raised);
 	}
 
 	.tl-icon {
-		font-size: 0.85rem;
+		display: inline-flex;
+		justify-content: center;
 		flex-shrink: 0;
 		width: 22px;
-		text-align: center;
+		padding-top: var(--space-2xs);
+		color: var(--color-text-muted);
 	}
 
 	.tl-content {
@@ -6537,14 +6930,22 @@
 		margin-bottom: 2px;
 	}
 
-	.tl-note-cat {
-		font-size: 0.65rem;
-		font-weight: 700;
+	/* A note's category and severity: the roster's neutral tag (outline + word),
+	   never white on a colour fill (review F16). */
+	.note-tag {
+		display: inline-flex;
+		align-items: center;
+		padding: 0 var(--space-xs);
+		border: 1px solid var(--color-tag-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-muted);
+		font-size: var(--roster-t-tag);
+		font-weight: 600;
+		letter-spacing: var(--roster-tag-tracking);
 		text-transform: uppercase;
-		padding: 2px 8px;
-		border-radius: 3px;
-		color: #fff;
-		letter-spacing: 0.04em;
+		line-height: 1.5;
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 
 	/* Empty state */
@@ -6567,6 +6968,64 @@
 		text-align: center;
 		color: var(--color-text-muted);
 		font-size: 0.85rem;
+	}
+
+	/* Roster empty and filtered-empty states (review F24). */
+	.roster-empty {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-sm);
+		padding: var(--space-xl) var(--space-md);
+		text-align: center;
+	}
+
+	.roster-empty-title {
+		margin: 0;
+		font-size: 0.875rem;
+		font-weight: 600;
+		color: var(--color-text);
+	}
+
+	.roster-empty-body {
+		margin: 0;
+		max-width: 40ch;
+		font-size: 0.75rem;
+		line-height: 1.5;
+		color: var(--color-text-muted);
+	}
+
+	.roster-empty-body kbd {
+		white-space: nowrap;
+		font-family: monospace;
+		font-size: 0.75rem;
+		padding: 0 var(--space-xs);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+	}
+
+	.roster-empty-btn {
+		margin-top: var(--space-xs);
+		height: 32px;
+		padding: 0 var(--space-md);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font-size: 0.875rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.roster-empty-btn:hover {
+		background: var(--color-raised-strong);
+	}
+
+	@media (pointer: coarse) {
+		.roster-empty-btn {
+			height: 44px;
+		}
 	}
 
 	/* Forms */
@@ -6650,11 +7109,12 @@
 	.btn-primary:hover { opacity: 0.9; }
 	.btn-primary:disabled { opacity: 0.4; cursor: default; }
 
+	/* Default variant colours (review §3.5); keeps its 44 px size beside btn-primary. */
 	.btn-secondary {
-		background: none;
-		border: 1px solid var(--color-primary);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
+		color: var(--color-text);
 		font-size: 0.85rem;
 		padding: 10px 20px;
 		cursor: pointer;
@@ -6663,244 +7123,275 @@
 	}
 
 	.btn-secondary:hover {
-		border-color: var(--color-text-muted);
-		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
-	/* --- Note preview (inline on cards) --- */
-	.note-preview {
+	/* --- B + C + D band (review §3.1): filter row, pinned stations, pinned
+	   notes. One hairline under the band; each chip line carries 2 px above
+	   and below, so lines sit 4 px apart and A-D total 150 px. --- */
+	.roster-chrome {
+		border-bottom: 1px solid var(--color-hairline);
+		container: roster-chrome / inline-size;
+	}
+
+	/* Phone width (bottom sheet): the category filter is a select and shares
+	   one line with the pinned strip; the expanded notes wrap below. So the
+	   chrome is one 44 px line under the command bar, not three. */
+	.cat-select {
+		display: none;
+	}
+
+	@container roster-chrome (max-width: 440px) {
+		.roster-chrome-inner {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+		}
+
+		.roster-chrome-inner > .filter-row {
+			flex: 0 1 auto;
+			max-width: 60%;
+			padding-right: 0;
+		}
+
+		.roster-chrome-inner > .pin-strip {
+			flex: 1 1 0;
+		}
+
+		.roster-chrome-inner > .filter-row + .pin-strip {
+			padding-left: var(--space-sm);
+		}
+
+		.roster-chrome-inner > .pinned-banner {
+			flex-basis: 100%;
+		}
+
+		.roster-chrome-inner .filter-scroll {
+			display: none;
+		}
+
+		.roster-chrome-inner .cat-select {
+			display: block;
+			min-width: 0;
+			max-width: 8rem;
+			height: var(--control-h);
+			padding: 0 var(--space-sm);
+			background: var(--color-surface);
+			border: 1px solid var(--color-control-border);
+			border-radius: var(--radius-sm);
+			color: var(--color-text);
+			font: inherit;
+			font-size: var(--roster-t-meta);
+			font-weight: 600;
+			text-overflow: ellipsis;
+		}
+
+		.cat-select:focus-visible {
+			outline: 2px solid var(--color-accent);
+			outline-offset: 1px;
+		}
+
+		/* Phone: the notes chip says "2 notes" (the preview is its title and
+		   the expanded list), so the pinned stations stay in view. */
+		.roster-chrome-inner .pinned-notes-toggle:not(.pnt-alone) .pnt-preview,
+		.roster-chrome-inner .pinned-notes-toggle:not(.pnt-alone) .pnt-word {
+			display: none;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.roster-chrome-inner .cat-select {
+			height: var(--control-h-coarse);
+		}
+	}
+
+	/* D: the first chip of the pinned line, the same 32 px chip as a pinned
+	   station; the first note's preview shows while closed. Alone (no pinned
+	   stations) it takes the full line. */
+	.pinned-notes-toggle {
 		display: flex;
 		align-items: center;
-		gap: 6px;
-		width: 100%;
-		padding: 6px 8px;
-		margin-top: 4px;
-		background: rgba(255, 255, 255, 0.03);
-		border: 1px solid var(--color-primary);
-		border-radius: var(--radius-sm);
-		cursor: pointer;
-		text-align: left;
-		color: var(--color-text);
-		font-size: 0.8rem;
-		transition: background var(--duration-fast);
-		min-height: 32px;
-	}
-
-	.note-preview:hover {
-		background: rgba(255, 255, 255, 0.06);
-	}
-
-	.note-preview-cat {
-		font-size: 0.6rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		padding: 1px 5px;
-		border-radius: 3px;
-		color: #fff;
 		flex-shrink: 0;
-		letter-spacing: 0.03em;
+		gap: var(--space-xs);
+		max-width: 16rem;
+		height: var(--control-h);
+		padding: 0 var(--space-sm);
+		background: var(--color-raised);
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text);
+		font-size: var(--roster-t-meta);
+		font-weight: 600;
+		text-align: left;
+		cursor: pointer;
+		min-width: 0;
 	}
 
-	.note-preview-text {
-		flex: 1;
+	.pinned-notes-toggle.pnt-alone {
+		flex-shrink: 1;
+		max-width: 100%;
+	}
+
+	.pinned-notes-toggle:hover {
+		background: var(--color-raised-strong);
+	}
+
+	.pinned-notes-toggle:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+	}
+
+	.pnt-chevron {
+		flex-shrink: 0;
+		transition: transform var(--duration-fast);
+	}
+
+	.pinned-notes-toggle[aria-expanded='true'] .pnt-chevron {
+		transform: rotate(90deg);
+	}
+
+	.pnt-label {
+		white-space: nowrap;
+	}
+
+	.pnt-preview {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		color: var(--color-text-muted);
-		font-size: 0.8rem;
-	}
-
-	.note-preview-count {
-		font-size: 0.7rem;
-		font-weight: 600;
-		color: var(--color-accent);
-		flex-shrink: 0;
-	}
-
-	.note-preview-age {
-		font-size: 0.7rem;
-		color: var(--color-text-muted);
-		flex-shrink: 0;
-	}
-
-	/* --- Note history (expanded on cards) --- */
-	.note-history {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		max-height: 200px;
-		overflow-y: auto;
-	}
-
-	.note-history-item {
-		padding: 8px 10px;
-		background: rgba(255, 255, 255, 0.02);
-		border-left: 3px solid var(--note-border-color, #6b7280);
-		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-	}
-
-	.note-history-header {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		margin-bottom: 3px;
-	}
-
-	.note-history-cat {
-		font-size: 0.6rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		padding: 1px 5px;
-		border-radius: 3px;
-		color: #fff;
-		letter-spacing: 0.03em;
-	}
-
-	.note-history-sev {
-		font-size: 0.65rem;
-		font-weight: 600;
-		text-transform: uppercase;
-	}
-
-	.note-history-author {
-		font-size: 0.7rem;
+		font-weight: 400;
 		color: var(--color-text-muted);
 	}
 
-	.note-history-time {
-		font-size: 0.65rem;
-		color: var(--color-text-muted);
-		margin-left: auto;
-	}
-
-	.note-history-content {
-		font-size: 0.8rem;
-		color: var(--color-text);
-		line-height: 1.4;
-		word-break: break-word;
-	}
-
-	/* --- Pinned notes banner --- */
 	.pinned-banner {
-		border-bottom: 1px solid var(--color-primary);
-		background: rgba(239, 68, 68, 0.04);
+		border-top: 1px solid var(--color-hairline);
 	}
 
 	.pinned-note {
 		display: flex;
-		align-items: flex-start;
-		gap: 6px;
-		padding: 8px var(--space-md);
-		border-left: 3px solid var(--note-border-color, #ef4444);
-		border-bottom: 1px solid var(--color-primary);
+		align-items: baseline;
+		gap: var(--space-sm);
+		padding: var(--space-sm) var(--space-md);
+		border-left: 3px solid var(--color-tag-neutral);
+		border-bottom: 1px solid var(--color-hairline);
 	}
 
 	.pinned-note:last-child {
 		border-bottom: none;
 	}
 
-	.pinned-icon {
-		font-size: 0.8rem;
-		flex-shrink: 0;
-	}
-
 	.pinned-cat {
-		font-size: 0.6rem;
+		font-size: 0.6875rem;
 		font-weight: 700;
 		text-transform: uppercase;
-		padding: 1px 5px;
-		border-radius: 3px;
-		color: #fff;
+		letter-spacing: 0.05em;
+		color: var(--color-text-muted);
 		flex-shrink: 0;
-		letter-spacing: 0.03em;
 	}
 
 	.pinned-text {
 		flex: 1;
 		min-width: 0;
-		font-size: 0.8rem;
+		font-size: 0.875rem;
 		color: var(--color-text);
-		line-height: 1.3;
+		line-height: 1.35;
 		word-break: break-word;
 	}
 
 	.pinned-age {
-		font-size: 0.65rem;
+		font-size: 0.75rem;
 		color: var(--color-text-muted);
 		flex-shrink: 0;
-		margin-top: 1px;
 	}
 
 	.pinned-remove {
 		flex-shrink: 0;
+		align-self: center;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
 		background: none;
-		border: none;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		cursor: pointer;
-		font-size: 0.75rem;
-		padding: 0 2px;
-		line-height: 1;
-		opacity: 0.5;
-		transition: opacity 0.15s, color 0.15s;
 	}
 
-	.pinned-remove:hover {
-		opacity: 1;
+	.pinned-remove:hover,
+	.pinned-remove:focus-visible {
 		color: var(--color-text);
+		border-color: var(--color-control-border);
 	}
 
-	/* --- Pinned stations strip --- */
+	/* Pinned stations: sideways scroll without a native scrollbar; the fade
+	   on the right edge says there is more (review F23). */
 	.pin-strip {
 		display: flex;
-		gap: 6px;
-		padding: 6px var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		background: rgba(59, 130, 246, 0.04);
+		gap: var(--space-sm);
+		padding: var(--space-2xs) var(--space-md);
+		min-width: 0;
 		overflow-x: auto;
-		flex-shrink: 0;
-		scrollbar-width: thin;
+		scrollbar-width: none;
+		mask-image: var(--fade-right-edge);
+	}
+
+	.pin-strip::-webkit-scrollbar {
+		display: none;
 	}
 
 	.pin-chip {
 		display: flex;
-		align-items: center;
-		gap: 4px;
-		padding: 4px 8px;
-		background: rgba(255, 255, 255, 0.06);
-		border: 1px solid rgba(255, 255, 255, 0.1);
+		align-items: stretch;
+		height: 32px;
+		background: var(--color-raised);
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		cursor: pointer;
 		font-size: 0.75rem;
 		white-space: nowrap;
-		transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+		transition: background var(--duration-fast), border-color var(--duration-fast), opacity var(--duration-fast);
 		flex-shrink: 0;
 		color: var(--color-text);
 	}
 
+	.pin-chip:last-child {
+		margin-right: var(--fade-edge-width); /* scroll past the fade */
+	}
+
+	.pin-chip.pin-busy {
+		opacity: 0.55;
+	}
+
+	.pin-chip-main {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs);
+		padding: 0 var(--space-sm);
+		background: none;
+		border: none;
+		border-radius: inherit;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+
 	.pin-chip:hover {
-		background: rgba(255, 255, 255, 0.1);
-		border-color: rgba(255, 255, 255, 0.2);
+		background: var(--color-raised-strong);
 	}
 
 	.pin-chip.pin-stale {
-		border-color: #f59e0b;
-		opacity: 0.75;
+		border-color: var(--color-warning);
 	}
 
 	.pin-chip.pin-urgent {
-		border-color: #ef4444;
-		animation: pin-pulse 1.5s ease-in-out infinite;
-	}
-
-	@keyframes pin-pulse {
-		0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
-		50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+		border-color: var(--color-error);
+		background: var(--status-missing-soft);
 	}
 
 	.pin-dot {
-		width: 6px;
-		height: 6px;
+		width: 8px;
+		height: 8px;
 		border-radius: 50%;
 		flex-shrink: 0;
 	}
@@ -6908,122 +7399,289 @@
 	.pin-call {
 		font-weight: 700;
 		font-size: 0.75rem;
-		letter-spacing: 0.02em;
 	}
 
-	.pin-tactical {
-		font-size: 0.65rem;
-		color: var(--color-text-muted);
-		font-style: italic;
+	.pin-call.mono {
+		font-family: monospace;
+		font-size: 0.8125rem;
 	}
 
+	.pin-tactical,
 	.pin-age {
-		font-size: 0.6rem;
+		font-size: 0.75rem;
 		color: var(--color-text-muted);
 	}
 
+	.pin-status {
+		font-size: 0.75rem;
+		font-weight: 600;
+	}
+
+	/* Unpin is always visible (review F23): hover-only hid it on touch. */
 	.pin-remove {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
 		background: none;
 		border: none;
+		border-left: 1px solid var(--color-hairline);
+		border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 		color: var(--color-text-muted);
 		cursor: pointer;
-		font-size: 0.65rem;
-		padding: 0 1px;
-		line-height: 1;
-		opacity: 0;
-		transition: opacity 0.15s, color 0.15s;
 	}
 
-	.pin-chip:hover .pin-remove {
-		opacity: 0.7;
+	.pin-remove:hover,
+	.pin-remove:focus-visible {
+		color: var(--color-text);
+		background: var(--color-raised-strong);
 	}
 
-	.pin-remove:hover {
-		opacity: 1 !important;
-		color: #ef4444;
-	}
 
-	/* --- Category filter chips --- */
-	.category-chips {
+	/* --- Filter row (review §3.1 B): one line, chips scroll sideways --- */
+	.filter-row {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		padding: 4px var(--space-md);
-		border-bottom: 1px solid var(--color-primary);
-		background: rgba(15, 52, 96, 0.15);
-		flex-wrap: wrap;
-		flex-shrink: 0;
+		gap: var(--space-sm);
+		padding: var(--space-2xs) var(--space-md);
+		min-width: 0;
+	}
+
+	.filter-scroll {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs);
+		flex: 1;
+		min-width: 0;
+		overflow-x: auto;
+		scrollbar-width: none;
+		mask-image: var(--fade-right-edge);
+	}
+
+	.filter-scroll::-webkit-scrollbar {
+		display: none;
+	}
+
+	.filter-scroll > :last-child {
+		margin-right: var(--fade-edge-width);
 	}
 
 	.cat-chip {
 		display: inline-flex;
 		align-items: center;
-		gap: 4px;
-		padding: 2px 8px;
-		border: 1px solid transparent;
+		gap: var(--space-xs);
+		height: 32px;
+		padding: 0 var(--space-sm);
+		flex-shrink: 0;
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		background: rgba(255, 255, 255, 0.05);
+		background: transparent;
 		color: var(--color-text-muted);
-		font-size: 0.7rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.03em;
 		cursor: pointer;
-		transition: all var(--duration-fast);
+		transition: background var(--duration-fast), color var(--duration-fast);
 	}
 
 	.cat-chip:hover {
-		background: rgba(255, 255, 255, 0.1);
+		background: var(--color-raised-strong);
 		color: var(--color-text);
 	}
 
+	/* Selected: neutral fill and a text-colour border, never the accent (F4). */
 	.cat-chip.active {
-		background: color-mix(in srgb, var(--cat-chip-color, var(--color-accent)) 20%, transparent);
-		border-color: var(--cat-chip-color, var(--color-accent));
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
 		color: var(--color-text);
 	}
 
 	.cat-chip-count {
-		font-size: 0.6rem;
-		opacity: 0.7;
+		font-weight: 400;
+		font-variant-numeric: tabular-nums;
 	}
 
-	.cat-chip-clear {
+	.filter-summary {
 		display: inline-flex;
 		align-items: center;
-		justify-content: center;
-		width: 18px;
-		height: 18px;
-		padding: 0;
-		border: none;
-		border-radius: 50%;
-		background: rgba(255, 255, 255, 0.1);
-		color: var(--color-text-muted);
+		gap: var(--space-xs);
+		flex-shrink: 0;
 		font-size: 0.75rem;
-		cursor: pointer;
-		transition: all var(--duration-fast);
+		color: var(--color-text-muted);
+		font-variant-numeric: tabular-nums;
 	}
 
-	.cat-chip-clear:hover {
-		background: var(--color-accent);
+	.filter-clear {
+		height: 32px;
+		padding: 0 var(--space-sm);
+		background: transparent;
+		border: 1px solid var(--color-control-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text);
+		font-size: 0.75rem;
+		font-weight: 600;
+		cursor: pointer;
 	}
 
-	/* Category badge on operator card */
-	.cat-badge {
-		color: #fff;
+	.filter-clear:hover {
+		background: var(--color-raised-strong);
 	}
 
-	/* Narrow panel: stack the header so the action row left-aligns and never
-	   sits under the mobile toolbar's FAB column. */
-	@media (max-width: 768px) {
+	/* Touch: 44 px targets on the roster chrome (review F26), as CallButton
+	   and the row's controls already do. The chrome lines grow; they scroll
+	   away under the sticky command bar. The pin chip's buttons sit inside
+	   its 1 px border, so the chip is 2 px taller than the target. */
+	@media (pointer: coarse) {
+		.cat-chip,
+		.filter-clear,
+		.pinned-notes-toggle {
+			height: var(--control-h-coarse);
+		}
+
+		.cat-chip,
+		.filter-clear {
+			min-width: var(--control-h-coarse);
+			justify-content: center;
+		}
+
+		.pin-chip {
+			height: calc(var(--control-h-coarse) + 2px);
+		}
+
+		.pin-remove {
+			width: var(--control-h-coarse);
+		}
+
+		.pinned-remove {
+			width: var(--control-h-coarse);
+			height: var(--control-h-coarse);
+		}
+	}
+
+	/* Touch: the header chip, the metrics and the tabs are 44 px too (review
+	   F26). Six ride tabs at 390 px then scroll sideways, as .tabs already can. */
+	@media (pointer: coarse) {
+		.net-state-chip,
+		.metric {
+			min-height: var(--control-h-coarse);
+		}
+
+		.tab {
+			min-width: var(--control-h-coarse);
+		}
+	}
+
+	/* Phone (bottom sheet), portrait or landscape: a one-row net header and a
+	   one-line metrics bar, so the fixed chrome stays under 200 px and the
+	   roster gets the screen (review F27, §3.6). Frequency, profile and brief
+	   move into the status chip's menu (pop-facts); Roll call and Log note
+	   keep their aria-labels and drop their visible words. Keep the media
+	   query in step with +page.svelte's isDesktop line. */
+	@media (max-width: 768px), (max-height: 499px) {
 		.panel-header {
-			flex-direction: column;
-			align-items: stretch;
-			gap: var(--space-sm);
+			align-items: center;
+			gap: var(--space-xs);
+			padding-block: var(--space-xs);
+		}
+
+		/* .sheet-content already pads the panel: the close button and ⋯ sit
+		   on the sheet's 16 px edges, where its own bar's close button was. */
+		.panel-header.has-close {
+			padding-inline: 0;
+		}
+
+		.header-close {
+			flex-shrink: 0;
+			border-color: transparent;
+			color: var(--color-text);
+		}
+
+		.header-info {
+			flex: 1;
+		}
+
+		/* The name shrinks before anything wraps; only extra chips (weather,
+		   Tailgate) take a second line when there is no room. */
+		.title {
+			flex: 1 1 4rem;
+			min-width: 0;
+			max-width: max-content;
+		}
+
+		.frequency,
+		.mission-brief,
+		.net-profile-chip {
+			display: none;
 		}
 
 		.header-actions {
-			justify-content: flex-start;
+			flex-wrap: nowrap;
+			gap: var(--space-xs);
+		}
+
+		.action-btn.labelled {
+			width: var(--control-h-coarse);
+			padding: 0;
+		}
+
+		.action-btn.labelled .action-text {
+			display: none;
+		}
+
+		/* An open roll call keeps its answered count beside the icon. */
+		.action-btn.labelled.rc-btn--open {
+			width: auto;
+			padding: 0 var(--space-xs);
+		}
+
+		.metrics-bar {
+			flex-wrap: nowrap;
+			gap: 0;
+			padding: 0 var(--space-md);
+			overflow-x: auto;
+			scrollbar-width: none;
+			mask-image: var(--fade-right-edge);
+		}
+
+		.metrics-bar::-webkit-scrollbar {
+			display: none;
+		}
+
+		.metrics-bar > :last-child {
+			margin-right: var(--fade-edge-width);
+		}
+
+		.metric {
+			flex-direction: row;
+			align-items: baseline;
+			justify-content: center;
+			gap: var(--space-xs);
+			flex-shrink: 0;
+			min-height: var(--control-h-coarse);
+			padding: 0 var(--space-sm);
+			line-height: var(--control-h-coarse);
+		}
+
+		.metric-value {
+			font-size: 1rem;
+			line-height: inherit;
+		}
+
+		.metric-label {
+			font-size: 0.75rem;
+		}
+
+		.metric-divider {
+			height: var(--space-lg);
+			align-self: center;
+		}
+	}
+
+	/* Portrait phone: the chip says the state; how long it has been open is
+	   in its accessible name and its menu ("Opened 5h ago"). */
+	@media (max-width: 480px) {
+		.chip-elapsed {
+			display: none;
 		}
 	}
 

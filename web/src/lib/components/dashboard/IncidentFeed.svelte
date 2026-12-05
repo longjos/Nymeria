@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { NetMission, NetCheckIn } from '#lib/types.js';
 	import { priorityLabels, missionStatusLabels, humanName } from '#lib/agencyTranslations.js';
+	import { isMissionClosed } from '#lib/missionMeta.js';
 
 	let {
 		missions,
@@ -21,7 +22,7 @@
 
 	let activeMissions = $derived.by(() => {
 		return missions
-			.filter(m => m.status !== 'complete')
+			.filter(m => !isMissionClosed(m.status))
 			.sort((a, b) => {
 				const prio: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
 				const pa = prio[a.priority] ?? 3;

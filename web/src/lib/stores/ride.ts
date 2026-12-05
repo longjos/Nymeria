@@ -89,7 +89,13 @@ export const rideViewportClass = writable<RideViewportClass>('desktop');
  * prefilled with whatever free text followed "sag ". SagBoard consumes and
  * resets this to null, mirroring stores/ui.ts's netControlRequestedTab.
  */
-export const sagComposerSeed = writable<{ reason?: string } | null>(null);
+export const sagComposerSeed = writable<{
+	reason?: string;
+	/** Called once when the composer closes: `saved` is true only when a
+	 *  request was actually created, so the sender can keep what it handed
+	 *  over (and put focus back) on Cancel. */
+	onDone?: (saved: boolean) => void;
+} | null>(null);
 
 /**
  * One-shot handoff for EDITING an existing SAG request, the counterpart to

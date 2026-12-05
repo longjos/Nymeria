@@ -679,7 +679,8 @@ export type NetStatus = 'draft' | 'open' | 'closed' | 'archived';
 export type OperatorStatus = 'available' | 'assigned' | 'enroute' | 'onscene' | 'brb' | 'missing' | 'released';
 export type TrafficType = 'none' | 'routine' | 'priority' | 'welfare' | 'emergency';
 export type StationCategory = 'general' | 'command' | 'medical' | 'sag' | 'marshal' | 'fixed' | 'mobile' | 'tactical';
-export type MissionStatus = 'open' | 'active' | 'complete';
+/** Stored mission status. 'active' reads "In progress"; complete and cancelled are closed (missionMeta.ts). */
+export type MissionStatus = 'open' | 'active' | 'complete' | 'cancelled';
 
 export interface Net {
 	id: string;
@@ -707,6 +708,9 @@ export interface Net {
 	wxInterruptEvents: string[];
 	/** Selects the net-control vocabulary set (internal/netprofile). */
 	profile: NetProfileID;
+	/** Roll call: open while started is set and closed is not (lib/rollCall.ts). */
+	rollCallStartedAt?: string;
+	rollCallClosedAt?: string;
 }
 
 // --- Net profile / ride config (internal/netprofile) ---
@@ -1446,7 +1450,12 @@ export interface NetCheckIn {
 	checkedInAt: string;
 	checkedOutAt?: string;
 	lastHeard: string;
+	/** Completed roll calls missed in a row; an open roll call never counts. */
 	missedRollCalls: number;
+	/** The open roll call is still waiting on this station. */
+	rollCallPending?: boolean;
+	/** When the station last answered a roll call. */
+	rollCallAnsweredAt?: string;
 }
 
 export interface NetMission {
@@ -1464,7 +1473,34 @@ export interface NetMission {
 	lat?: number;
 	lon?: number;
 	createdAt: string;
+	/** Set while the mission is closed (Done or Cancelled); cleared on reopen. */
 	completedAt?: string;
+	/** Callsigns on the mission when it closed; kept across reopen. Server-owned, never null. */
+	workedBy?: string[];
+	/**
+	 * When it last had no station on it (create, last station off, reopen);
+	 * absent while staffed or closed, and on missions from before schema v35.
+	 * The waiting clock counts from here, else from createdAt. Server-owned.
+	 */
+	unassignedSince?: string;
+}
+
+/** A station a closing mission took off its crew: who, and the status before and after. */
+export interface ReleasedStation {
+	checkInId: string;
+	callsign: string;
+	priorStatus: OperatorStatus;
+	status: OperatorStatus;
+}
+
+/**
+ * PUT /nets/{id}/missions/{mId} response: the mission as stored, plus the
+ * stations its closing released (empty unless this update closed it).
+ */
+export interface UpdateMissionResponse extends NetMission {
+	released: ReleasedStation[];
+	/** How many of `released` went back to Available: the toast's "3 stations released". */
+	releasedCount: number;
 }
 
 /**

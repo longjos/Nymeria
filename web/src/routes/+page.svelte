@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { get } from 'svelte/store';
 	import { browser } from '$app/env';
 	import Map from '#lib/components/Map.svelte';
@@ -402,6 +402,15 @@
 
 	function handleNetFlyTo(lat: number, lon: number, zoom?: number) {
 		flyToTarget = { lat, lon, zoom: zoom ?? 15 };
+	}
+
+	// Net Control's header × (phone): the sheet drops to peek and its toolbar
+	// comes back, so hand focus to the toolbar's Net button rather than
+	// leaving it on <body>.
+	async function closeNetControl() {
+		closePanel();
+		await tick();
+		document.querySelector<HTMLElement>('.fab[aria-label="Net control"]')?.focus();
 	}
 
 	// A resolved-geocode draft pin (what3words, Plus Code, or MGRS — #93/#94):
@@ -1341,9 +1350,11 @@
 						onSettingsOpen={openSettings}
 						onCommandPalette={toggleCommandPalette}
 					/>
-				{:else}
+				{:else if !($panelMode === 'netcontrol' && $activeNet)}
 					<!-- P0-2: above 'peek' the user has already chosen a destination —
-					     hand the vertical space back to the panel instead of the rail. -->
+					     hand the vertical space back to the panel instead of the rail.
+					     With a net open, Net Control's one-row header carries the
+					     close button and the net's name instead (review F27). -->
 					<div class="sheet-context">
 						<button class="sheet-context-close" onclick={closePanel} aria-label="Close panel">×</button>
 						<span class="sheet-context-title">{panelTitle}</span>
@@ -1422,6 +1433,7 @@
 					missionPickActive={placingMissionLocation != null}
 					onSetMissionDraftPoint={handleSetMissionDraftPoint}
 					getMapCenter={handleGetMapCenter}
+					onClose={closeNetControl}
 				/>
 			{:else if $panelMode === 'weather'}
 				<WeatherPanel onFlyTo={handleFlyTo} />

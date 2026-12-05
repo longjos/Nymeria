@@ -9,6 +9,7 @@
 	import { showToast } from '#lib/stores/toast.js';
 	import { timeAgo } from '#lib/utils.js';
 	import BatchRemoveDialog from './BatchRemoveDialog.svelte';
+	import RosterIcon from './RosterIcon.svelte';
 	import { groupByBatch } from '#lib/annotationBatches.js';
 	import { planFocusReveal, revealAnnotation, type RevealDeps } from '#lib/annotationFocus.js';
 
@@ -529,14 +530,14 @@
 <div class="loc-manager">
 	<!-- Toolbar -->
 	<div class="loc-toolbar">
-		<button class="loc-btn loc-btn-primary" onclick={() => (showAddForm = !showAddForm)}>
-			+ Add
+		<button class="loc-btn" class:open={showAddForm} aria-expanded={showAddForm} aria-label="Add location" onclick={() => (showAddForm = !showAddForm)}>
+			<RosterIcon name="plus" size={14} />Add
 		</button>
 		<button class="loc-btn" bind:this={importBtnEl} onclick={triggerImport} disabled={importing}>
-			{importing ? 'Importing...' : 'Import GPX/KML'}
+			{importing ? 'Importing…' : 'Import GPX/KML'}
 		</button>
 		<button class="loc-btn" onclick={openCopyModal}>
-			Copy from...
+			Copy from…
 		</button>
 		<button class="loc-btn" onclick={openLinkModal}>
 			Link existing
@@ -577,17 +578,14 @@
 					title="Place on map"
 					onclick={() => onPlaceOnMap?.(null, newLabel.trim() || 'New location', 'form')}
 				>
-					<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-						<path d="M8 1C5.2 1 3 3.2 3 6c0 4 5 9 5 9s5-5 5-9c0-2.8-2.2-5-5-5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-						<circle cx="8" cy="6" r="1.5" fill="currentColor"/>
-					</svg>
+					<RosterIcon name="mapPin" size={14} />
 					Map
 				</button>
 			</div>
 			<div class="loc-form-actions">
 				<button class="loc-btn" onclick={resetAddForm}>Cancel</button>
 				<button class="loc-btn loc-btn-primary" onclick={handleAdd} disabled={!newLabel.trim() || saving}>
-					{saving ? 'Saving...' : 'Add'}
+					{saving ? 'Saving…' : 'Add'}
 				</button>
 			</div>
 		</div>
@@ -701,10 +699,7 @@
 							title="Place on map"
 							onclick={() => onPlaceOnMap?.(editingId, editLabel.trim() || 'Location', 'form')}
 						>
-							<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-								<path d="M8 1C5.2 1 3 3.2 3 6c0 4 5 9 5 9s5-5 5-9c0-2.8-2.2-5-5-5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-								<circle cx="8" cy="6" r="1.5" fill="currentColor"/>
-							</svg>
+							<RosterIcon name="mapPin" size={14} />
 							Map
 						</button>
 					</div>
@@ -724,8 +719,8 @@
 					aria-current={highlightedLocId === ann.id ? 'true' : undefined}
 				>
 					<div class="loc-order-btns">
-						<button class="loc-order-btn" onclick={() => handleMoveUp(ann, i)} disabled={i === 0} title="Move up">&#9650;</button>
-						<button class="loc-order-btn" onclick={() => handleMoveDown(ann, i)} disabled={i === sortedAnnotations.length - 1} title="Move down">&#9660;</button>
+						<button class="loc-order-btn loc-order-up" onclick={() => handleMoveUp(ann, i)} disabled={i === 0} title="Move up" aria-label="Move {ann.label} up"><RosterIcon name="chevron" size={12} /></button>
+						<button class="loc-order-btn" onclick={() => handleMoveDown(ann, i)} disabled={i === sortedAnnotations.length - 1} title="Move down" aria-label="Move {ann.label} down"><RosterIcon name="chevron" size={12} /></button>
 					</div>
 					<div class="loc-info">
 						<div class="loc-name-row">
@@ -739,50 +734,44 @@
 									<span class="loc-seq-badge">#{seq}</span>
 								{/if}
 							{/if}
-							<span class="loc-cat-badge" style="background: {categoryMeta[ann.category]?.defaultColor || '#6b7280'}">{categoryMeta[ann.category]?.label || ann.category}</span>
+							<span class="loc-cat-badge">{categoryMeta[ann.category]?.label || ann.category}</span>
 						</div>
 						{#if hasCoords}
 							<span class="loc-coords">{coords.lat.toFixed(4)}, {coords.lon.toFixed(4)}</span>
 						{:else}
 							<button class="loc-coords loc-coords-unset loc-coords-clickable" onclick={() => onPlaceOnMap?.(ann.id, ann.label, 'update')}>
-								Click to place on map
+								Place on map
 							</button>
 						{/if}
 					</div>
 					<div class="loc-actions">
 						{#if isSequenceable(ann.category) && getCheckpointSeq(ann.id) != null}
-							<button class="loc-action-btn loc-action-passage" onclick={() => handleLogPassage(ann.id)} title="Log passage">
+							<button class="loc-action-btn loc-action-passage" onclick={() => handleLogPassage(ann.id)} title="Log passage" aria-label="Log passage at {ann.label}">
 								<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
 									<path d="M4 2v12M4 3h7l-2 3 2 3H4"/>
 								</svg>
 							</button>
 						{/if}
 						{#if hasCoords}
-							<button class="loc-action-btn" onclick={() => handleFlyTo(ann)} title="Fly to">
-								<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-									<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/>
-									<circle cx="8" cy="8" r="2" fill="currentColor"/>
-								</svg>
+							<button class="loc-action-btn" onclick={() => handleFlyTo(ann)} title="Show on map" aria-label="Show {ann.label} on map">
+								<RosterIcon name="target" size={14} />
 							</button>
 						{/if}
-						<button class="loc-action-btn loc-action-map" onclick={() => onPlaceOnMap?.(ann.id, ann.label, 'update')} title="Set position on map">
-							<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-								<path d="M8 1C5.2 1 3 3.2 3 6c0 4 5 9 5 9s5-5 5-9c0-2.8-2.2-5-5-5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-								<circle cx="8" cy="6" r="1.5" fill="currentColor"/>
-							</svg>
+						<button class="loc-action-btn loc-action-map" onclick={() => onPlaceOnMap?.(ann.id, ann.label, 'update')} title="Set position on map" aria-label="Set position of {ann.label} on map">
+							<RosterIcon name="mapPin" size={14} />
 						</button>
-						<button class="loc-action-btn" onclick={() => startEdit(ann)} title="Edit">
+						<button class="loc-action-btn" onclick={() => startEdit(ann)} title="Edit" aria-label="Edit {ann.label}">
 							<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
 								<path d="M11.5 1.5l3 3L5 14H2v-3L11.5 1.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
 							</svg>
 						</button>
-						<button class="loc-action-btn loc-action-unlink" onclick={() => handleUnlink(ann)} title="Unlink from net">
+						<button class="loc-action-btn loc-action-unlink" onclick={() => handleUnlink(ann)} title="Unlink from net" aria-label="Unlink {ann.label} from this net">
 							<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
 								<path d="M7 9l-1.5 1.5a2.12 2.12 0 01-3-3L4 6M9 7l1.5-1.5a2.12 2.12 0 013 3L12 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 								<path d="M3 13L13 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
 							</svg>
 						</button>
-						<button class="loc-action-btn loc-action-danger" onclick={() => handleDelete(ann)} title="Delete">
+						<button class="loc-action-btn loc-action-danger" onclick={() => handleDelete(ann)} title="Delete" aria-label="Delete {ann.label}">
 							<svg width="14" height="14" viewBox="0 0 16 16" fill="none">
 								<path d="M2 4h12M5 4V2h6v2M6 7v5M10 7v5M3 4l1 10h8l1-10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 							</svg>
@@ -793,7 +782,7 @@
 		{/each}
 		{#if sortedAnnotations.length === 0 && !showAddForm}
 			<div class="loc-empty">
-				No locations defined. Add locations or load a template.
+				No locations yet. Add one, import a GPX or KML file, or load a template.
 			</div>
 		{/if}
 	</div>
@@ -805,8 +794,8 @@
 	<div class="loc-modal-backdrop" onmousedown={(e) => { if (e.target === e.currentTarget) showTemplateModal = false; }}>
 		<div class="loc-modal" role="dialog" aria-label="Event templates">
 			<div class="loc-modal-header">
-				<span class="loc-modal-title">Load Template</span>
-				<button class="loc-modal-close" onclick={() => (showTemplateModal = false)}>&times;</button>
+				<span class="loc-modal-title">Load template</span>
+				<button class="loc-modal-close" aria-label="Close" onclick={() => (showTemplateModal = false)}><RosterIcon name="close" size={16} /></button>
 			</div>
 			<div class="loc-modal-body">
 				{#each eventTemplates as tmpl}
@@ -816,11 +805,11 @@
 							<span class="loc-template-desc">{tmpl.description}</span>
 							<div class="loc-template-locations">
 								{#each tmpl.locations as loc}
-									<span class="loc-template-chip" style="background: {categoryMeta[loc.category]?.defaultColor || '#6b7280'}">{loc.shortName}</span>
+									<span class="loc-template-chip">{loc.shortName}</span>
 								{/each}
 							</div>
 						</div>
-						<button class="loc-btn loc-btn-primary" onclick={() => applyTemplate(tmpl.locations, tmpl.name)}>
+						<button class="loc-btn" onclick={() => applyTemplate(tmpl.locations, tmpl.name)} aria-label="Apply template {tmpl.name}">
 							Apply
 						</button>
 					</div>
@@ -836,12 +825,12 @@
 	<div class="loc-modal-backdrop" onmousedown={(e) => { if (e.target === e.currentTarget) showCopyModal = false; }}>
 		<div class="loc-modal" role="dialog" aria-label="Copy from previous net">
 			<div class="loc-modal-header">
-				<span class="loc-modal-title">Copy Locations From</span>
-				<button class="loc-modal-close" onclick={() => (showCopyModal = false)}>&times;</button>
+				<span class="loc-modal-title">Copy locations from</span>
+				<button class="loc-modal-close" aria-label="Close" onclick={() => (showCopyModal = false)}><RosterIcon name="close" size={16} /></button>
 			</div>
 			<div class="loc-modal-body">
 				{#if loadingNets}
-					<div class="loc-modal-loading">Loading nets...</div>
+					<div class="loc-modal-loading">Loading nets…</div>
 				{:else if previousNets.length === 0}
 					<div class="loc-modal-loading">No other nets found</div>
 				{:else}
@@ -863,8 +852,8 @@
 	<div class="loc-modal-backdrop" onmousedown={(e) => { if (e.target === e.currentTarget) showLinkModal = false; }}>
 		<div class="loc-modal" role="dialog" aria-label="Link existing annotations">
 			<div class="loc-modal-header">
-				<span class="loc-modal-title">Link Existing Annotations</span>
-				<button class="loc-modal-close" onclick={() => (showLinkModal = false)}>&times;</button>
+				<span class="loc-modal-title">Link existing locations</span>
+				<button class="loc-modal-close" aria-label="Close" onclick={() => (showLinkModal = false)}><RosterIcon name="close" size={16} /></button>
 			</div>
 			<div class="loc-modal-body">
 				{#if unscopedAnnotations.length === 0}
@@ -878,11 +867,12 @@
 								<span class="loc-link-type">{ann.type === 'point' ? 'Point' : ann.type === 'line' ? 'Line' : 'Area'}</span>
 							</div>
 							<button
-								class="loc-btn loc-btn-primary"
+								class="loc-btn"
 								onclick={() => handleLink(ann)}
 								disabled={linkingIds.has(ann.id)}
+								aria-label="Link {ann.label} to this net"
 							>
-								{linkingIds.has(ann.id) ? 'Linking...' : 'Link'}
+								{linkingIds.has(ann.id) ? 'Linking…' : 'Link'}
 							</button>
 						</div>
 					{/each}
@@ -903,10 +893,12 @@
 {/if}
 
 <style>
+	/* Same edges as the other Net Control tabs: --space-md at the sides. */
 	.loc-manager {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-sm);
+		padding: 0 var(--space-md) var(--space-md);
 	}
 
 	/* Toolbar */
@@ -914,24 +906,53 @@
 		display: flex;
 		gap: var(--space-xs);
 		flex-wrap: wrap;
-		padding: var(--space-xs) 0;
+		padding: var(--space-sm) 0;
 	}
 
+	/* Net Control's three button variants (review §3.5): default here,
+	   primary only for a form's submit, never the accent anywhere else. */
 	.loc-btn {
-		padding: 5px 10px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-xs);
+		height: var(--control-h);
+		padding: 0 var(--space-sm);
+		font: inherit;
 		font-size: 0.75rem;
+		font-weight: 600;
 		background: transparent;
-		border: 1px solid rgba(255, 255, 255, 0.12);
+		border: 1px solid var(--color-control-border);
 		border-radius: var(--radius-sm);
-		color: var(--color-text-muted);
+		color: var(--color-text);
 		cursor: pointer;
-		transition: all var(--duration-fast);
+		transition: background var(--duration-fast);
 		white-space: nowrap;
 	}
 
 	.loc-btn:hover:not(:disabled) {
-		border-color: rgba(255, 255, 255, 0.25);
-		color: var(--color-text);
+		background: var(--color-raised-strong);
+	}
+
+	.loc-btn.open {
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
+	}
+
+	.loc-btn:focus-visible,
+	.loc-action-btn:focus-visible,
+	.loc-order-btn:focus-visible,
+	.loc-modal-close:focus-visible,
+	.loc-coords-clickable:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 1px;
+	}
+
+	@media (pointer: coarse) {
+		.loc-btn {
+			height: var(--control-h-coarse);
+			min-width: var(--control-h-coarse);
+		}
 	}
 
 	.loc-btn:disabled {
@@ -942,13 +963,12 @@
 	.loc-btn-primary {
 		background: var(--color-accent);
 		border-color: var(--color-accent);
-		color: #fff;
+		color: var(--color-on-accent);
 	}
 
 	.loc-btn-primary:hover:not(:disabled) {
+		background: var(--color-accent);
 		opacity: 0.9;
-		border-color: var(--color-accent);
-		color: #fff;
 	}
 
 	.hidden-input {
@@ -1102,7 +1122,7 @@
 		width: 6px;
 		height: 6px;
 		border-radius: 50%;
-		background: var(--color-accent);
+		background: var(--color-text-muted);
 	}
 
 	.loc-strip-label {
@@ -1151,8 +1171,8 @@
 	}
 
 	.loc-strip-btn-on {
-		border-color: var(--color-accent);
-		color: var(--color-accent);
+		background: var(--color-raised-strong);
+		border-color: var(--color-text);
 	}
 
 	.loc-strip-danger:hover:not(:disabled) {
@@ -1162,7 +1182,7 @@
 
 	/* "Show" marks the set's members without disturbing sortOrder. */
 	.loc-row-batch {
-		border-left: 2px solid var(--color-accent);
+		border-left: 2px solid var(--color-text);
 		padding-left: var(--space-xs);
 	}
 
@@ -1208,9 +1228,10 @@
 
 	/* Marker-click reveal hold — see the matching rule on AnnotationPanel's
 	   .entry for why this is a transition, not a keyframe animation. */
+	/* Selected: neutral fill and a text-colour ring, never the accent (F4). */
 	.loc-row.focused {
-		background: color-mix(in srgb, var(--color-accent) 22%, transparent);
-		box-shadow: inset 0 0 0 2px var(--color-accent);
+		background: var(--color-raised-strong);
+		box-shadow: inset 0 0 0 2px var(--color-text);
 	}
 
 	.loc-order-btns {
@@ -1222,15 +1243,14 @@
 
 	.loc-order-btn {
 		padding: 0;
-		width: 18px;
-		height: 14px;
+		width: 20px;
+		height: 16px;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		font-size: 8px;
 		background: transparent;
-		border: 1px solid rgba(255, 255, 255, 0.08);
-		border-radius: 2px;
+		border: 1px solid var(--color-tag-border);
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 		cursor: pointer;
 		transition: all var(--duration-fast);
@@ -1238,8 +1258,12 @@
 	}
 
 	.loc-order-btn:hover:not(:disabled) {
-		border-color: rgba(255, 255, 255, 0.25);
+		background: var(--color-raised-strong);
 		color: var(--color-text);
+	}
+
+	.loc-order-up :global(svg) {
+		transform: rotate(180deg);
 	}
 
 	.loc-order-btn:disabled {
@@ -1313,13 +1337,18 @@
 		background: rgba(42, 157, 143, 0.15);
 	}
 
+	/* Category is identity, not state: the roster's neutral tag (outline +
+	   word), never white on a colour fill (review F11, F16). */
 	.loc-cat-badge {
-		padding: 1px 6px;
-		font-size: 0.6rem;
-		border-radius: var(--radius-full);
-		color: #fff;
+		padding: 0 var(--space-xs);
+		font-size: var(--roster-t-tag);
+		font-weight: 600;
+		line-height: 1.5;
+		border: 1px solid var(--color-tag-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-muted);
 		text-transform: uppercase;
-		letter-spacing: 0.03em;
+		letter-spacing: var(--roster-tag-tracking);
 		flex-shrink: 0;
 	}
 
@@ -1330,26 +1359,26 @@
 	}
 
 	.loc-coords-unset {
-		font-style: italic;
 		font-family: inherit;
-		opacity: 0.5;
 	}
 
+	/* "Place on map": a quiet text button (review F4), no opacity on text. */
 	.loc-coords-clickable {
 		background: none;
 		border: none;
 		padding: 0;
 		cursor: pointer;
-		color: #3b82f6;
-		opacity: 0.8;
-		font-size: 0.72rem;
-		font-style: italic;
-		transition: opacity var(--duration-fast);
+		color: var(--color-text);
+		font: inherit;
+		font-size: 0.75rem;
+		text-decoration: underline;
+		text-decoration-color: var(--color-control-border);
+		text-underline-offset: 2px;
+		border-radius: var(--radius-sm);
 	}
 
 	.loc-coords-clickable:hover {
-		opacity: 1;
-		text-decoration: underline;
+		text-decoration-color: currentColor;
 	}
 
 	.loc-actions {
@@ -1359,12 +1388,14 @@
 	}
 
 	.loc-action-btn {
-		padding: 4px;
+		padding: 0;
+		width: var(--control-h-row);
+		height: var(--control-h-row);
 		background: transparent;
 		border: none;
 		color: var(--color-text-muted);
 		cursor: pointer;
-		border-radius: 3px;
+		border-radius: var(--radius-sm);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -1373,15 +1404,19 @@
 
 	.loc-action-btn:hover {
 		color: var(--color-text);
-		background: rgba(255, 255, 255, 0.06);
+		background: var(--color-raised-strong);
 	}
 
+	/* Danger: the words / glyph in --color-error-text (review §3.5). */
 	.loc-action-danger:hover {
-		color: #ef4444;
+		color: var(--color-error-text);
 	}
 
-	.loc-action-map:hover {
-		color: #3b82f6;
+	@media (pointer: coarse) {
+		.loc-action-btn {
+			width: var(--control-h-coarse);
+			height: var(--control-h-coarse);
+		}
 	}
 
 	.loc-coord-row {
@@ -1389,20 +1424,7 @@
 	}
 
 	.loc-btn-map {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		padding: 5px 8px;
-		color: #3b82f6;
-		border-color: rgba(59, 130, 246, 0.3);
-		white-space: nowrap;
 		flex-shrink: 0;
-	}
-
-	.loc-btn-map:hover:not(:disabled) {
-		border-color: #3b82f6;
-		background: rgba(59, 130, 246, 0.1);
-		color: #60a5fa;
 	}
 
 	.loc-empty {
@@ -1450,17 +1472,29 @@
 	}
 
 	.loc-modal-close {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: var(--control-h);
+		height: var(--control-h);
 		background: none;
 		border: none;
 		color: var(--color-text-muted);
-		font-size: 1.2rem;
 		cursor: pointer;
-		padding: 2px 6px;
-		border-radius: 4px;
+		padding: 0;
+		border-radius: var(--radius-sm);
 	}
 
 	.loc-modal-close:hover {
 		color: var(--color-text);
+		background: var(--color-raised-strong);
+	}
+
+	@media (pointer: coarse) {
+		.loc-modal-close {
+			width: var(--control-h-coarse);
+			height: var(--control-h-coarse);
+		}
 	}
 
 	.loc-modal-body {
@@ -1515,11 +1549,13 @@
 	}
 
 	.loc-template-chip {
-		padding: 1px 5px;
-		font-size: 0.6rem;
+		padding: 0 var(--space-xs);
+		font-size: var(--roster-t-tag);
 		font-family: 'SF Mono', 'Fira Code', monospace;
-		border-radius: 3px;
-		color: #fff;
+		line-height: 1.5;
+		border: 1px solid var(--color-tag-border);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-muted);
 	}
 
 	/* Copy rows */
@@ -1599,7 +1635,6 @@
 
 	/* Unlink action button */
 	.loc-action-unlink:hover {
-		color: #f59e0b;
-		background: rgba(245, 158, 11, 0.1);
+		color: var(--color-warning);
 	}
 </style>

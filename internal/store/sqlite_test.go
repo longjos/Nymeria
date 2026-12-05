@@ -610,8 +610,8 @@ func TestV2SchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -1110,8 +1110,8 @@ func TestV3SchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -1731,8 +1731,8 @@ func TestV5MigrationAddsTrackedStationsColumn(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -1838,8 +1838,8 @@ func TestV6MigrationCreatesTacticalAliasesTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -2006,8 +2006,8 @@ func TestV7MigrationAddsAnnotationColumns(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -2309,8 +2309,8 @@ func TestMigrateV8CreatesOperationsTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 
 	// Verify operations table exists by doing a query.
@@ -2329,8 +2329,8 @@ func TestMigrateV11AddsOpsViewColumns(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 
 	// Verify ops_view columns exist.
@@ -2719,8 +2719,8 @@ func TestMigrateV13CreatesTelemetryReadingsTable(t *testing.T) {
 
 	var version int
 	s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -2963,8 +2963,8 @@ func TestMigrateV16(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query schema_version: %v", err)
 	}
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -3244,8 +3244,8 @@ func TestMigrateV19CreatesCheckpointTables(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 
 	// Verify tables exist.
@@ -3357,8 +3357,8 @@ func TestMigrateV20NormalizesLegacySources(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 
 	// sources column must exist.
@@ -3530,8 +3530,8 @@ func TestMigrateV21CreatesConversationReadsTable(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 
 	var count int
@@ -3779,8 +3779,8 @@ func TestMigrateV22AddsAnnotationBatchColumns(t *testing.T) {
 	if err := s.db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read schema_version: %v", err)
 	}
-	if version != 32 {
-		t.Errorf("expected schema version 32, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 
 	cols := map[string]bool{}
@@ -4139,8 +4139,8 @@ func TestMigrateV23BackfillsAssignedTo(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 	if got := v23MissionIDs(t, s, "ci-1"); got != `["m-1"]` {
 		t.Errorf("mission_ids: got %s, want [\"m-1\"]", got)
@@ -4175,8 +4175,8 @@ func TestMigrateV23OrphanCallsignDoesNotFail(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 	if got := v23MissionIDs(t, s, "ci-1"); got != `[]` {
 		t.Errorf("mission_ids: got %s, want []", got)
@@ -4258,8 +4258,8 @@ func TestMigrateV23WithoutMissionTables(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 }
 
@@ -4347,8 +4347,8 @@ func TestMigrateV24FromV23Fixture(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 
 	n, err := s.LoadNet("net-1")
@@ -4707,8 +4707,8 @@ func TestMigrateV25AddsProfileColumn(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 
 	rows, err := s.db.Query(`PRAGMA table_info(nets)`)
@@ -4810,8 +4810,8 @@ func TestMigrateV25NarrowFixtureWithoutNets(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 }
 
@@ -6064,8 +6064,8 @@ func TestDeleteRideTraffic(t *testing.T) {
 func TestV29SchemaVersion(t *testing.T) {
 	s, _ := newTestStore(t)
 	defer s.Close()
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 }
 
@@ -6259,8 +6259,8 @@ func TestShiftHandoffRoundtrip(t *testing.T) {
 func TestV31SchemaVersion(t *testing.T) {
 	s, _ := newTestStore(t)
 	defer s.Close()
-	if v := currentVersion(t, s); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 }
 
@@ -6483,8 +6483,8 @@ func TestMigrateV31FromV30(t *testing.T) {
 		t.Fatalf("Init from v30: %v", err)
 	}
 	defer s2.Close()
-	if v := currentVersion(t, s2); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s2); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 	if l, err := s2.LoadTailgateLink(); err != nil || l != nil {
 		t.Errorf("LoadTailgateLink after upgrade = %v, %v; want nil, nil", l, err)
@@ -6514,8 +6514,8 @@ func TestMigrateV32FromV31(t *testing.T) {
 		t.Fatalf("Init from v31: %v", err)
 	}
 	defer s2.Close()
-	if v := currentVersion(t, s2); v != 32 {
-		t.Errorf("expected schema version 32, got %d", v)
+	if v := currentVersion(t, s2); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
 	}
 	l, err := s2.LoadTailgateLink()
 	if err != nil || l == nil || l.WebPort != 0 || l.WebPath != "" || l.Name != "tg-ride" {
@@ -7045,5 +7045,280 @@ func TestDeleteNetCascadesTailgate(t *testing.T) {
 	}
 	if got, err := s.LoadTailgateAssociations("net-kept"); err != nil || len(got) != 1 {
 		t.Errorf("other net's associations = %+v, %v; want 1", got, err)
+	}
+}
+
+// TestNetMissionWorkedByRoundtrip: a closed mission remembers the callsigns
+// that worked it (schema v34), and a mission that never closed loads an
+// empty list, never nil — a nil slice reaches the frontend as JSON null.
+func TestNetMissionWorkedByRoundtrip(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      []string
+		want    []string
+		wantRaw string
+	}{
+		{"never closed", nil, []string{}, `[]`},
+		{"empty list", []string{}, []string{}, `[]`},
+		{"two stations", []string{"N4MED", "W4RST-7"}, []string{"N4MED", "W4RST-7"}, `["N4MED","W4RST-7"]`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			defer s.Close()
+			s.SaveNet(Net{ID: "net-1", Name: "Test", Type: "tactical", Status: "open"})
+			now := time.Now().Truncate(time.Second).UTC()
+			if err := s.SaveNetMission(NetMission{
+				ID: "m-1", NetID: "net-1", Title: "Rider down", Priority: "emergency",
+				Status: "complete", CreatedAt: now, CompletedAt: &now, WorkedBy: tt.in,
+			}); err != nil {
+				t.Fatalf("SaveNetMission: %v", err)
+			}
+			loaded, err := s.LoadNetMissions("net-1")
+			if err != nil || len(loaded) != 1 {
+				t.Fatalf("LoadNetMissions = %+v, %v", loaded, err)
+			}
+			got := loaded[0].WorkedBy
+			if got == nil {
+				t.Fatal("workedBy loaded as nil; want an empty list")
+			}
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") || len(got) != len(tt.want) {
+				t.Errorf("workedBy = %v, want %v", got, tt.want)
+			}
+			var raw string
+			if err := s.db.QueryRow(`SELECT worked_by FROM net_missions WHERE id = 'm-1'`).Scan(&raw); err != nil {
+				t.Fatalf("read worked_by: %v", err)
+			}
+			if raw != tt.wantRaw {
+				t.Errorf("worked_by column = %s, want %s", raw, tt.wantRaw)
+			}
+		})
+	}
+}
+
+// TestMigrateV34FromV33 simulates a v33 database with a finished mission:
+// Init adds worked_by, the mission loads with an empty list, and a rerun of
+// the migration is harmless.
+func TestMigrateV34FromV33(t *testing.T) {
+	s, path := newTestStore(t)
+	s.SaveNet(Net{ID: "net-1", Name: "Old", Type: "tactical", Status: "open"})
+	now := time.Now().Truncate(time.Second).UTC()
+	if err := s.SaveNetMission(NetMission{
+		ID: "m-1", NetID: "net-1", Title: "Deploy", Priority: "routine",
+		Status: "complete", CreatedAt: now, CompletedAt: &now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE net_missions DROP COLUMN worked_by`,
+		`UPDATE schema_version SET version = 33`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	s.Close()
+
+	s2 := NewSQLiteStore(path)
+	if err := s2.Init(); err != nil {
+		t.Fatalf("Init from v33: %v", err)
+	}
+	defer s2.Close()
+	if v := currentVersion(t, s2); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
+	}
+	ms, err := s2.LoadNetMissions("net-1")
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("LoadNetMissions after upgrade = %+v, %v", ms, err)
+	}
+	if ms[0].WorkedBy == nil || len(ms[0].WorkedBy) != 0 {
+		t.Errorf("workedBy after upgrade = %#v, want []", ms[0].WorkedBy)
+	}
+	if err := s2.migrateV34(); err != nil {
+		t.Errorf("migrateV34 rerun: %v", err)
+	}
+}
+
+// TestNetMissionUnassignedSinceRoundtrip: the time a mission last had no
+// station (schema v35) survives a save and load; nil stays nil.
+func TestNetMissionUnassignedSinceRoundtrip(t *testing.T) {
+	since := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		in   *time.Time
+	}{
+		{"never set", nil},
+		{"stamped", &since},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			defer s.Close()
+			s.SaveNet(Net{ID: "net-1", Name: "Test", Type: "tactical", Status: "open"})
+			if err := s.SaveNetMission(NetMission{
+				ID: "m-1", NetID: "net-1", Title: "Water", Priority: "routine",
+				Status: "open", CreatedAt: since.Add(-time.Hour), UnassignedSince: tt.in,
+			}); err != nil {
+				t.Fatalf("SaveNetMission: %v", err)
+			}
+			loaded, err := s.LoadNetMissions("net-1")
+			if err != nil || len(loaded) != 1 {
+				t.Fatalf("LoadNetMissions = %+v, %v", loaded, err)
+			}
+			got := loaded[0].UnassignedSince
+			if (got == nil) != (tt.in == nil) || (got != nil && !got.Equal(*tt.in)) {
+				t.Errorf("unassignedSince = %v, want %v", got, tt.in)
+			}
+		})
+	}
+}
+
+// TestMigrateV35FromV34 simulates a v34 database: Init adds unassigned_since,
+// the mission loads with nil (the client then falls back to createdAt), and
+// a rerun of the migration is harmless.
+func TestMigrateV35FromV34(t *testing.T) {
+	s, path := newTestStore(t)
+	s.SaveNet(Net{ID: "net-1", Name: "Old", Type: "tactical", Status: "open"})
+	now := time.Now().Truncate(time.Second).UTC()
+	if err := s.SaveNetMission(NetMission{
+		ID: "m-1", NetID: "net-1", Title: "Deploy", Priority: "routine",
+		Status: "open", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE net_missions DROP COLUMN unassigned_since`,
+		`UPDATE schema_version SET version = 34`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	s.Close()
+
+	s2 := NewSQLiteStore(path)
+	if err := s2.Init(); err != nil {
+		t.Fatalf("Init from v34: %v", err)
+	}
+	defer s2.Close()
+	if v := currentVersion(t, s2); v != 35 {
+		t.Errorf("expected schema version 35, got %d", v)
+	}
+	ms, err := s2.LoadNetMissions("net-1")
+	if err != nil || len(ms) != 1 {
+		t.Fatalf("LoadNetMissions after upgrade = %+v, %v", ms, err)
+	}
+	if ms[0].UnassignedSince != nil {
+		t.Errorf("unassignedSince after upgrade = %v, want nil", ms[0].UnassignedSince)
+	}
+	if err := s2.migrateV35(); err != nil {
+		t.Errorf("migrateV35 rerun: %v", err)
+	}
+}
+
+// TestMigrateV35ReconcilesLegacyMissionStatus: before v35 a mission's status
+// was set by hand, so an upgraded database can hold an Open mission with
+// stations working it and an In progress one with nobody on it. The upgrade
+// brings each live mission into line with the automatic lifecycle once: a
+// checked-in (non-released) station on it makes it active, none makes it
+// open. Closed missions keep their status whatever is on them.
+func TestMigrateV35ReconcilesLegacyMissionStatus(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   string
+		stations []string // statuses of the check-ins carrying the mission
+		want     string
+	}{
+		{"open with a working station starts", "open", []string{"on_scene"}, "active"},
+		{"open with two stations starts", "open", []string{"assigned", "en_route"}, "active"},
+		{"open with a standing-by station starts", "open", []string{"standby"}, "active"},
+		{"open with only a released station stays open", "open", []string{"released"}, "open"},
+		{"open with nobody stays open", "open", nil, "open"},
+		{"active with nobody goes back to open", "active", nil, "open"},
+		{"active with only a released station goes back to open", "active", []string{"released"}, "open"},
+		{"active with a live station stays active", "active", []string{"assigned"}, "active"},
+		{"active with one live, one released stays active", "active", []string{"released", "on_scene"}, "active"},
+		{"complete keeps its status despite a station", "complete", []string{"on_scene"}, "complete"},
+		{"complete with nobody stays complete", "complete", nil, "complete"},
+		{"cancelled keeps its status despite a station", "cancelled", []string{"assigned"}, "cancelled"},
+		{"cancelled with nobody stays cancelled", "cancelled", nil, "cancelled"},
+	}
+
+	s, path := newTestStore(t)
+	now := time.Now().Truncate(time.Second).UTC()
+	for _, id := range []string{"net-1", "net-2"} {
+		if err := s.SaveNet(Net{ID: id, Name: "Old " + id, Type: "tactical", Status: "open"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ci := 0
+	for i, tt := range tests {
+		mid := fmt.Sprintf("m-%d", i)
+		m := NetMission{ID: mid, NetID: "net-1", Title: tt.name, Priority: "routine", Status: tt.status, CreatedAt: now}
+		if tt.status == "complete" {
+			m.CompletedAt = &now
+		}
+		if err := s.SaveNetMission(m); err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range tt.stations {
+			ci++
+			c := NetCheckIn{
+				ID: fmt.Sprintf("ci-%d", ci), NetID: "net-1", Callsign: fmt.Sprintf("K%dABC", ci),
+				Status: st, Traffic: "none", CheckedInAt: now, LastHeard: now,
+				// A second mission id on the same station must not hide this one.
+				MissionIDs: []string{"m-other", mid},
+			}
+			if err := s.SaveNetCheckIn(c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A station in another net never counts toward a mission of this one.
+	if err := s.SaveNetMission(NetMission{ID: "m-x", NetID: "net-1", Title: "cross-net", Priority: "routine", Status: "open", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveNetCheckIn(NetCheckIn{
+		ID: "ci-x", NetID: "net-2", Callsign: "N0XYZ", Status: "on_scene", Traffic: "none",
+		CheckedInAt: now, LastHeard: now, MissionIDs: []string{"m-x"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE net_missions DROP COLUMN unassigned_since`,
+		`UPDATE schema_version SET version = 34`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	s.Close()
+
+	s2 := NewSQLiteStore(path)
+	if err := s2.Init(); err != nil {
+		t.Fatalf("Init from v34: %v", err)
+	}
+	defer s2.Close()
+	ms, err := s2.LoadNetMissions("net-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]NetMission, len(ms))
+	for _, m := range ms {
+		got[m.ID] = m
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := got[fmt.Sprintf("m-%d", i)]
+			if m.Status != tt.want {
+				t.Errorf("status after upgrade = %q, want %q", m.Status, tt.want)
+			}
+			if tt.status == "complete" && m.CompletedAt == nil {
+				t.Errorf("completedAt lost on a closed mission")
+			}
+		})
+	}
+	if s := got["m-x"].Status; s != "open" {
+		t.Errorf("cross-net station: status = %q, want open", s)
 	}
 }

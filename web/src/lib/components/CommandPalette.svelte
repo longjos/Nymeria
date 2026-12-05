@@ -1,15 +1,17 @@
 <script lang="ts">
 	import { api } from '#lib/api.js';
+	import { isMissionClosed } from '#lib/missionMeta.js';
 	import { timeAgo, formatCoord } from '#lib/utils.js';
 	import { activeNet, checkIns, missions, notesByCheckIn, netAnnotations } from '#lib/stores/netcontrol.js';
 	import { categoryMeta } from '#lib/annotationMeta.js';
 	import { currentUser, canOperate } from '#lib/stores/session.js';
 	import {
 		paletteQuery, paletteFilter, paletteResults, recentCallsigns, emptyStateData,
-		recordInteraction, noteCategoryMeta, severityMeta, statusColors, missionPriorityColors,
-		trafficMeta, stationCategoryMeta, paletteSeed,
+		recordInteraction, noteCategoryMeta, severityMeta,
+		stationCategoryMeta, paletteSeed,
 		type PaletteResult, type PaletteFilter
 	} from '#lib/stores/commandpalette.js';
+	import { ROSTER_STATUSES, TRAFFIC_TYPES, statusColor, statusLabel, trafficColor, trafficLabel } from '#lib/rosterMeta.js';
 	import { rosterFilterActive, rosterScopedStations } from '#lib/stores/rosterScope.js';
 	import type { NoteCategory, NoteSeverity, TrafficType, StationCategory, NetMission, NetNote, PriorityTier } from '#lib/types.js';
 	import { rideLadder } from '#lib/stores/ride.js';
@@ -427,8 +429,9 @@
 		paletteFilter.set(f);
 	}
 
-	const statuses = ['available', 'assigned', 'enroute', 'onscene', 'brb', 'missing', 'released'] as const;
-	const trafficTypes = ['none', 'routine', 'priority', 'welfare', 'emergency'] as const;
+	// The six settable statuses; checking out is its own action, not a status pick.
+	const statuses = ROSTER_STATUSES;
+	const trafficTypes = TRAFFIC_TYPES;
 	const categories = ['general', 'command', 'medical', 'sag', 'marshal', 'fixed', 'mobile', 'tactical'] as const;
 </script>
 
@@ -484,7 +487,7 @@
 							onmouseenter={() => { highlightIndex = i; }}
 							onclick={() => selectResult(result)}
 						>
-							<span class="cp-status-dot" style="background: {statusColors[result.status] ?? '#555'}"></span>
+							<span class="cp-status-dot" style="background: {statusColor(result.status)}"></span>
 							<span class="cp-result-callsign">{result.callsign}</span>
 							{#if result.tacticalCall}
 								<span class="cp-result-tactical">"{result.tacticalCall}"</span>
@@ -493,7 +496,7 @@
 								<span class="cp-result-name">{result.operatorName}</span>
 							{/if}
 							{#if result.status && result.type === 'checkin'}
-								<span class="cp-result-badge" style="background: {statusColors[result.status] ?? '#555'}">{result.status}</span>
+								<span class="cp-result-badge cp-badge-on-status" style="background: {statusColor(result.status)}">{statusLabel(result.status)}</span>
 							{/if}
 							{#if result.checkIn?.category && result.checkIn.category !== 'general'}
 								{@const rCat = stationCategoryMeta[result.checkIn.category]}
@@ -525,12 +528,12 @@
 										};
 										selectResult(r);
 									}}>
-										<span class="cp-status-dot" style="background: {statusColors[op.status] ?? '#555'}"></span>
+										<span class="cp-status-dot" style="background: {statusColor(op.status)}"></span>
 										<span class="cp-result-callsign">{op.callsign}</span>
 										{#if op.tacticalCall}
 											<span class="cp-result-tactical">"{op.tacticalCall}"</span>
 										{/if}
-										<span class="cp-result-badge" style="background: {statusColors[op.status] ?? '#555'}">{op.status}</span>
+										<span class="cp-result-badge cp-badge-on-status" style="background: {statusColor(op.status)}">{statusLabel(op.status)}</span>
 										{#if opPhone}
 											<span class="cp-result-phone"><PhoneChip chip={opPhone} size="xs" showRole /></span>
 										{/if}
@@ -578,16 +581,16 @@
 							<path d="M19 12H5M12 19l-7-7 7-7"/>
 						</svg>
 					</button>
-					<span class="cp-status-dot cp-status-dot-lg" style="background: {statusColors[selected.status] ?? '#555'}"></span>
+					<span class="cp-status-dot cp-status-dot-lg" style="background: {statusColor(selected.status)}"></span>
 					<span class="cp-context-callsign">{selected.callsign}</span>
 					{#if selected.tacticalCall}
 						<span class="cp-context-tactical">"{selected.tacticalCall}"</span>
 					{/if}
 					{#if selected.status && selected.type === 'checkin'}
-						<span class="cp-context-badge" style="background: {statusColors[selected.status] ?? '#555'}">{selected.status}</span>
+						<span class="cp-context-badge cp-badge-on-status" style="background: {statusColor(selected.status)}">{statusLabel(selected.status)}</span>
 					{/if}
 					{#if selected.traffic && selected.traffic !== 'none' && selected.type === 'checkin'}
-						<span class="cp-context-badge" style="background: {trafficMeta[selected.traffic]?.color ?? '#555'}">{selected.traffic}</span>
+						<span class="cp-context-badge cp-badge-on-status" style="background: {trafficColor(selected.traffic)}">{trafficLabel(selected.traffic)}</span>
 					{/if}
 					{#if selected.checkIn?.category && selected.checkIn.category !== 'general'}
 						{@const catM = stationCategoryMeta[selected.checkIn.category]}
@@ -606,7 +609,7 @@
 					{/if}
 					{#if selectedMissions.length > 0}
 						{#each selectedMissions as m}
-							<span class="cp-mission-chip" style="background: {missionPriorityColors[m.priority] ?? '#6b7280'}">{m.title}</span>
+							<span class="cp-mission-chip" style="background: {trafficColor(m.priority)}">{m.title}</span>
 						{/each}
 					{/if}
 					{#if selected.trackedStations.length > 0}
@@ -653,7 +656,7 @@
 									class="cp-target-chip"
 									class:active={noteTarget === m.id}
 									onclick={() => { noteTarget = m.id; }}
-									style="--chip-color: {missionPriorityColors[m.priority] ?? '#6b7280'}"
+									style="--chip-color: {trafficColor(m.priority)}"
 								>{m.title}</button>
 							{/each}
 						</div>
@@ -763,8 +766,8 @@
 									class:active={selected.status === s}
 									onclick={() => updateStatus(s)}
 								>
-									<span class="cp-status-dot" style="background: {statusColors[s]}"></span>
-									{s}
+									<span class="cp-status-dot" style="background: {statusColor(s)}"></span>
+									{statusLabel(s)}
 								</button>
 							{/each}
 						</div>
@@ -773,20 +776,20 @@
 					<!-- Mission dropdown -->
 					{#if showMissionDropdown}
 						<div class="cp-dropdown">
-							{#each allMissions.filter(m => m.status !== 'complete') as m}
+							{#each allMissions.filter(m => !isMissionClosed(m.status)) as m}
 								<button
 									class="cp-dropdown-item"
 									class:active={selected.missionIds.includes(m.id)}
 									onclick={() => assignMission(m.id)}
 								>
-									<span class="cp-mission-dot" style="background: {missionPriorityColors[m.priority] ?? '#6b7280'}"></span>
+									<span class="cp-mission-dot" style="background: {trafficColor(m.priority)}"></span>
 									{m.title}
 									{#if selected.missionIds.includes(m.id)}
 										<span class="cp-assigned-check">&#10003;</span>
 									{/if}
 								</button>
 							{/each}
-							{#if allMissions.filter(m => m.status !== 'complete').length === 0}
+							{#if allMissions.filter(m => !isMissionClosed(m.status)).length === 0}
 								<div class="cp-dropdown-empty">No active missions</div>
 							{/if}
 						</div>
@@ -801,8 +804,8 @@
 									class:active={selected.traffic === t || (!selected.traffic && t === 'none')}
 									onclick={() => updateTraffic(t)}
 								>
-									<span class="cp-status-dot" style="background: {trafficMeta[t]?.color ?? '#555'}"></span>
-									{trafficMeta[t]?.label ?? t}
+									<span class="cp-status-dot" style="background: {trafficColor(t)}"></span>
+									{trafficLabel(t)}
 									{#if selected.traffic === t || (!selected.traffic && t === 'none')}
 										<span class="cp-assigned-check">&#10003;</span>
 									{/if}
@@ -1262,6 +1265,13 @@
 		letter-spacing: 0.03em;
 	}
 
+	/* Words on a status / traffic fill are black: white on those tokens is
+	   1.74-3.82:1 (app.css --color-on-status). */
+	.cp-badge-on-status.cp-result-badge,
+	.cp-badge-on-status.cp-context-badge {
+		color: var(--color-on-status);
+	}
+
 	.cp-context-time {
 		color: var(--color-text-muted);
 		font-size: 0.75rem;
@@ -1286,7 +1296,7 @@
 		padding: 1px 8px;
 		font-size: 0.68rem;
 		border-radius: var(--radius-full);
-		color: #fff;
+		color: var(--color-on-status);
 	}
 
 	/* Notes history */
@@ -1372,7 +1382,7 @@
 	.cp-target-chip.active {
 		background: var(--chip-color, var(--color-primary));
 		border-color: var(--chip-color, var(--color-accent));
-		color: #fff;
+		color: var(--color-on-status);
 	}
 
 	.cp-chip-row {

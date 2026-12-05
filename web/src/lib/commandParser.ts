@@ -3,6 +3,10 @@
  * Stateless, pure functions — no side effects or store dependencies.
  */
 
+import { statusLabel, trafficLabel } from './rosterMeta';
+import { stationCategoryMeta } from './stationCategoryMeta';
+import type { StationCategory } from './types';
+
 // --- Constants ---
 
 const TRAFFIC_SHORTCUTS: Record<string, string> = {
@@ -187,40 +191,47 @@ export function parseCommand(
 
 // --- Mode indicator ---
 
-export function getModeIndicator(parsed: ParsedCommand): string {
+/**
+ * The badge beside the command bar: what Enter will do, in sentence case.
+ * A bare callsign (or callsign + traffic) that is already in the net reads
+ * "Find", because Enter jumps to its row instead of checking it in again.
+ */
+export function getModeIndicator(parsed: ParsedCommand, checkedInCallsigns: readonly string[] = []): string {
 	switch (parsed.type) {
 		case 'checkin': {
-			const parts = ['CHECK IN'];
-			if (parsed.traffic) parts.push(parsed.traffic);
-			if (parsed.category) parts.push(parsed.category);
-			return parts.length > 1 ? `[${parts.join(' · ')}]` : `[${parts[0]}]`;
+			const cs = parsed.callsign.toUpperCase();
+			if (checkedInCallsigns.some((c) => c.toUpperCase() === cs)) return 'Find';
+			const parts = ['Check in'];
+			if (parsed.traffic) parts.push(trafficLabel(parsed.traffic));
+			if (parsed.category) parts.push(stationCategoryMeta[parsed.category as StationCategory]?.label ?? parsed.category);
+			return parts.join(' \u00b7 ');
 		}
 		case 'status':
-			return `[STATUS → ${parsed.status}]`;
+			return `Status \u2192 ${statusLabel(parsed.status)}`;
 		case 'checkout':
-			return '[CHECKOUT]';
+			return 'Check out';
 		case 'note':
-			return '[NOTE]';
+			return 'Note';
 		case 'mission_create':
-			return '[NEW MISSION]';
+			return 'New mission';
 		case 'mission_assign':
-			return '[ASSIGN MISSION]';
+			return 'Assign mission';
 		case 'location':
-			return '[LOCATION]';
+			return 'Location';
 		case 'checkpoint_passage':
-			return `[CP${parsed.checkpointRef} \u2192 ${parsed.label}]`;
+			return `CP${parsed.checkpointRef} \u2192 ${parsed.label}`;
 		case 'lead_passage':
-			return `[LEAD \u2192 CP${parsed.checkpointRef}]`;
+			return `Lead \u2192 CP${parsed.checkpointRef}`;
 		case 'sweep_passage':
-			return `[SWEEP \u2192 CP${parsed.checkpointRef}]`;
+			return `Sweep \u2192 CP${parsed.checkpointRef}`;
 		case 'sag':
-			return '[SAG]';
+			return 'SAG';
 		case 'incident':
-			return '[INCIDENT]';
+			return 'Incident';
 		case 'close':
-			return '[CLOSE]';
+			return 'Close';
 		case 'call':
-			return `[CALL \u2192 ${parsed.target}]`;
+			return `Call \u2192 ${parsed.target}`;
 		case 'unknown':
 			return '';
 	}

@@ -3,6 +3,13 @@
 	--color-surface: #16213e;
 	--color-primary: #0f3460;
 	--color-accent: #e94560;
+	/* The accent as a fill behind text (a primary button's label): white on it
+	   is 4.57:1 (#e94560 gives 3.83:1), and the fill is 3.73:1 on --color-bg. */
+	--color-accent-strong: #d63a54;
+	/* Hover on a primary: darker, so the label gains contrast (5.50:1) rather
+	   than losing it to opacity. Every primary (Create, Save, the bars' +)
+	   uses this pair, so a view's primary looks the same wherever it sits. */
+	--color-accent-strong-hover: #c2304a;
 	--color-text: #eee;
 	--color-text-muted: #aaa;
 
@@ -37,6 +44,18 @@
 	--z-overlay: 400;
 	--z-command-palette: 500;
 	--z-toast: calc(var(--z-overlay) + 1);
+	/* Sticky bands inside a scrolling panel (roster command bar). Local to the
+	   panel's stacking context, above rows, below its own dropdowns. */
+	--z-roster-sticky: 4;
+
+	/* Sideways-scrolling strips (roster filter row, pin strip): the right edge
+	   fades out to say there is more. The mask uses alpha only. */
+	--fade-edge-width: var(--space-lg);
+	--fade-right-edge: linear-gradient(to right, black calc(100% - var(--fade-edge-width)), transparent);
+
+	/* Type: the UI face. Inputs that type callsigns stay monospace but use
+	   this for placeholders and prose. */
+	--font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 
 	/* Animation */
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -82,6 +101,124 @@
 	--color-raised: rgba(255, 255, 255, 0.03); /* subtle inset panel on --color-surface */
 	--color-raised-strong: rgba(255, 255, 255, 0.07); /* selected / nested inset */
 	--color-hairline: rgba(255, 255, 255, 0.08);      /* 1px divider */
+	/* "Last heard" age tiers (lib/staleness.ts: 10 / 20 / 30 min), text only.
+	   No hue of their own (design review §3.5): fresh is muted, quiet
+	   (10-20 min) steps up to full text weight, stale (20-30 min) is caution
+	   amber, overdue (30+) is the alert red.
+	   Contrast on --color-surface #16213e / --color-bg #1a1a2e:
+	     fresh   #aaa         -> 6.84 / 7.34  pass AA
+	     quiet   #eee         -> 13.7 / 14.7  pass AA
+	     stale   #f59e0b      -> 7.40 / 7.94  pass AA
+	     overdue #fa7a6a      -> 6.10 / 6.54  pass AA (#ef4444 was 4.22, FAIL)
+	   Overdue is red on purpose: red means only Missing, emergency, overdue. */
+	--color-age-quiet: var(--color-text);
+	--color-age-stale: var(--color-warning);
+	--color-age-overdue: var(--color-error-text);
+
+	/* Roster status, traffic and staleness (lib/rosterMeta.ts is the only
+	   reader: it maps each value to these names). Aliases of the semantic
+	   tokens, same discipline as --color-wx-* and --color-ride-*; NOT new
+	   hues. One meaning per colour (design review §3.5):
+	     red    = needs NCS now: Missing, emergency traffic, overdue. Nothing else.
+	     amber  = caution: Standing by (brb), priority traffic, stale 20-30 min
+	     green  = ready: Available only
+	     blue   = working: Assigned, En route, On scene (told apart by the word)
+	     muted  = neutral: checked out, routine / no traffic
+	   The brand accent is never a status colour.
+	   Base names are for dots, edges, rules and fills (>= 3:1); -text names
+	   for words and numerals. Contrast on --color-bg #1a1a2e / --color-surface
+	   #16213e:
+	     available-text #4ade80 -> 9.79 / 9.12   working-text #60a5fa -> 6.71 / 6.25
+	     brb-text       #f59e0b -> 7.94 / 7.40   missing-text #fa7a6a -> 6.54 / 6.10
+	     released-text  #aaa    -> 7.34 / 6.84
+	   Words on a status / traffic FILL use --color-on-status (black):
+	     on #f59e0b 9.78, #3b82f6 5.71, #e74c3c 5.50, #aaa 9.04, #4ade80 12.05
+	   (white on those fills is 1.74-3.82, all FAIL). */
+	--status-available: var(--color-success);
+	--status-assigned: var(--color-info);
+	--status-enroute: var(--color-info);
+	--status-onscene: var(--color-info);
+	--status-brb: var(--color-warning);
+	--status-missing: var(--color-error);
+	--status-released: var(--color-text-muted);
+	--status-available-text: var(--color-success);
+	--status-working-text: var(--color-info-text);
+	--status-brb-text: var(--color-warning);
+	--status-missing-text: var(--color-error-text);
+	--status-released-text: var(--color-text-muted);
+	/* Row / chip tints. Missing reuses the ride emergency tint, so an alert
+	   row reads the same in both profiles (--color-error-text on it: 5.80:1). */
+	--status-available-soft: rgba(74, 222, 128, 0.12);
+	--status-working-soft: rgba(59, 130, 246, 0.12);
+	--status-caution-soft: rgba(245, 158, 11, 0.12);
+	--status-missing-soft: var(--color-ride-emergency-soft);
+
+	--traffic-none: var(--color-text-muted);
+	--traffic-routine: var(--color-text-muted);
+	--traffic-priority: var(--color-warning);
+	--traffic-welfare: var(--color-info);
+	--traffic-emergency: var(--color-error);
+	--traffic-none-text: var(--color-text-muted);
+	--traffic-routine-text: var(--color-text-muted);
+	--traffic-priority-text: var(--color-warning);
+	--traffic-welfare-text: var(--color-info-text);
+	--traffic-emergency-text: var(--color-error-text);
+	--traffic-emergency-soft: var(--color-ride-emergency-soft);
+
+	/* Mission row edge (lib/missionRow.ts missionEdge): attention, not
+	   priority. Red and amber reuse --color-error / --color-warning; these are
+	   the quiet states. Working is the roster's working blue; a mission still
+	   inside its wait threshold is a plain muted grey (--color-text-muted,
+	   7.34:1 on --color-bg); a closed one fades to the tag outline. */
+	--mission-edge-working: var(--status-assigned);
+	--mission-edge-waiting: var(--color-text-muted);
+	--mission-edge-closed: var(--color-tag-border);
+	/* The narrowest a mission row's place gets on line 2 ("Rest Sto…")
+	   before the station names start to give way. */
+	--mission-place-min: 9ch;
+
+	--color-on-status: #000;
+	/* Fallback fill for a tag whose category is unknown (white text on it:
+	   4.83:1). Neutral grey, not a status colour. */
+	--color-tag-neutral: #6b7280;
+
+	/* Neutral control primitives for the roster (groundwork for review F16 /
+	   F18). --color-primary as a border on --color-bg is 1.36:1; this mix of
+	   the text colour is 3.44:1, clearing the 3:1 non-text bar (the
+	   .map-hud-btn recipe at 40%). */
+	--color-control-border: color-mix(in srgb, var(--color-text) 40%, transparent);
+	--color-raised-hover: rgba(255, 255, 255, 0.1); /* hover on a --color-raised-strong control */
+	/* Outline of a non-interactive tag (category, routine traffic, note
+	   category): quieter than a control border so a tag never reads as a
+	   button. Text on it carries the meaning (--color-text-muted 7.34:1). */
+	--color-tag-border: color-mix(in srgb, var(--color-text) 22%, transparent);
+
+	/* Roster type scale (design review §3.5): four sizes, nothing smaller.
+	   call = callsign (monospace 700); body = tactical call, mission, buttons;
+	   meta = age, chips, note text; tag = caps tags and group headers (the
+	   --ride-t-label / --ride-label-tracking values, so both profiles match). */
+	--roster-t-call: 1rem;
+	--roster-t-body: 0.875rem;
+	--roster-t-meta: 0.75rem;
+	--roster-t-tag: var(--ride-t-label);
+	--roster-tag-tracking: var(--ride-label-tracking);
+	/* One control height: 32 px, 44 px under pointer: coarse (CallButton's rule). */
+	--control-h: 32px;
+	--control-h-coarse: 44px;
+	/* Controls on a collapsed roster row: 28 px, so a two-line row stays
+	   about 60 px (review F2: <= 64 px). 44 px under pointer: coarse. */
+	--control-h-row: 28px;
+	/* The roster row's status edge: full row height. */
+	--roster-edge-w: 6px;
+	/* Sticky roster section header (review §3.1 F). Rows scroll clear of it
+	   (RosterCard scroll-margin-top). Coarse pointers use --control-h-coarse. */
+	--roster-group-height: 28px;
+	/* The station picker shows this many rows before it scrolls (missions
+	   review M17: it showed 3.5, so the first Available was off screen). */
+	--picker-rows: 6;
+	/* Text links between tabs (a mission's station, a station's mission):
+	   the underline shown on hover and focus clears descenders. */
+	--link-underline-offset: 3px;
 
 	/* NWS alert tiers (internal/wxalert) alias the semantic trio; deliberately
 	   NOT new hues. "wx-warning" is RED (--color-error). "--color-warning"
@@ -248,7 +385,7 @@ dialog {
 }
 
 body {
-	font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+	font-family: var(--font-sans);
 	background: var(--color-bg);
 	color: var(--color-text);
 }

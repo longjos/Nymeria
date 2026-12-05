@@ -1,8 +1,12 @@
 import { writable, derived, get } from 'svelte/store';
 import type { Net, NetCheckIn, NetMission, NetEvent, NetNote, StationCategory, Annotation, CheckpointWithPassages, CheckpointPassage } from '#lib/types.js';
 import { api } from '#lib/api.js';
+import { isMissionClosed } from '#lib/missionMeta.js';
+import { sortMissions } from '#lib/missionRow.js';
 import { wsClient } from './stations';
 import { annotations, annotationList } from './annotations';
+import { ageClock } from './clock';
+import { computeNetMetrics, attentionItemsAt } from '#lib/rosterOrder.js';
 
 export const activeNet = writable<Net | null>(null);
 export const opsView = writable<{ lat: number; lon: number; zoom: number } | null>(null);
@@ -145,24 +149,10 @@ export const progressElements = derived(checkpoints, ($cps) => {
 	return [...elemMap.values()].sort((a, b) => b.lastCheckpointSeq - a.lastCheckpointSeq);
 });
 
-// Smart sort: missing > emergency > stale(>20m) > available > working > released
-function statusPriority(ci: NetCheckIn): number {
-	if (ci.status === 'missing') return 0;
-	if (ci.traffic === 'emergency') return 1;
-	// Stale: last heard > 20 minutes ago
-	const staleMs = Date.now() - new Date(ci.lastHeard).getTime();
-	if (staleMs > 20 * 60 * 1000 && ci.status !== 'released') return 2;
-	if (ci.status === 'available') return 3;
-	if (ci.status === 'assigned' || ci.status === 'enroute') return 4;
-	if (ci.status === 'onscene') return 5;
-	if (ci.status === 'brb') return 6;
-	if (ci.status === 'released') return 10;
-	return 7;
-}
-
-export const sortedCheckIns = derived(checkIns, ($cis) =>
-	[...$cis].sort((a, b) => statusPriority(a) - statusPriority(b))
-);
+// The roster's sections (lib/rosterGroups.ts groupRoster) are derived in
+// NetControlPanel, not here: they regroup on every ageClock tick so a station
+// going quiet moves to Needs attention, but hold clock-only moves while focus
+// is inside the roster (rosterSortNow), which only the component can see.
 
 // Scoped to the active net as well as status: the reset above lands via a store
 // subscription, so scoping here is what guarantees no stale row is ever rendered,
@@ -176,7 +166,7 @@ export const operatorsWithPosition = derived(checkIns, ($cis) =>
 );
 
 export const missionsWithPosition = derived(missions, ($ms) =>
-	$ms.filter((m) => m.lat != null && m.lon != null && m.status !== 'complete')
+	$ms.filter((m) => m.lat != null && m.lon != null && !isMissionClosed(m.status))
 );
 
 export const assignmentLines = derived([checkIns, missions], ([$cis, $ms]) => {
@@ -251,55 +241,16 @@ export const pinnedNotes = derived(notes, ($notes) =>
 // already imports activeNet from here, and a bidirectional store import is a
 // real TDZ crash risk in a cyclic ES module graph, not just a lint nit.
 // Callers that render "Needs Attention" (SituationBoard.svelte) merge the
-// two lists using ATTENTION_REASON_ORDER below.
-export type AttentionReason = 'missing' | 'emergency' | 'weather' | 'stale' | 'rollcall';
+// two lists using ATTENTION_REASON_ORDER (lib/rosterOrder.ts).
+export type { AttentionReason, AttentionItem } from '#lib/rosterOrder.js';
+export { ATTENTION_REASON_ORDER } from '#lib/rosterOrder.js';
 
-export interface AttentionItem {
-	checkIn: NetCheckIn;
-	reason: AttentionReason;
-	detail: string; // human-readable explanation
-	action: string; // primary action label
-}
+export const attentionItems = derived([checkIns, ageClock], ([$cis, $now]) => attentionItemsAt($cis, $now));
 
-export const ATTENTION_REASON_ORDER: Record<AttentionReason, number> = {
-	missing: 0, emergency: 1, weather: 2, stale: 3, rollcall: 4
-};
-
-export const attentionItems = derived(checkIns, ($cis): AttentionItem[] => {
-	const now = Date.now();
-	const items: AttentionItem[] = [];
-	for (const ci of $cis) {
-		if (ci.status === 'released') continue;
-		if (ci.status === 'missing') {
-			const mins = Math.floor((now - new Date(ci.lastHeard).getTime()) / 60000);
-			items.push({ checkIn: ci, reason: 'missing', detail: `Last heard ${mins}m ago`, action: 'Locate' });
-			continue; // don't double-count
-		}
-		if (ci.traffic === 'emergency') {
-			items.push({ checkIn: ci, reason: 'emergency', detail: 'Emergency traffic', action: 'Respond' });
-			continue;
-		}
-		const elapsed = now - new Date(ci.lastHeard).getTime();
-		if (elapsed > STALE_THRESHOLD_MS) {
-			const mins = Math.floor(elapsed / 60000);
-			items.push({ checkIn: ci, reason: 'stale', detail: `Stale position (${mins}m)`, action: 'Check' });
-			continue;
-		}
-		if (ci.missedRollCalls >= 2) {
-			items.push({ checkIn: ci, reason: 'rollcall', detail: `${ci.missedRollCalls} missed roll calls`, action: 'Call' });
-		}
-	}
-	// Sort: missing first, then emergency, (weather — merged in by callers), stale, rollcall
-	items.sort((a, b) => ATTENTION_REASON_ORDER[a.reason] - ATTENTION_REASON_ORDER[b.reason]);
-	return items;
-});
-
+// Live missions in the one mission order (lib/missionRow.ts sortMissions:
+// priority, oldest first, id), shared with the Missions tab and MissionPicker.
 export const activeMissions = derived(missions, ($ms) =>
-	$ms.filter(m => m.status !== 'complete')
-		.sort((a, b) => {
-			const prio: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
-			return (prio[a.priority] ?? 3) - (prio[b.priority] ?? 3);
-		})
+	sortMissions($ms.filter(m => !isMissionClosed(m.status)))
 );
 
 export const recentSignificantEvents = derived(timeline, ($tl) => {
@@ -310,59 +261,11 @@ export const recentSignificantEvents = derived(timeline, ($tl) => {
 		.slice(0, 10);
 });
 
-// Situation metrics — computed counts for the metrics summary bar.
-export interface NetMetrics {
-	totalIn: number;
-	available: number;
-	assigned: number;      // assigned + enroute + onscene
-	missing: number;
-	stale: number;         // last heard >20m, not released, not already missing
-	missionsActive: number;
-	missionsDone: number;
-}
+// Situation metrics — computed counts for the metrics summary bar; the Stale
+// count follows ageClock.
+export type { NetMetrics } from '#lib/rosterOrder.js';
 
-// Exported so other "how old is this" surfaces (rideMeta.ts's ageState) reuse
-// the exact same threshold rather than a duplicated literal.
-export const STALE_THRESHOLD_MS = 20 * 60 * 1000; // 20 minutes
-
-export const netMetrics = derived([checkIns, missions], ([$cis, $ms]): NetMetrics => {
-	const active = $cis.filter(ci => ci.status !== 'released');
-	const now = Date.now();
-	let available = 0;
-	let assigned = 0;
-	let missing = 0;
-	let stale = 0;
-
-	for (const ci of active) {
-		switch (ci.status) {
-			case 'available': available++; break;
-			case 'assigned':
-			case 'enroute':
-			case 'onscene': assigned++; break;
-			case 'missing': missing++; break;
-		}
-		if (ci.traffic === 'emergency') {
-			// Emergency traffic operators count toward missing for attention purposes
-			// but only if not already counted
-			if (ci.status !== 'missing') missing++;
-		}
-		// Stale: >20m since last heard, not released, not already flagged missing
-		if (ci.status !== 'missing' && ci.status !== 'released') {
-			const elapsed = now - new Date(ci.lastHeard).getTime();
-			if (elapsed > STALE_THRESHOLD_MS) stale++;
-		}
-	}
-
-	return {
-		totalIn: active.length,
-		available,
-		assigned,
-		missing,
-		stale,
-		missionsActive: $ms.filter(m => m.status !== 'complete').length,
-		missionsDone: $ms.filter(m => m.status === 'complete').length,
-	};
-});
+export const netMetrics = derived([checkIns, missions, ageClock], ([$cis, $ms, $now]) => computeNetMetrics($cis, $ms, $now));
 
 let initialized = false;
 

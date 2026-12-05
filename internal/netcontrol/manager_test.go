@@ -415,43 +415,6 @@ func TestNoteValidation(t *testing.T) {
 	}
 }
 
-func TestRollCall(t *testing.T) {
-	mgr := newTestManager(t)
-
-	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
-	mgr.OpenNet(n.ID)
-
-	ci1, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
-	ci2, _ := mgr.CheckIn(n.ID, "W1AW", "", "")
-
-	// Initiate roll call — should increment missed count for all active.
-	if err := mgr.InitiateRollCall(n.ID); err != nil {
-		t.Fatalf("InitiateRollCall failed: %v", err)
-	}
-
-	cis := mgr.GetCheckIns(n.ID)
-	for _, ci := range cis {
-		if ci.MissedRollCalls != 1 {
-			t.Errorf("%s missed roll calls: got %d, want 1", ci.Callsign, ci.MissedRollCalls)
-		}
-	}
-
-	// Record response from KD7BBC only.
-	if err := mgr.RecordRollCallResponse(n.ID, ci1.ID); err != nil {
-		t.Fatalf("RecordRollCallResponse failed: %v", err)
-	}
-
-	cis = mgr.GetCheckIns(n.ID)
-	for _, ci := range cis {
-		if ci.ID == ci1.ID && ci.MissedRollCalls != 0 {
-			t.Errorf("KD7BBC missed should be 0 after response, got %d", ci.MissedRollCalls)
-		}
-		if ci.ID == ci2.ID && ci.MissedRollCalls != 1 {
-			t.Errorf("W1AW missed should still be 1, got %d", ci.MissedRollCalls)
-		}
-	}
-}
-
 func TestTransferNCS(t *testing.T) {
 	mgr := newTestManager(t)
 
@@ -582,60 +545,6 @@ func TestLoadPersistence(t *testing.T) {
 	}
 
 	s.Close()
-}
-
-func TestAutoMarkMissingAfterTwoRollCalls(t *testing.T) {
-	mgr := newTestManager(t)
-
-	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
-	mgr.OpenNet(n.ID)
-
-	ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
-	drainEvents(mgr)
-
-	// Two roll calls without response.
-	mgr.InitiateRollCall(n.ID)
-	mgr.InitiateRollCall(n.ID)
-	drainEvents(mgr)
-
-	cis := mgr.GetCheckIns(n.ID)
-	for _, c := range cis {
-		if c.ID == ci.ID {
-			if c.Status != OpMissing {
-				t.Errorf("expected status %q after 2 missed roll calls, got %q", OpMissing, c.Status)
-			}
-			if c.MissedRollCalls != 2 {
-				t.Errorf("expected 2 missed roll calls, got %d", c.MissedRollCalls)
-			}
-		}
-	}
-}
-
-func TestAutoMarkMissingSkipsReleased(t *testing.T) {
-	mgr := newTestManager(t)
-
-	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
-	mgr.OpenNet(n.ID)
-
-	ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
-	mgr.CheckOut(n.ID, ci.ID)
-	drainEvents(mgr)
-
-	// Two roll calls — released operator should not be affected.
-	mgr.InitiateRollCall(n.ID)
-	mgr.InitiateRollCall(n.ID)
-
-	cis := mgr.GetCheckIns(n.ID)
-	for _, c := range cis {
-		if c.ID == ci.ID {
-			if c.Status != OpReleased {
-				t.Errorf("released operator status changed: got %q", c.Status)
-			}
-			if c.MissedRollCalls != 0 {
-				t.Errorf("released operator missed roll calls should be 0, got %d", c.MissedRollCalls)
-			}
-		}
-	}
 }
 
 func TestCheckInSourceAprs(t *testing.T) {
@@ -3230,5 +3139,1013 @@ func TestBaseCallsign(t *testing.T) {
 		if got := baseCallsign(tt.in); got != tt.want {
 			t.Errorf("baseCallsign(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+// --- Mission status model and lifecycle (missions review M11, M13–M15) ---
+
+func missionByID(t *testing.T, mgr *Manager, netID, id string) store.NetMission {
+	t.Helper()
+	for _, ms := range mgr.GetMissions(netID) {
+		if ms.ID == id {
+			return ms
+		}
+	}
+	t.Fatalf("mission %s not found", id)
+	return store.NetMission{}
+}
+
+func checkInByID(t *testing.T, mgr *Manager, netID, id string) store.NetCheckIn {
+	t.Helper()
+	for _, ci := range mgr.GetCheckIns(netID) {
+		if ci.ID == id {
+			return ci
+		}
+	}
+	t.Fatalf("check-in %s not found", id)
+	return store.NetCheckIn{}
+}
+
+func TestMissionStatusVocabulary(t *testing.T) {
+	tests := []struct {
+		status string
+		valid  bool
+		closed bool
+	}{
+		{MissionOpen, true, false},
+		{MissionActive, true, false},
+		{MissionComplete, true, true},
+		{MissionCancelled, true, true},
+		{"", false, false},
+		{"paused", false, false},
+		{"done", false, false},
+		{"Complete", false, false},
+		{"canceled", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.status, func(t *testing.T) {
+			if got := ValidMissionStatus(tt.status); got != tt.valid {
+				t.Errorf("ValidMissionStatus(%q) = %v, want %v", tt.status, got, tt.valid)
+			}
+			if got := MissionClosed(tt.status); got != tt.closed {
+				t.Errorf("MissionClosed(%q) = %v, want %v", tt.status, got, tt.closed)
+			}
+		})
+	}
+}
+
+func TestCreateMissionStatus(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  string
+		want    string
+		wantErr bool
+	}{
+		{"defaults to open", "", MissionOpen, false},
+		{"open", MissionOpen, MissionOpen, false},
+		{"in progress", MissionActive, MissionActive, false},
+		{"unknown rejected", "paused", "", true},
+		{"cannot be born done", MissionComplete, "", true},
+		{"cannot be born cancelled", MissionCancelled, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := newTestManager(t)
+			n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+			mgr.OpenNet(n.ID)
+			m, err := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy", Status: tt.status})
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalidMissionStatus) {
+					t.Fatalf("err = %v, want ErrInvalidMissionStatus", err)
+				}
+				if len(mgr.GetMissions(n.ID)) != 0 {
+					t.Error("a rejected mission must not be stored")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateMission: %v", err)
+			}
+			if m.Status != tt.want {
+				t.Errorf("status = %q, want %q", m.Status, tt.want)
+			}
+			if m.WorkedBy == nil {
+				t.Error("workedBy must be an empty list, never nil (JSON null)")
+			}
+		})
+	}
+}
+
+func TestUpdateMissionRejectsUnknownStatus(t *testing.T) {
+	for _, status := range []string{"", "paused", "done", "COMPLETE"} {
+		t.Run(status, func(t *testing.T) {
+			mgr := newTestManager(t)
+			n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+			mgr.OpenNet(n.ID)
+			m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy"})
+			bad := *m
+			bad.Status = status
+			bad.Title = "Renamed"
+			if _, err := mgr.UpdateMission(bad); !errors.Is(err, ErrInvalidMissionStatus) {
+				t.Fatalf("err = %v, want ErrInvalidMissionStatus", err)
+			}
+			got := missionByID(t, mgr, n.ID, m.ID)
+			if got.Status != MissionOpen || got.Title != "Deploy" {
+				t.Errorf("rejected update changed the mission: %+v", got)
+			}
+		})
+	}
+}
+
+// The first station on a mission starts it; the last one off puts it back
+// to Open (owner decision Q1). A closed mission is never moved.
+func TestMissionLifecycleFollowsAssignments(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	a, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+	b, _ := mgr.CheckIn(n.ID, "W1AW", "", "")
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy"})
+
+	steps := []struct {
+		name string
+		do   func() error
+		want string
+	}{
+		{"first station starts it", func() error { _, err := mgr.AssignMission(n.ID, a.ID, m.ID); return err }, MissionActive},
+		{"second station keeps it going", func() error { _, err := mgr.AssignMission(n.ID, b.ID, m.ID); return err }, MissionActive},
+		{"one of two off keeps it going", func() error { _, err := mgr.UnassignMission(n.ID, a.ID, m.ID); return err }, MissionActive},
+		{"last station off reopens it", func() error { _, err := mgr.UnassignMission(n.ID, b.ID, m.ID); return err }, MissionOpen},
+		{"assign again", func() error { _, err := mgr.AssignMission(n.ID, a.ID, m.ID); return err }, MissionActive},
+		{"unassign-all from the roster reopens it", func() error { _, err := mgr.UnassignAllMissions(n.ID, a.ID); return err }, MissionOpen},
+		{"assign again", func() error { _, err := mgr.AssignMission(n.ID, b.ID, m.ID); return err }, MissionActive},
+		{"checking out the last station reopens it", func() error { return mgr.CheckOut(n.ID, b.ID) }, MissionOpen},
+	}
+	for _, s := range steps {
+		if err := s.do(); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got := missionByID(t, mgr, n.ID, m.ID).Status; got != s.want {
+			t.Errorf("%s: status = %q, want %q", s.name, got, s.want)
+		}
+	}
+}
+
+func TestMissionLifecycleEmitsAndPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s := store.NewSQLiteStore(path)
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tracker := station.NewMemoryTracker(config.StationConfig{StaleTimeout: time.Hour, TrackMaxPoints: 10})
+	mgr := NewManager(s, tracker)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy"})
+	drainEvents(mgr)
+
+	if _, err := mgr.AssignMission(n.ID, ci.ID, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	var sawStart bool
+	for {
+		select {
+		case evt := <-mgr.Events():
+			if evt.Type == EventMissionUpdated {
+				if ms, ok := evt.Data.(store.NetMission); ok && ms.ID == m.ID && ms.Status == MissionActive {
+					sawStart = true
+				}
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if !sawStart {
+		t.Error("the automatic start must be broadcast as mission_updated")
+	}
+	stored, _ := s.LoadNetMissions(n.ID)
+	if len(stored) != 1 || stored[0].Status != MissionActive {
+		t.Errorf("stored mission = %+v, want status active", stored)
+	}
+	events, _ := mgr.GetEvents(n.ID)
+	found := false
+	for _, e := range events {
+		if e.Type == "assignment" && strings.Contains(e.Summary, `"Deploy" — now in progress`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the automatic start must be in the timeline")
+	}
+}
+
+func TestCreateMissionWithAssigneesStartsIt(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+	drainEvents(mgr)
+
+	m, _, _, err := mgr.CreateMissionWithAssignees(store.NetMission{NetID: n.ID, Title: "Deploy"}, []string{ci.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Status != MissionActive {
+		t.Errorf("returned status = %q, want active", m.Status)
+	}
+	if got := missionByID(t, mgr, n.ID, m.ID).Status; got != MissionActive {
+		t.Errorf("stored status = %q, want active", got)
+	}
+	var created *store.NetMission
+	for {
+		select {
+		case evt := <-mgr.Events():
+			if evt.Type == EventMissionCreated {
+				ms := evt.Data.(store.NetMission)
+				created = &ms
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if created == nil || created.Status != MissionActive {
+		t.Errorf("mission_created must carry the started status, got %+v", created)
+	}
+
+	// Nobody resolved: it stays Open.
+	m2, _, _, _ := mgr.CreateMissionWithAssignees(store.NetMission{NetID: n.ID, Title: "Nobody"}, []string{"NOSUCH"})
+	if m2.Status != MissionOpen {
+		t.Errorf("unassigned create status = %q, want open", m2.Status)
+	}
+}
+
+func TestAssignToClosedMissionRefused(t *testing.T) {
+	for _, closed := range []string{MissionComplete, MissionCancelled} {
+		t.Run(closed, func(t *testing.T) {
+			mgr := newTestManager(t)
+			n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+			mgr.OpenNet(n.ID)
+			ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+			m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy"})
+			m.Status = closed
+			if _, err := mgr.UpdateMission(*m); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.AssignMission(n.ID, ci.ID, m.ID); !errors.Is(err, ErrMissionClosed) {
+				t.Fatalf("err = %v, want ErrMissionClosed", err)
+			}
+			if got := checkInByID(t, mgr, n.ID, ci.ID); len(got.MissionIDs) != 0 || got.Status != OpAvailable {
+				t.Errorf("refused assignment changed the station: %+v", got)
+			}
+		})
+	}
+}
+
+// Closing (Done or Cancelled) releases every station on the mission. A
+// station with no other active mission returns to Available; Standing by
+// and Missing keep their status (owner decision Q4).
+func TestCloseMissionReleasesStations(t *testing.T) {
+	type stn struct {
+		call       string
+		status     string
+		otherOpen  bool // also on another, still-active mission
+		otherDone  bool // also on another mission that is already closed
+		wantStatus string
+	}
+	stations := []stn{
+		{"N4ASG", OpAssigned, false, false, OpAvailable},
+		{"N4ENR", OpEnRoute, false, false, OpAvailable},
+		{"N4ONS", OpOnScene, false, false, OpAvailable},
+		{"N4BRB", OpBRB, false, false, OpBRB},
+		{"N4MIS", OpMissing, false, false, OpMissing},
+		{"N4BSY", OpEnRoute, true, false, OpEnRoute},
+		{"N4ASB", OpAssigned, true, false, OpAssigned},
+		{"N4OLD", OpOnScene, false, true, OpAvailable},
+	}
+	for _, closeTo := range []string{MissionComplete, MissionCancelled} {
+		t.Run(closeTo, func(t *testing.T) {
+			mgr := newTestManager(t)
+			n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+			mgr.OpenNet(n.ID)
+			m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Rider down"})
+			other, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Water run"})
+			old, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Old job"})
+			ids := map[string]string{}
+			for _, st := range stations {
+				ci, _ := mgr.CheckIn(n.ID, st.call, "", "")
+				ids[st.call] = ci.ID
+				if st.otherDone {
+					if _, err := mgr.AssignMission(n.ID, ci.ID, old.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := mgr.AssignMission(n.ID, ci.ID, m.ID); err != nil {
+					t.Fatal(err)
+				}
+				if st.otherOpen {
+					if _, err := mgr.AssignMission(n.ID, ci.ID, other.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cur := checkInByID(t, mgr, n.ID, ci.ID)
+				cur.Status = st.status
+				if _, err := mgr.UpdateCheckIn(cur); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A legacy row: "Old job" closed before close-time release
+			// existed, so N4OLD still carries it. It is not an active mission.
+			mgr.mu.Lock()
+			for i := range mgr.missions[n.ID] {
+				if mgr.missions[n.ID][i].ID == old.ID {
+					mgr.missions[n.ID][i].Status = MissionComplete
+				}
+			}
+			mgr.mu.Unlock()
+			drainEvents(mgr)
+
+			cur := missionByID(t, mgr, n.ID, m.ID)
+			cur.Status = closeTo
+			res, err := mgr.UpdateMissionWithResult(cur)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Released) != len(stations) {
+				t.Errorf("released %d stations, want %d", len(res.Released), len(stations))
+			}
+			byCI := map[string]ReleasedStation{}
+			for _, r := range res.Released {
+				byCI[r.CheckInID] = r
+			}
+			for _, st := range stations {
+				ci := checkInByID(t, mgr, n.ID, ids[st.call])
+				if ci.Status != st.wantStatus {
+					t.Errorf("%s: status %q → %q, want %q", st.call, st.status, ci.Status, st.wantStatus)
+				}
+				for _, mid := range ci.MissionIDs {
+					if mid == m.ID {
+						t.Errorf("%s still carries the closed mission", st.call)
+					}
+				}
+				r, ok := byCI[ids[st.call]]
+				if !ok {
+					t.Errorf("%s missing from the released list", st.call)
+					continue
+				}
+				if r.Callsign != st.call || r.PriorStatus != st.status || r.Status != st.wantStatus {
+					t.Errorf("%s released entry = %+v, want prior %q now %q", st.call, r, st.status, st.wantStatus)
+				}
+			}
+			if got := missionByID(t, mgr, n.ID, other.ID).Status; got != MissionActive {
+				t.Errorf("the other mission's status = %q, want active (its stations stayed)", got)
+			}
+			if res.Mission.Status != closeTo || res.Mission.CompletedAt == nil {
+				t.Errorf("closed mission = %+v", res.Mission)
+			}
+		})
+	}
+}
+
+// A closed mission remembers who worked it (owner decision Q3).
+func TestCloseMissionRecordsWorkedBy(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	a, _ := mgr.CheckIn(n.ID, "N4MED", "", "")
+	b, _ := mgr.CheckIn(n.ID, "W4RST", "", "")
+	c, _ := mgr.CheckIn(n.ID, "K4SAG", "", "")
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Rider down"})
+	mgr.AssignMission(n.ID, a.ID, m.ID)
+	mgr.AssignMission(n.ID, b.ID, m.ID)
+
+	closeAs := func(status string) store.NetMission {
+		t.Helper()
+		cur := missionByID(t, mgr, n.ID, m.ID)
+		cur.Status = status
+		cur.WorkedBy = []string{"FORGED"} // server-owned: a client's copy is ignored
+		got, err := mgr.UpdateMission(cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *got
+	}
+
+	done := closeAs(MissionComplete)
+	if strings.Join(done.WorkedBy, ",") != "N4MED,W4RST" {
+		t.Errorf("workedBy at close = %v, want [N4MED W4RST]", done.WorkedBy)
+	}
+
+	// Reopen keeps the record; a second close adds the new station once.
+	reopened := closeAs(MissionOpen)
+	if strings.Join(reopened.WorkedBy, ",") != "N4MED,W4RST" {
+		t.Errorf("workedBy after reopen = %v", reopened.WorkedBy)
+	}
+	mgr.AssignMission(n.ID, c.ID, m.ID)
+	mgr.AssignMission(n.ID, a.ID, m.ID)
+	again := closeAs(MissionCancelled)
+	if strings.Join(again.WorkedBy, ",") != "N4MED,W4RST,K4SAG" {
+		t.Errorf("workedBy after second close = %v, want [N4MED W4RST K4SAG]", again.WorkedBy)
+	}
+
+	// Persisted, so it survives a restart.
+	reloaded, _ := mgr.store.LoadNetMissions(n.ID)
+	if len(reloaded) != 1 || strings.Join(reloaded[0].WorkedBy, ",") != "N4MED,W4RST,K4SAG" {
+		t.Errorf("stored workedBy = %+v", reloaded)
+	}
+}
+
+func TestMissionCompletedAtFollowsStatus(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy"})
+	set := func(status string, completedAt *time.Time) store.NetMission {
+		t.Helper()
+		cur := missionByID(t, mgr, n.ID, m.ID)
+		cur.Status = status
+		cur.CompletedAt = completedAt
+		got, err := mgr.UpdateMission(cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *got
+	}
+	forged := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	if got := set(MissionActive, &forged); got.CompletedAt != nil {
+		t.Errorf("an open mission has no completedAt, got %v", got.CompletedAt)
+	}
+	done := set(MissionComplete, &forged)
+	if done.CompletedAt == nil || done.CompletedAt.Equal(forged) {
+		t.Fatalf("closing stamps the server's time, got %v", done.CompletedAt)
+	}
+	stamp := *done.CompletedAt
+	if got := set(MissionCancelled, nil); got.CompletedAt == nil || !got.CompletedAt.Equal(stamp) {
+		t.Errorf("Done → Cancelled keeps the close time, got %v want %v", got.CompletedAt, stamp)
+	}
+	if got := set(MissionOpen, &forged); got.CompletedAt != nil {
+		t.Errorf("reopen clears completedAt, got %v", got.CompletedAt)
+	}
+	if got := missionByID(t, mgr, n.ID, m.ID); got.CompletedAt != nil || got.Status != MissionOpen {
+		t.Errorf("stored after reopen = %+v", got)
+	}
+}
+
+func TestMissionStatusSummary(t *testing.T) {
+	tests := []struct {
+		from, to string
+		released int
+		want     string
+	}{
+		{MissionOpen, MissionActive, 0, `Mission "Water" in progress`},
+		{MissionActive, MissionOpen, 0, `Mission "Water" back to open`},
+		{MissionActive, MissionComplete, 3, `Mission "Water" done — 3 stations released`},
+		{MissionActive, MissionComplete, 1, `Mission "Water" done — 1 station released`},
+		{MissionOpen, MissionComplete, 0, `Mission "Water" done`},
+		{MissionActive, MissionCancelled, 2, `Mission "Water" cancelled — 2 stations released`},
+		{MissionComplete, MissionCancelled, 0, `Mission "Water" cancelled`},
+		{MissionCancelled, MissionComplete, 0, `Mission "Water" done`},
+		{MissionComplete, MissionOpen, 0, `Mission "Water" reopened`},
+		{MissionCancelled, MissionActive, 0, `Mission "Water" reopened, in progress`},
+		{MissionActive, MissionActive, 0, `Mission "Water" updated`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.from+"→"+tt.to, func(t *testing.T) {
+			if got := missionStatusSummary("Water", tt.from, tt.to, tt.released); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCancelMissionTimelineSaysCancelled(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	ci, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Second ambulance"})
+	mgr.AssignMission(n.ID, ci.ID, m.ID)
+	cur := missionByID(t, mgr, n.ID, m.ID)
+	cur.Status = MissionCancelled
+	if _, err := mgr.UpdateMission(cur); err != nil {
+		t.Fatal(err)
+	}
+	events, _ := mgr.GetEvents(n.ID)
+	var summaries []string
+	for _, e := range events {
+		summaries = append(summaries, e.Summary)
+	}
+	all := strings.Join(summaries, "\n")
+	if !strings.Contains(all, `Mission "Second ambulance" cancelled — 1 station released`) {
+		t.Errorf("timeline lacks the cancel line:\n%s", all)
+	}
+	if !strings.Contains(all, `KD7BBC auto-unassigned from cancelled mission "Second ambulance"`) {
+		t.Errorf("timeline lacks the release line:\n%s", all)
+	}
+	if strings.Contains(all, "done") || strings.Contains(all, "completed") {
+		t.Errorf("a cancelled mission must not be logged as done:\n%s", all)
+	}
+}
+
+// Removing a station never starts a mission: a mission NCS set back to Open
+// by hand stays Open while stations come off it (review of C1). Only an
+// assignment starts one.
+func TestMissionLifecycleKeepsManualOpenOnRemoval(t *testing.T) {
+	steps := []struct {
+		name   string
+		remove func(mgr *Manager, netID, ciID, missionID string) error
+	}{
+		{"unassign", func(mgr *Manager, netID, ciID, mid string) error {
+			_, err := mgr.UnassignMission(netID, ciID, mid)
+			return err
+		}},
+		{"unassign all", func(mgr *Manager, netID, ciID, _ string) error {
+			_, err := mgr.UnassignAllMissions(netID, ciID)
+			return err
+		}},
+		{"check out", func(mgr *Manager, netID, ciID, _ string) error {
+			return mgr.CheckOut(netID, ciID)
+		}},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			mgr := newTestManager(t)
+			n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+			mgr.OpenNet(n.ID)
+			a, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+			b, _ := mgr.CheckIn(n.ID, "W1AW", "", "")
+			m := createWith(t, mgr, n.ID, "Deploy", a.ID, b.ID)
+			m.Status = MissionOpen // manual override
+			if _, err := mgr.UpdateMission(m); err != nil {
+				t.Fatal(err)
+			}
+			drainEvents(mgr)
+			if err := s.remove(mgr, n.ID, a.ID, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := missionByID(t, mgr, n.ID, m.ID).Status; got != MissionOpen {
+				t.Errorf("status = %q, want the manual open kept", got)
+			}
+			for _, e := range mustEvents(t, mgr, n.ID) {
+				if strings.Contains(e.Summary, "in progress") {
+					t.Errorf("removing a station logged a start: %q", e.Summary)
+				}
+			}
+			// Assigning still starts it.
+			c, _ := mgr.CheckIn(n.ID, "N0CALL", "", "")
+			if _, err := mgr.AssignMission(n.ID, c.ID, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := missionByID(t, mgr, n.ID, m.ID).Status; got != MissionActive {
+				t.Errorf("after assign status = %q, want active", got)
+			}
+		})
+	}
+}
+
+// createWith is a test shorthand: create a mission with the given check-ins
+// on it.
+func createWith(t *testing.T, mgr *Manager, netID, title string, ids ...string) store.NetMission {
+	t.Helper()
+	ms, _, _, err := mgr.CreateMissionWithAssignees(store.NetMission{NetID: netID, Title: title}, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *ms
+}
+
+func mustEvents(t *testing.T, mgr *Manager, netID string) []store.NetEvent {
+	t.Helper()
+	events, err := mgr.GetEvents(netID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+// Reopening a closed mission sets its status from its crew: close released
+// everyone, so a reopen asked as "in progress" comes back Open (nobody is on
+// it), keeping the "no station → Open" invariant.
+func TestReopenMissionFollowsCrew(t *testing.T) {
+	for _, closed := range []string{MissionComplete, MissionCancelled} {
+		for _, reopenTo := range []string{MissionOpen, MissionActive} {
+			t.Run(closed+"→"+reopenTo, func(t *testing.T) {
+				mgr := newTestManager(t)
+				n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+				mgr.OpenNet(n.ID)
+				a, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+				m := createWith(t, mgr, n.ID, "Deploy", a.ID)
+				m.Status = closed
+				if _, err := mgr.UpdateMission(m); err != nil {
+					t.Fatal(err)
+				}
+				m.Status = reopenTo
+				got, err := mgr.UpdateMission(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Status != MissionOpen {
+					t.Errorf("reopened status = %q, want open (no crew)", got.Status)
+				}
+				if st := missionByID(t, mgr, n.ID, m.ID).Status; st != MissionOpen {
+					t.Errorf("stored status = %q, want open", st)
+				}
+				// Assigning starts it again.
+				if _, err := mgr.AssignMission(n.ID, a.ID, m.ID); err != nil {
+					t.Fatal(err)
+				}
+				if st := missionByID(t, mgr, n.ID, m.ID).Status; st != MissionActive {
+					t.Errorf("after assign status = %q, want active", st)
+				}
+			})
+		}
+	}
+}
+
+// A manual Start (open → in progress with nobody on it) is an override and
+// is kept: only a reopen is normalised.
+func TestManualStartKept(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy"})
+	m.Status = MissionActive
+	got, err := mgr.UpdateMission(*m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != MissionActive {
+		t.Errorf("manual start status = %q, want active", got.Status)
+	}
+}
+
+// failMissionStore fails every SaveNetMission once flipped.
+type failMissionStore struct {
+	store.Store
+	fail bool
+}
+
+func (f *failMissionStore) SaveNetMission(ms store.NetMission) error {
+	if f.fail {
+		return fmt.Errorf("simulated persist failure")
+	}
+	return f.Store.SaveNetMission(ms)
+}
+
+// A close whose mission row cannot be saved changes nothing: the mission
+// stays as it was and its stations keep their status and assignment.
+func TestCloseMissionPersistFailureRollsBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	s := store.NewSQLiteStore(path)
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	fs := &failMissionStore{Store: s}
+	tracker := station.NewMemoryTracker(config.StationConfig{StaleTimeout: time.Hour, TrackMaxPoints: 10})
+	mgr := NewManager(fs, tracker)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	a, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+	m := createWith(t, mgr, n.ID, "Deploy", a.ID)
+	cur := checkInByID(t, mgr, n.ID, a.ID)
+	cur.Status = OpEnRoute
+	if _, err := mgr.UpdateCheckIn(cur); err != nil {
+		t.Fatal(err)
+	}
+	drainEvents(mgr)
+
+	fs.fail = true
+	m.Status = MissionComplete
+	if _, err := mgr.UpdateMissionWithResult(m); err == nil {
+		t.Fatal("want the persist error")
+	}
+	got := missionByID(t, mgr, n.ID, m.ID)
+	if got.Status != MissionActive || got.CompletedAt != nil || len(got.WorkedBy) != 0 {
+		t.Errorf("mission changed after a failed save: %+v", got)
+	}
+	ci := checkInByID(t, mgr, n.ID, a.ID)
+	if ci.Status != OpEnRoute || len(ci.MissionIDs) != 1 || ci.MissionIDs[0] != m.ID {
+		t.Errorf("station changed after a failed save: status %q missions %v", ci.Status, ci.MissionIDs)
+	}
+	select {
+	case evt := <-mgr.Events():
+		t.Errorf("a failed save emitted %s", evt.Type)
+	default:
+	}
+}
+
+// Unassigning a station from its last live mission releases it the way a
+// close does: a working status (assigned, en route, on scene) returns to
+// Available; Standing by and Missing keep theirs; a station still on another
+// live mission keeps its status.
+func TestUnassignReleasesLikeClose(t *testing.T) {
+	cases := []struct {
+		status    string
+		otherLive bool
+		want      string
+	}{
+		{OpAssigned, false, OpAvailable},
+		{OpEnRoute, false, OpAvailable},
+		{OpOnScene, false, OpAvailable},
+		{OpBRB, false, OpBRB},
+		{OpMissing, false, OpMissing},
+		{OpEnRoute, true, OpEnRoute},
+	}
+	for _, all := range []bool{false, true} {
+		for _, c := range cases {
+			name := fmt.Sprintf("%s other=%v all=%v", c.status, c.otherLive, all)
+			t.Run(name, func(t *testing.T) {
+				if all && c.otherLive {
+					t.Skip("unassign-all leaves no other mission")
+				}
+				mgr := newTestManager(t)
+				n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+				mgr.OpenNet(n.ID)
+				a, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+				m := createWith(t, mgr, n.ID, "Deploy", a.ID)
+				if c.otherLive {
+					createWith(t, mgr, n.ID, "Other", a.ID)
+				}
+				cur := checkInByID(t, mgr, n.ID, a.ID)
+				cur.Status = c.status
+				if _, err := mgr.UpdateCheckIn(cur); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				if all {
+					_, err = mgr.UnassignAllMissions(n.ID, a.ID)
+				} else {
+					_, err = mgr.UnassignMission(n.ID, a.ID, m.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := checkInByID(t, mgr, n.ID, a.ID).Status; got != c.want {
+					t.Errorf("status = %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// An automatic start or reopen is folded into the line that caused it, not
+// logged as a second timeline entry.
+func TestMissionLifecycleFoldsIntoAssignmentLine(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	a, _ := mgr.CheckIn(n.ID, "KD7BBC", "", "")
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Deploy"})
+
+	steps := []struct {
+		name string
+		do   func() error
+		want string
+	}{
+		{"assign", func() error { _, err := mgr.AssignMission(n.ID, a.ID, m.ID); return err },
+			`KD7BBC assigned to mission "Deploy" — now in progress`},
+		{"unassign", func() error { _, err := mgr.UnassignMission(n.ID, a.ID, m.ID); return err },
+			`KD7BBC unassigned from mission "Deploy" — back to open`},
+		{"assign again", func() error { _, err := mgr.AssignMission(n.ID, a.ID, m.ID); return err },
+			`KD7BBC assigned to mission "Deploy" — now in progress`},
+		{"unassign all", func() error { _, err := mgr.UnassignAllMissions(n.ID, a.ID); return err },
+			`KD7BBC unassigned from all missions — "Deploy" back to open`},
+		{"assign for checkout", func() error { _, err := mgr.AssignMission(n.ID, a.ID, m.ID); return err },
+			`KD7BBC assigned to mission "Deploy" — now in progress`},
+		{"check out", func() error { return mgr.CheckOut(n.ID, a.ID) },
+			`KD7BBC checked out — "Deploy" back to open`},
+	}
+	for _, s := range steps {
+		before := len(mustEvents(t, mgr, n.ID))
+		if err := s.do(); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		events := mustEvents(t, mgr, n.ID)
+		added := events[before:]
+		if len(added) != 1 {
+			var sums []string
+			for _, e := range added {
+				sums = append(sums, e.Type+": "+e.Summary)
+			}
+			t.Errorf("%s: %d timeline lines %v, want 1", s.name, len(added), sums)
+			continue
+		}
+		if added[0].Summary != s.want {
+			t.Errorf("%s: summary = %q, want %q", s.name, added[0].Summary, s.want)
+		}
+	}
+}
+
+func TestUpdateMissionNotFoundIsTyped(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	cases := []store.NetMission{
+		{NetID: n.ID, ID: "nope", Title: "X", Status: MissionOpen},
+		{NetID: "no-net", ID: "nope", Title: "X", Status: MissionOpen},
+	}
+	for _, c := range cases {
+		if _, err := mgr.UpdateMissionWithResult(c); !errors.Is(err, ErrMissionNotFound) {
+			t.Errorf("net %q: err = %v, want ErrMissionNotFound", c.NetID, err)
+		}
+	}
+}
+
+// TestMissionUnassignedSince: the wait clock behind "Needs a station ·
+// waiting 3m" (owner decision Q5: late after N minutes *unassigned*) starts
+// when the mission last had nobody on it, not when it was created. Set on
+// create, cleared by the first station, stamped again when the last one
+// leaves (unassign, unassign-all, check out), cleared on close and stamped
+// again on reopen. A client's copy is ignored.
+func TestMissionUnassignedSince(t *testing.T) {
+	mgr := newTestManager(t)
+	netID, a, b := newTwoOperatorNet(t, mgr)
+	m, err := mgr.CreateMission(store.NetMission{NetID: netID, Title: "Deploy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.UnassignedSince == nil || !m.UnassignedSince.Equal(m.CreatedAt) {
+		t.Fatalf("new unassigned mission: unassignedSince = %v, want createdAt %v", m.UnassignedSince, m.CreatedAt)
+	}
+
+	update := func(status string) error {
+		cur := missionByID(t, mgr, netID, m.ID)
+		cur.Status = status
+		forged := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+		cur.UnassignedSince = &forged
+		_, err := mgr.UpdateMission(cur)
+		return err
+	}
+	steps := []struct {
+		name    string
+		do      func() error
+		wantSet bool // nil vs stamped
+		fresh   bool // stamped during this step (not carried over)
+	}{
+		{"first station clears it", func() error { _, err := mgr.AssignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"second station keeps it clear", func() error { _, err := mgr.AssignMission(netID, b.ID, m.ID); return err }, false, false},
+		{"one of two off keeps it clear", func() error { _, err := mgr.UnassignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"last station off stamps it", func() error { _, err := mgr.UnassignMission(netID, b.ID, m.ID); return err }, true, true},
+		{"manual In progress with nobody keeps the stamp, ignores the client's", func() error { return update(MissionActive) }, true, false},
+		{"assign clears it", func() error { _, err := mgr.AssignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"unassign-all stamps it", func() error { _, err := mgr.UnassignAllMissions(netID, a.ID); return err }, true, true},
+		{"assign clears it again", func() error { _, err := mgr.AssignMission(netID, b.ID, m.ID); return err }, false, false},
+		{"close clears it", func() error { return update(MissionComplete) }, false, false},
+		{"reopen stamps it", func() error { return update(MissionOpen) }, true, true},
+		{"assign clears it once more", func() error { _, err := mgr.AssignMission(netID, a.ID, m.ID); return err }, false, false},
+		{"checking out the last station stamps it", func() error { return mgr.CheckOut(netID, a.ID) }, true, true},
+	}
+	var prev *time.Time
+	for _, s := range steps {
+		before := time.Now().UTC().Add(-time.Second)
+		if err := s.do(); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		got := missionByID(t, mgr, netID, m.ID).UnassignedSince
+		switch {
+		case !s.wantSet && got != nil:
+			t.Errorf("%s: unassignedSince = %v, want nil", s.name, got)
+		case s.wantSet && got == nil:
+			t.Errorf("%s: unassignedSince = nil, want a time", s.name)
+		case s.wantSet && s.fresh && got.Before(before):
+			t.Errorf("%s: unassignedSince = %v, want stamped now (after %v)", s.name, got, before)
+		case s.wantSet && !s.fresh && (prev == nil || !got.Equal(*prev)):
+			t.Errorf("%s: unassignedSince = %v, want the earlier stamp %v", s.name, got, prev)
+		}
+		prev = got
+	}
+}
+
+// TestCreateMissionWithAssigneesHasNoUnassignedSince: a mission created with
+// a station on it never waited.
+func TestCreateMissionWithAssigneesHasNoUnassignedSince(t *testing.T) {
+	mgr := newTestManager(t)
+	netID, a, _ := newTwoOperatorNet(t, mgr)
+	m, _, _, err := mgr.CreateMissionWithAssignees(store.NetMission{NetID: netID, Title: "Deploy"}, []string{a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.UnassignedSince != nil {
+		t.Errorf("returned unassignedSince = %v, want nil", m.UnassignedSince)
+	}
+	if got := missionByID(t, mgr, netID, m.ID).UnassignedSince; got != nil {
+		t.Errorf("stored unassignedSince = %v, want nil", got)
+	}
+}
+
+// An edit (title, description, location, priority) is a partial update: it
+// keeps the status, completedAt and the crew record, and the timeline says
+// what changed rather than "updated" (review M16).
+func TestMissionEditSummary(t *testing.T) {
+	base := store.NetMission{Title: "Flat tire", Priority: TrafficRoutine, Description: "mile 41", Location: "Rest Stop 2"}
+	with := func(f func(*store.NetMission)) store.NetMission {
+		m := base
+		f(&m)
+		return m
+	}
+	tests := []struct {
+		name string
+		to   store.NetMission
+		want string
+	}{
+		{"nothing changed", base, `Mission "Flat tire" updated`},
+		{"escalated", with(func(m *store.NetMission) { m.Priority = TrafficEmergency }), `Mission "Flat tire" priority Routine → Emergency`},
+		{"lowered", with(func(m *store.NetMission) { m.Priority = TrafficWelfare }), `Mission "Flat tire" priority Routine → Welfare`},
+		{"renamed", with(func(m *store.NetMission) { m.Title = "Rider injured" }), `Mission "Flat tire" renamed "Rider injured"`},
+		{"description", with(func(m *store.NetMission) { m.Description = "mile 42" }), `Mission "Flat tire" details edited`},
+		{"location", with(func(m *store.NetMission) { m.Location = "Rest Stop 3" }), `Mission "Flat tire" location Rest Stop 3`},
+		{"location cleared", with(func(m *store.NetMission) { m.Location = "" }), `Mission "Flat tire" location cleared`},
+		{"renamed and escalated", with(func(m *store.NetMission) {
+			m.Title = "Rider injured"
+			m.Priority = TrafficEmergency
+		}), `Mission "Flat tire" renamed "Rider injured"; priority Routine → Emergency`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := missionEditSummary(base, tt.to); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUpdateMissionEditValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		edit    func(*store.NetMission)
+		wantErr bool
+	}{
+		{"rename", func(m *store.NetMission) { m.Title = "Rider injured" }, false},
+		{"escalate", func(m *store.NetMission) { m.Priority = TrafficEmergency }, false},
+		{"every priority", func(m *store.NetMission) { m.Priority = TrafficWelfare }, false},
+		{"empty title", func(m *store.NetMission) { m.Title = "" }, true},
+		{"blank title", func(m *store.NetMission) { m.Title = "   " }, true},
+		{"unknown priority", func(m *store.NetMission) { m.Priority = "urgent" }, true},
+		{"none is a station's traffic, not a priority", func(m *store.NetMission) { m.Priority = TrafficNone }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := newTestManager(t)
+			n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+			mgr.OpenNet(n.ID)
+			m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Flat tire"})
+			ed := *m
+			tt.edit(&ed)
+			_, err := mgr.UpdateMission(ed)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("UpdateMission: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidMission) {
+				t.Fatalf("err = %v, want ErrInvalidMission", err)
+			}
+			if got := missionByID(t, mgr, n.ID, m.ID); got.Title != "Flat tire" || got.Priority != TrafficRoutine {
+				t.Errorf("rejected edit changed the mission: %+v", got)
+			}
+		})
+	}
+}
+
+// A mission stored with a legacy priority word keeps it through an edit
+// that does not touch the priority.
+func TestUpdateMissionKeepsLegacyPriority(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Old", Priority: "high"})
+	ed := *m
+	ed.Title = "Renamed"
+	if _, err := mgr.UpdateMission(ed); err != nil {
+		t.Fatalf("UpdateMission: %v", err)
+	}
+	if got := missionByID(t, mgr, n.ID, m.ID); got.Priority != "high" || got.Title != "Renamed" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestEditMissionTimelineSaysWhatChanged(t *testing.T) {
+	mgr := newTestManager(t)
+	n, _ := mgr.CreateNet(store.Net{Name: "Test Net"})
+	mgr.OpenNet(n.ID)
+	m, _ := mgr.CreateMission(store.NetMission{NetID: n.ID, Title: "Flat tire"})
+	ed := *m
+	ed.Priority = TrafficEmergency
+	if _, err := mgr.UpdateMission(ed); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, e := range mustEvents(t, mgr, n.ID) {
+		if e.Type == "mission_updated" && e.Summary == `Mission "Flat tire" priority Routine → Emergency` {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no escalation line in the timeline: %+v", mustEvents(t, mgr, n.ID))
 	}
 }

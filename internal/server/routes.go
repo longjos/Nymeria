@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -229,7 +230,8 @@ func (s *Server) routes() {
 			r.Delete("/nets/{id}/missions/{mId}/operators/{ciId}", s.handleUnassignMissionOperator)
 			r.Post("/nets/{id}/notes", s.handleAddNetNote)
 			r.Patch("/nets/{id}/notes/{noteId}/pin", s.handleToggleNotePin)
-			r.Post("/nets/{id}/rollcall", s.handleInitiateRollCall)
+			r.Post("/nets/{id}/rollcall", s.handleStartRollCall)
+			r.Post("/nets/{id}/rollcall/close", s.handleCloseRollCall)
 			r.Post("/nets/{id}/rollcall/{ciId}", s.handleRecordRollCallResponse)
 			r.Post("/nets/{id}/checkin/{ciId}/assign", s.handleAssignMission)
 			r.Delete("/nets/{id}/checkin/{ciId}/assign", s.handleUnassignMission)
@@ -2613,13 +2615,57 @@ func (s *Server) handleUpdateMission(w http.ResponseWriter, r *http.Request) {
 	updated.NetID = id
 	updated.AssignedTo = "" // deprecated: never persisted
 
-	m, err := s.netMgr.UpdateMission(updated)
+	res, err := s.netMgr.UpdateMissionWithResult(updated)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		code := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, netcontrol.ErrInvalidMissionStatus), errors.Is(err, netcontrol.ErrInvalidMission):
+			code = http.StatusBadRequest
+		case errors.Is(err, netcontrol.ErrMissionNotFound):
+			code = http.StatusNotFound
+		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return
 	}
 
-	writeJSON(w, http.StatusOK, m)
+	writeJSON(w, http.StatusOK, updateMissionResponse{
+		NetMission:    res.Mission,
+		Released:      res.Released,
+		ReleasedCount: freedCount(res.Released),
+	})
+}
+
+// freedCount is how many of the stations a close took off a mission went
+// back to Available: the "3 stations released" in the client's toast. One
+// still busy on another mission, or Standing by / Missing, is in Released
+// (so the undo can restore it) but was not freed.
+func freedCount(released []netcontrol.ReleasedStation) int {
+	n := 0
+	for _, r := range released {
+		if r.Status == netcontrol.OpAvailable {
+			n++
+		}
+	}
+	return n
+}
+
+// updateMissionResponse is the mission as stored plus the stations a close
+// took off it (empty unless this update closed it), so the client can offer
+// an exact undo, and how many of them went back to Available ("3 stations
+// released").
+type updateMissionResponse struct {
+	store.NetMission
+	Released      []netcontrol.ReleasedStation `json:"released"`
+	ReleasedCount int                          `json:"releasedCount"`
+}
+
+// assignErrorStatus maps an assignment error to its HTTP status: 409 for a
+// closed mission (reopen it first), 400 otherwise.
+func assignErrorStatus(err error) int {
+	if errors.Is(err, netcontrol.ErrMissionClosed) {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
 }
 
 func (s *Server) handleAddNetNote(w http.ResponseWriter, r *http.Request) {
@@ -2700,21 +2746,69 @@ func (s *Server) handleToggleNotePin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func (s *Server) handleInitiateRollCall(w http.ResponseWriter, r *http.Request) {
+// handleStartRollCall is POST /nets/{id}/rollcall (Operator+), body
+// optional {"force": true}: open a roll call that awaits every station on
+// the roster. 200 with the net; 409 {"code":"rollcall_open"} while one is
+// already open, unless forced (the open one is closed first and its misses
+// counted); 409 when the net is not open; 404 unknown net.
+func (s *Server) handleStartRollCall(w http.ResponseWriter, r *http.Request) {
 	if s.netMgr == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "net control not available"})
 		return
 	}
-
 	id := chi.URLParam(r, "id")
-	if err := s.netMgr.InitiateRollCall(id); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	if _, ok := s.netMgr.GetNet(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "net not found"})
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "roll call initiated"})
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+	}
+	n, err := s.netMgr.StartRollCall(id, req.Force)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, n)
+	case errors.Is(err, netcontrol.ErrRollCallOpen):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "A roll call is already open.", "code": "rollcall_open"})
+	case errors.Is(err, netcontrol.ErrNetClosed):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "The net is not open."})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
 }
 
+// handleCloseRollCall is POST /nets/{id}/rollcall/close (Operator+): end
+// the open roll call; every station still awaited counts one miss. 200 with
+// the net; 409 when none is open; 404 unknown net.
+func (s *Server) handleCloseRollCall(w http.ResponseWriter, r *http.Request) {
+	if s.netMgr == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "net control not available"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if _, ok := s.netMgr.GetNet(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "net not found"})
+		return
+	}
+	n, err := s.netMgr.CloseRollCall(id)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, n)
+	case errors.Is(err, netcontrol.ErrNoRollCall):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "No roll call is open.", "code": "no_rollcall"})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+}
+
+// handleRecordRollCallResponse is POST /nets/{id}/rollcall/{ciId}
+// (Operator+): the station answered. 404 for an unknown check-in.
 func (s *Server) handleRecordRollCallResponse(w http.ResponseWriter, r *http.Request) {
 	if s.netMgr == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "net control not available"})
@@ -2724,12 +2818,15 @@ func (s *Server) handleRecordRollCallResponse(w http.ResponseWriter, r *http.Req
 	id := chi.URLParam(r, "id")
 	ciId := chi.URLParam(r, "ciId")
 
-	if err := s.netMgr.RecordRollCallResponse(id, ciId); err != nil {
+	err := s.netMgr.RecordRollCallResponse(id, ciId)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "response recorded"})
+	case errors.Is(err, netcontrol.ErrCheckInNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "check-in not found"})
+	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"status": "response recorded"})
 }
 
 func (s *Server) handleSearchOperators(w http.ResponseWriter, r *http.Request) {
@@ -2756,7 +2853,7 @@ func (s *Server) handleAssignMissionOperator(w http.ResponseWriter, r *http.Requ
 
 	ci, err := s.netMgr.AssignMission(chi.URLParam(r, "id"), chi.URLParam(r, "ciId"), chi.URLParam(r, "mId"))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, assignErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -2799,7 +2896,7 @@ func (s *Server) handleAssignMission(w http.ResponseWriter, r *http.Request) {
 
 	ci, err := s.netMgr.AssignMission(id, ciId, req.MissionID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, assignErrorStatus(err), map[string]string{"error": err.Error()})
 		return
 	}
 

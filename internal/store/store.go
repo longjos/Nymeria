@@ -62,6 +62,19 @@ type Net struct {
 	// after CreateNet or any Load* — the store normalizes ""->"general" on
 	// load, the manager on create.
 	Profile string `json:"profile"`
+
+	// Roll call (internal/netcontrol StartRollCall / CloseRollCall). Nil
+	// started means the net has never had one; a roll call is open while
+	// started is set and closed is nil (RollCallOpen). Each check-in carries
+	// whether it is still awaited (NetCheckIn.RollCallPending) and when it
+	// last answered, so "awaiting" and "missed" are different states.
+	RollCallStartedAt *time.Time `json:"rollCallStartedAt,omitempty"`
+	RollCallClosedAt  *time.Time `json:"rollCallClosedAt,omitempty"`
+}
+
+// RollCallOpen reports whether the net has a roll call in progress.
+func (n Net) RollCallOpen() bool {
+	return n.RollCallStartedAt != nil && n.RollCallClosedAt == nil
 }
 
 // TrackedStation represents a device linked to a checked-in operator.
@@ -89,7 +102,14 @@ type NetCheckIn struct {
 	CheckedInAt     time.Time        `json:"checkedInAt"`
 	CheckedOutAt    *time.Time       `json:"checkedOutAt,omitempty"`
 	LastHeard       time.Time        `json:"lastHeard"`
-	MissedRollCalls int              `json:"missedRollCalls"`
+	// MissedRollCalls counts completed roll calls this station did not
+	// answer (consecutive; an answer resets it). A roll call in progress
+	// never counts: that is RollCallPending.
+	MissedRollCalls int `json:"missedRollCalls"`
+	// RollCallPending: the open roll call is still waiting on this station.
+	RollCallPending bool `json:"rollCallPending"`
+	// RollCallAnsweredAt: when the station last answered a roll call.
+	RollCallAnsweredAt *time.Time `json:"rollCallAnsweredAt,omitempty"`
 }
 
 // NetMission represents a task assigned during a net.
@@ -108,6 +128,16 @@ type NetMission struct {
 	Lon         *float64   `json:"lon,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	// WorkedBy is the callsigns that were on the mission when it closed
+	// (Done or Cancelled). Closing releases the stations, so this is the
+	// record of who handled it. Server-owned; never nil.
+	WorkedBy []string `json:"workedBy"`
+	// UnassignedSince is when the mission last had no station on it: set on
+	// create, cleared by the first station, stamped again when the last one
+	// leaves or the mission reopens, nil while closed. The "waiting" clock
+	// and the late thresholds count from it. Server-owned; nil on rows from
+	// before schema v35 (the client then counts from createdAt).
+	UnassignedSince *time.Time `json:"unassignedSince,omitempty"`
 }
 
 // NetNote represents a note attached to a net or check-in.

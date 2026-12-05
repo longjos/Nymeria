@@ -1,7 +1,7 @@
 import type {
 	Station, Message, Conversation, Bulletin, HealthResponse, TransportStatus,
 	SessionUser, PublicUser, ConfigResponse, SetupData, Annotation, ActivityResponse,
-	Net, NetCheckIn, NetMission, NetNote, NetEvent, NetSummary, TacticalAlias, CreateMissionResponse,
+	Net, NetCheckIn, NetMission, NetNote, NetEvent, NetSummary, TacticalAlias, CreateMissionResponse, UpdateMissionResponse,
 	AnnotationTemplate, Operation, ICS309Report, TileCacheStatus,
 	WeatherReading, WeatherConfig, TelemetryReading, TelemetryReadingsResponse,
 	SettingsResponse, SettingsUpdateResponse, SerialPortsResponse, KissTncsResponse,
@@ -252,12 +252,15 @@ export const api = {
 	/** Check a checked-out station back in (a new check-in keeping its tactical call). */
 	reCheckIn: (netId: string, ciId: string) => post<NetCheckIn>(`/nets/${netId}/checkin/${ciId}/recheckin`, {}),
 	createMission: (netId: string, data: Partial<NetMission>) => post<CreateMissionResponse>(`/nets/${netId}/missions`, data),
-	updateMission: (netId: string, mId: string, data: Partial<NetMission>) => put<NetMission>(`/nets/${netId}/missions/${mId}`, data),
+	updateMission: (netId: string, mId: string, data: Omit<Partial<NetMission>, 'lat' | 'lon'> & { lat?: number | null; lon?: number | null }) => put<UpdateMissionResponse>(`/nets/${netId}/missions/${mId}`, data),
 	addNetNote: (netId: string, data: { checkInId?: string; missionId?: string; content: string; category?: string; severity?: string }) => post<NetNote>(`/nets/${netId}/notes`, data),
 	netEvents: (netId: string) => get<NetEvent[]>(`/nets/${netId}/events`),
 	netNotes: (netId: string) => get<NetNote[]>(`/nets/${netId}/notes`),
 	toggleNotePin: (netId: string, noteId: string) => patch<NetNote>(`/nets/${netId}/notes/${noteId}/pin`),
-	initiateRollCall: (netId: string) => post<{ status: string }>(`/nets/${netId}/rollcall`, {}),
+	/** Open a roll call. 409 (ApiError body.code 'rollcall_open') while one is open, unless `force`. */
+	startRollCall: (netId: string, force = false) => post<Net>(`/nets/${netId}/rollcall`, { force }),
+	/** Close the open roll call; stations still awaited count one miss. */
+	closeRollCall: (netId: string) => post<Net>(`/nets/${netId}/rollcall/close`, {}),
 	recordRollCallResponse: (netId: string, ciId: string) => post<{ status: string }>(`/nets/${netId}/rollcall/${ciId}`, {}),
 	searchOperators: (q: string) => get<Station[]>(`/nets/search?q=${encodeURIComponent(q)}`),
 	assignMission: (netId: string, ciId: string, missionId: string) =>

@@ -17,7 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentSchemaVersion = 32
+const currentSchemaVersion = 35
 
 // SQLiteStore implements Store using modernc.org/sqlite.
 type SQLiteStore struct {
@@ -266,6 +266,24 @@ func (s *SQLiteStore) migrate() error {
 	if version < 32 {
 		if err := s.migrateV32(); err != nil {
 			return fmt.Errorf("migrate v32: %w", err)
+		}
+	}
+
+	if version < 33 {
+		if err := s.migrateV33(); err != nil {
+			return fmt.Errorf("migrate v33: %w", err)
+		}
+	}
+
+	if version < 34 {
+		if err := s.migrateV34(); err != nil {
+			return fmt.Errorf("migrate v34: %w", err)
+		}
+	}
+
+	if version < 35 {
+		if err := s.migrateV35(); err != nil {
+			return fmt.Errorf("migrate v35: %w", err)
 		}
 	}
 
@@ -1036,6 +1054,26 @@ func parseTime(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unrecognized time format: %s", s)
 }
 
+// parseNullTimePtr is parseTime for a nullable column: nil for NULL.
+func parseNullTimePtr(s sql.NullString) (*time.Time, error) {
+	if !s.Valid || s.String == "" {
+		return nil, nil
+	}
+	t, err := parseTime(s.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// utcOrNil is the write side of parseNullTimePtr: NULL for nil.
+func utcOrNil(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC()
+}
+
 func (s *SQLiteStore) migrateV3() error {
 	ddl := `
 CREATE TABLE IF NOT EXISTS nets (
@@ -1169,13 +1207,14 @@ func (s *SQLiteStore) SaveNet(n Net) error {
 	_, err := s.db.Exec(`
 		INSERT OR REPLACE INTO nets
 			(id, name, type, frequency, ncs_callsign, ncs_user_id, status, opened_at, closed_at, notes, mission_brief, ops_view_lat, ops_view_lon, ops_view_zoom, pinned_stations,
-			 wx_buffer_miles, wx_extra_zones, wx_mute_advisories, wx_interrupt_custom, wx_interrupt_events, profile)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 wx_buffer_miles, wx_extra_zones, wx_mute_advisories, wx_interrupt_custom, wx_interrupt_events, profile,
+			 roll_call_started_at, roll_call_closed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		n.ID, n.Name, n.Type, n.Frequency, n.NCSCallsign, n.NCSUserID,
 		n.Status, openedAt, closedAt, n.Notes, n.MissionBrief,
 		n.OpsViewLat, n.OpsViewLon, n.OpsViewZoom, pinnedJSON,
 		n.WxBufferMiles, wxExtraZonesJSON, n.WxMuteAdvisories, n.WxInterruptCustom, wxInterruptEventsJSON,
-		profile,
+		profile, utcOrNil(n.RollCallStartedAt), utcOrNil(n.RollCallClosedAt),
 	)
 	if err != nil {
 		return fmt.Errorf("save net: %w", err)
@@ -1185,7 +1224,7 @@ func (s *SQLiteStore) SaveNet(n Net) error {
 
 func (s *SQLiteStore) LoadNet(id string) (*Net, error) {
 	var n Net
-	var openedAt, closedAt sql.NullString
+	var openedAt, closedAt, rcStarted, rcClosed sql.NullString
 	var opsLat, opsLon, opsZoom sql.NullFloat64
 	var pinnedJSON, wxExtraZonesJSON, wxInterruptEventsJSON string
 
@@ -1194,13 +1233,13 @@ func (s *SQLiteStore) LoadNet(id string) (*Net, error) {
 		       status, opened_at, closed_at, notes, mission_brief,
 		       ops_view_lat, ops_view_lon, ops_view_zoom, pinned_stations,
 		       wx_buffer_miles, wx_extra_zones, wx_mute_advisories, wx_interrupt_custom, wx_interrupt_events,
-		       profile
+		       profile, roll_call_started_at, roll_call_closed_at
 		FROM nets WHERE id = ?`, id).Scan(
 		&n.ID, &n.Name, &n.Type, &n.Frequency, &n.NCSCallsign, &n.NCSUserID,
 		&n.Status, &openedAt, &closedAt, &n.Notes, &n.MissionBrief,
 		&opsLat, &opsLon, &opsZoom, &pinnedJSON,
 		&n.WxBufferMiles, &wxExtraZonesJSON, &n.WxMuteAdvisories, &n.WxInterruptCustom, &wxInterruptEventsJSON,
-		&n.Profile,
+		&n.Profile, &rcStarted, &rcClosed,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -1225,6 +1264,12 @@ func (s *SQLiteStore) LoadNet(id string) (*Net, error) {
 			return nil, fmt.Errorf("parse closed_at: %w", err)
 		}
 		n.ClosedAt = &t
+	}
+	if n.RollCallStartedAt, err = parseNullTimePtr(rcStarted); err != nil {
+		return nil, fmt.Errorf("parse roll_call_started_at: %w", err)
+	}
+	if n.RollCallClosedAt, err = parseNullTimePtr(rcClosed); err != nil {
+		return nil, fmt.Errorf("parse roll_call_closed_at: %w", err)
 	}
 	if opsLat.Valid {
 		n.OpsViewLat = &opsLat.Float64
@@ -1258,7 +1303,7 @@ func (s *SQLiteStore) LoadNets() ([]Net, error) {
 		       status, opened_at, closed_at, notes, mission_brief,
 		       ops_view_lat, ops_view_lon, ops_view_zoom, pinned_stations,
 		       wx_buffer_miles, wx_extra_zones, wx_mute_advisories, wx_interrupt_custom, wx_interrupt_events,
-		       profile
+		       profile, roll_call_started_at, roll_call_closed_at
 		FROM nets ORDER BY rowid ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("query nets: %w", err)
@@ -1268,7 +1313,7 @@ func (s *SQLiteStore) LoadNets() ([]Net, error) {
 	var nets []Net
 	for rows.Next() {
 		var n Net
-		var openedAt, closedAt sql.NullString
+		var openedAt, closedAt, rcStarted, rcClosed sql.NullString
 		var opsLat, opsLon, opsZoom sql.NullFloat64
 		var pinnedJSON, wxExtraZonesJSON, wxInterruptEventsJSON string
 
@@ -1277,7 +1322,7 @@ func (s *SQLiteStore) LoadNets() ([]Net, error) {
 			&n.Status, &openedAt, &closedAt, &n.Notes, &n.MissionBrief,
 			&opsLat, &opsLon, &opsZoom, &pinnedJSON,
 			&n.WxBufferMiles, &wxExtraZonesJSON, &n.WxMuteAdvisories, &n.WxInterruptCustom, &wxInterruptEventsJSON,
-			&n.Profile,
+			&n.Profile, &rcStarted, &rcClosed,
 		); err != nil {
 			return nil, fmt.Errorf("scan net: %w", err)
 		}
@@ -1298,6 +1343,12 @@ func (s *SQLiteStore) LoadNets() ([]Net, error) {
 				return nil, fmt.Errorf("parse closed_at: %w", err)
 			}
 			n.ClosedAt = &t
+		}
+		if n.RollCallStartedAt, err = parseNullTimePtr(rcStarted); err != nil {
+			return nil, fmt.Errorf("parse roll_call_started_at: %w", err)
+		}
+		if n.RollCallClosedAt, err = parseNullTimePtr(rcClosed); err != nil {
+			return nil, fmt.Errorf("parse roll_call_closed_at: %w", err)
 		}
 		if opsLat.Valid {
 			n.OpsViewLat = &opsLat.Float64
@@ -1577,12 +1628,14 @@ func (s *SQLiteStore) SaveNetCheckIn(ci NetCheckIn) error {
 		INSERT OR REPLACE INTO net_check_ins
 			(id, net_id, callsign, tactical_call, operator_name, status, traffic,
 			 source, category, location, lat, lon,
-			 mission_ids, tracked_stations, checked_in_at, checked_out_at, last_heard, missed_roll_calls)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 mission_ids, tracked_stations, checked_in_at, checked_out_at, last_heard, missed_roll_calls,
+			 roll_call_pending, roll_call_answered_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ci.ID, ci.NetID, ci.Callsign, ci.TacticalCall, ci.OperatorName,
 		ci.Status, ci.Traffic, source, category, ci.Location,
 		lat, lon,
 		missionIDsJSON, trackedJSON, ci.CheckedInAt.UTC(), checkedOutAt, ci.LastHeard.UTC(), ci.MissedRollCalls,
+		ci.RollCallPending, utcOrNil(ci.RollCallAnsweredAt),
 	)
 	if err != nil {
 		return fmt.Errorf("save net check-in: %w", err)
@@ -1594,7 +1647,8 @@ func (s *SQLiteStore) LoadNetCheckIns(netID string) ([]NetCheckIn, error) {
 	rows, err := s.db.Query(`
 		SELECT id, net_id, callsign, tactical_call, operator_name, status, traffic,
 		       source, category, location, lat, lon,
-		       mission_ids, tracked_stations, checked_in_at, checked_out_at, last_heard, missed_roll_calls
+		       mission_ids, tracked_stations, checked_in_at, checked_out_at, last_heard, missed_roll_calls,
+		       roll_call_pending, roll_call_answered_at
 		FROM net_check_ins WHERE net_id = ? ORDER BY checked_in_at ASC`, netID)
 	if err != nil {
 		return nil, fmt.Errorf("query net check-ins: %w", err)
@@ -1606,7 +1660,7 @@ func (s *SQLiteStore) LoadNetCheckIns(netID string) ([]NetCheckIn, error) {
 		var ci NetCheckIn
 		var lat, lon sql.NullFloat64
 		var checkedInAt, lastHeard string
-		var checkedOutAt sql.NullString
+		var checkedOutAt, rcAnswered sql.NullString
 		var trackedJSON, missionIDsJSON string
 
 		if err := rows.Scan(
@@ -1614,8 +1668,12 @@ func (s *SQLiteStore) LoadNetCheckIns(netID string) ([]NetCheckIn, error) {
 			&ci.Status, &ci.Traffic, &ci.Source, &ci.Category, &ci.Location,
 			&lat, &lon,
 			&missionIDsJSON, &trackedJSON, &checkedInAt, &checkedOutAt, &lastHeard, &ci.MissedRollCalls,
+			&ci.RollCallPending, &rcAnswered,
 		); err != nil {
 			return nil, fmt.Errorf("scan net check-in: %w", err)
+		}
+		if ci.RollCallAnsweredAt, err = parseNullTimePtr(rcAnswered); err != nil {
+			return nil, fmt.Errorf("parse roll_call_answered_at: %w", err)
 		}
 
 		// Unmarshal mission IDs JSON.
@@ -1674,6 +1732,10 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 	if m.CompletedAt != nil {
 		completedAt = m.CompletedAt.UTC()
 	}
+	var unassignedSince interface{}
+	if m.UnassignedSince != nil {
+		unassignedSince = m.UnassignedSince.UTC()
+	}
 
 	var lat, lon sql.NullFloat64
 	if m.Lat != nil {
@@ -1683,12 +1745,21 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 		lon = sql.NullFloat64{Float64: *m.Lon, Valid: true}
 	}
 
-	_, err := s.db.Exec(`
+	workedBy := m.WorkedBy
+	if workedBy == nil {
+		workedBy = []string{}
+	}
+	wb, err := json.Marshal(workedBy)
+	if err != nil {
+		return fmt.Errorf("marshal worked_by: %w", err)
+	}
+
+	_, err = s.db.Exec(`
 		INSERT OR REPLACE INTO net_missions
-			(id, net_id, title, description, priority, status, assigned_to, location, lat, lon, created_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, net_id, title, description, priority, status, assigned_to, location, lat, lon, created_at, completed_at, worked_by, unassigned_since)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.NetID, m.Title, m.Description, m.Priority,
-		m.Status, "", m.Location, lat, lon, m.CreatedAt.UTC(), completedAt,
+		m.Status, "", m.Location, lat, lon, m.CreatedAt.UTC(), completedAt, string(wb), unassignedSince,
 	)
 	if err != nil {
 		return fmt.Errorf("save net mission: %w", err)
@@ -1699,7 +1770,7 @@ func (s *SQLiteStore) SaveNetMission(m NetMission) error {
 func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 	rows, err := s.db.Query(`
 		SELECT id, net_id, title, description, priority, status,
-		       location, lat, lon, created_at, completed_at
+		       location, lat, lon, created_at, completed_at, worked_by, unassigned_since
 		FROM net_missions WHERE net_id = ? ORDER BY created_at ASC`, netID)
 	if err != nil {
 		return nil, fmt.Errorf("query net missions: %w", err)
@@ -1710,14 +1781,24 @@ func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 	for rows.Next() {
 		var m NetMission
 		var createdAt string
-		var completedAt sql.NullString
+		var completedAt, unassignedSince sql.NullString
 		var lat, lon sql.NullFloat64
+		var workedBy string
 
 		if err := rows.Scan(
 			&m.ID, &m.NetID, &m.Title, &m.Description, &m.Priority,
-			&m.Status, &m.Location, &lat, &lon, &createdAt, &completedAt,
+			&m.Status, &m.Location, &lat, &lon, &createdAt, &completedAt, &workedBy, &unassignedSince,
 		); err != nil {
 			return nil, fmt.Errorf("scan net mission: %w", err)
+		}
+		m.WorkedBy = []string{}
+		if workedBy != "" {
+			if err := json.Unmarshal([]byte(workedBy), &m.WorkedBy); err != nil {
+				return nil, fmt.Errorf("unmarshal net mission worked_by: %w", err)
+			}
+			if m.WorkedBy == nil {
+				m.WorkedBy = []string{}
+			}
 		}
 		if lat.Valid {
 			m.Lat = &lat.Float64
@@ -1736,6 +1817,13 @@ func (s *SQLiteStore) LoadNetMissions(netID string) ([]NetMission, error) {
 				return nil, fmt.Errorf("parse completed_at: %w", err)
 			}
 			m.CompletedAt = &t
+		}
+		if unassignedSince.Valid {
+			t, err := parseTime(unassignedSince.String)
+			if err != nil {
+				return nil, fmt.Errorf("parse unassigned_since: %w", err)
+			}
+			m.UnassignedSince = &t
 		}
 
 		missions = append(missions, m)
@@ -5181,6 +5269,143 @@ func (s *SQLiteStore) migrateV32() error {
 	}
 	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 32); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV33 makes a roll call a pending state: the net records when its
+// roll call started and closed, and each check-in whether it is still
+// awaited and when it last answered.
+func (s *SQLiteStore) migrateV33() error {
+	// Narrow upgrade fixtures may lack either table; skip what is absent,
+	// as migrateV25 does for nets.
+	for _, alt := range []struct{ table, stmt string }{
+		{"nets", "ALTER TABLE nets ADD COLUMN roll_call_started_at DATETIME"},
+		{"nets", "ALTER TABLE nets ADD COLUMN roll_call_closed_at DATETIME"},
+		{"net_check_ins", "ALTER TABLE net_check_ins ADD COLUMN roll_call_pending INTEGER NOT NULL DEFAULT 0"},
+		{"net_check_ins", "ALTER TABLE net_check_ins ADD COLUMN roll_call_answered_at DATETIME"},
+	} {
+		var present int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, alt.table).Scan(&present); err != nil {
+			return fmt.Errorf("migrate v33 check %s table: %w", alt.table, err)
+		}
+		if present == 0 {
+			continue
+		}
+		if _, err := s.db.Exec(alt.stmt); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("migrate v33: %w", err)
+		}
+	}
+	// Before v33 starting a roll call counted an instant miss for every
+	// station, so those counts are not completed misses: kept, one real
+	// miss after the upgrade would reach the Missing threshold. Reset them
+	// for every net with no roll call recorded under the new model. A net's
+	// roll_call_started_at is never cleared once set, so a rerun leaves
+	// new-model counts alone. Statuses are not touched.
+	// Narrow upgrade fixtures may lack the tables or the column.
+	var cols int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM pragma_table_info('net_check_ins') WHERE name = 'missed_roll_calls') +
+		(SELECT COUNT(*) FROM pragma_table_info('nets') WHERE name = 'roll_call_started_at')`).Scan(&cols); err != nil {
+		return fmt.Errorf("migrate v33 check columns: %w", err)
+	}
+	if cols == 2 {
+		if _, err := s.db.Exec(`UPDATE net_check_ins SET missed_roll_calls = 0
+			WHERE missed_roll_calls <> 0
+			  AND net_id IN (SELECT id FROM nets WHERE roll_call_started_at IS NULL)`); err != nil {
+			return fmt.Errorf("migrate v33 reset legacy missed roll calls: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 33); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV34 lets a closed mission remember who worked it: the callsigns
+// on the mission when it was marked Done or Cancelled, kept after closing
+// releases them (a JSON string list, '[]' for every existing row).
+func (s *SQLiteStore) migrateV34() error {
+	var present int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='net_missions'`).Scan(&present); err != nil {
+		return fmt.Errorf("migrate v34 check net_missions table: %w", err)
+	}
+	if present > 0 {
+		if _, err := s.db.Exec(`ALTER TABLE net_missions ADD COLUMN worked_by TEXT NOT NULL DEFAULT '[]'`); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("migrate v34: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 34); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV35 records when a mission last had no station on it, so "waiting"
+// and late count from losing its last station or reopening, not from
+// creation. Existing rows get NULL; the client counts those from createdAt.
+// It also reconciles legacy open/active statuses with the stations on each
+// mission (reconcileLegacyMissionStatus), as the lifecycle is now automatic.
+func (s *SQLiteStore) migrateV35() error {
+	var present int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='net_missions'`).Scan(&present); err != nil {
+		return fmt.Errorf("migrate v35 check net_missions table: %w", err)
+	}
+	if present > 0 {
+		if _, err := s.db.Exec(`ALTER TABLE net_missions ADD COLUMN unassigned_since DATETIME`); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("migrate v35: %w", err)
+		}
+		if err := s.reconcileLegacyMissionStatus(); err != nil {
+			return fmt.Errorf("migrate v35: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("clear schema version: %w", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_version (version) VALUES (?)`, 35); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// reconcileLegacyMissionStatus brings missions written before the automatic
+// lifecycle into line with it, once, at the v35 upgrade: before then status
+// was set by hand, so an Open mission could have units on scene and an In
+// progress one nobody on it. An open mission with a live (checked-in, not
+// released) station in its net carrying it becomes active; an active one
+// with none becomes open. Closed missions (complete, cancelled) are left as
+// they are. Narrow upgrade fixtures may lack a mission status (nothing to
+// reconcile) or the check-in columns (nothing is carried, so only the
+// active → open half applies).
+func (s *SQLiteStore) reconcileLegacyMissionStatus() error {
+	var hasStatus, ciCols int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM pragma_table_info('net_missions') WHERE name = 'status'),
+		(SELECT COUNT(*) FROM pragma_table_info('net_check_ins') WHERE name IN ('net_id', 'status', 'mission_ids'))`).
+		Scan(&hasStatus, &ciCols); err != nil {
+		return fmt.Errorf("check mission columns: %w", err)
+	}
+	if hasStatus == 0 {
+		return nil
+	}
+	crewed := `0`
+	if ciCols == 3 {
+		crewed = `EXISTS (
+			SELECT 1 FROM net_check_ins c,
+			     json_each(CASE WHEN json_valid(c.mission_ids) THEN c.mission_ids ELSE '[]' END) j
+			WHERE c.net_id = net_missions.net_id
+			  AND c.status <> 'released'
+			  AND j.value = net_missions.id)`
+	}
+	if _, err := s.db.Exec(`UPDATE net_missions SET status = CASE WHEN ` + crewed + ` THEN 'active' ELSE 'open' END
+		WHERE status IN ('open', 'active')`); err != nil {
+		return fmt.Errorf("reconcile legacy mission status: %w", err)
 	}
 	return nil
 }

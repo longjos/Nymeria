@@ -279,6 +279,14 @@ export function geocodeLocationLabel(code: string, nearestPlace?: string): strin
 	return nearestPlace ? `${code} · near ${nearestPlace}` : code;
 }
 
+/** The "near X" part of a stored '<CODE> · near X' label, or null (w3wSuffix's twin). */
+export function geocodeNearSuffix(location: string): string | null {
+	const marker = ' · near ';
+	const idx = location.indexOf(marker);
+	if (idx === -1) return null;
+	return location.slice(idx + marker.length).trim() || null;
+}
+
 /** Pull a stored geocode label back apart, or null for anything else. */
 export function extractGeocode(
 	location: string

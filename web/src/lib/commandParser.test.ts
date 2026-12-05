@@ -305,60 +305,51 @@ describe('parseCommand', () => {
 
 // --- getModeIndicator ---
 
-describe('getModeIndicator', () => {
-	it('check-in with no details', () => {
-		expect(getModeIndicator({ type: 'checkin', callsign: 'X', traffic: '', category: '' }))
-			.toBe('[CHECK IN]');
+describe('getModeIndicator: plain words, and honest about what Enter does', () => {
+	const ci = (traffic = '', category = '') => ({ type: 'checkin' as const, callsign: 'KD7BBC', traffic, category });
+
+	it.each([
+		[ci(), 'Check in'],
+		[ci('routine'), 'Check in · Routine'],
+		[ci('emergency', 'medical'), 'Check in · Emergency · Medical'],
+		[ci('', 'command'), 'Check in · Command'],
+		[ci('', 'sag'), 'Check in · SAG']
+	] as const)('%o → %s', (parsed, want) => {
+		expect(getModeIndicator(parsed)).toBe(want);
 	});
 
-	it('check-in with traffic', () => {
-		expect(getModeIndicator({ type: 'checkin', callsign: 'X', traffic: 'routine', category: '' }))
-			.toBe('[CHECK IN · routine]');
+	it('reads "Find" when the station is already checked in (Enter jumps to its row)', () => {
+		expect(getModeIndicator(ci(), ['KD7BBC'])).toBe('Find');
+		expect(getModeIndicator(ci('routine'), ['kd7bbc'])).toBe('Find');
+		expect(getModeIndicator(ci(), ['W4CMD'])).toBe('Check in');
 	});
 
-	it('check-in with traffic + category', () => {
-		expect(getModeIndicator({ type: 'checkin', callsign: 'X', traffic: 'emergency', category: 'medical' }))
-			.toBe('[CHECK IN · emergency · medical]');
+	it('uses the roster status word', () => {
+		expect(getModeIndicator({ type: 'status', callsign: 'X', status: 'assigned' })).toBe('Status → Assigned');
+		expect(getModeIndicator({ type: 'status', callsign: 'X', status: 'brb' })).toBe('Status → Standing by');
 	});
 
-	it('check-in with category only', () => {
-		expect(getModeIndicator({ type: 'checkin', callsign: 'X', traffic: '', category: 'command' }))
-			.toBe('[CHECK IN · command]');
+	it.each([
+		[{ type: 'checkout', callsign: 'X' }, 'Check out'],
+		[{ type: 'note', callsign: 'X', text: 'foo' }, 'Note'],
+		[{ type: 'mission_create', title: 'Foo' }, 'New mission'],
+		[{ type: 'mission_assign', callsign: 'X', missionTitle: 'Foo' }, 'Assign mission'],
+		[{ type: 'location', callsign: 'X' }, 'Location'],
+		[{ type: 'checkpoint_passage', checkpointRef: '3', label: 'lead' }, 'CP3 → lead'],
+		[{ type: 'lead_passage', checkpointRef: '3' }, 'Lead → CP3'],
+		[{ type: 'sweep_passage', checkpointRef: '3' }, 'Sweep → CP3'],
+		[{ type: 'sag', rest: '' }, 'SAG'],
+		[{ type: 'incident', rest: '' }, 'Incident'],
+		[{ type: 'close', rest: '' }, 'Close'],
+		[{ type: 'unknown', raw: 'x' }, '']
+	] as const)('%o → %s', (parsed, want) => {
+		expect(getModeIndicator(parsed as ParsedCommand)).toBe(want);
 	});
 
-	it('status change', () => {
-		expect(getModeIndicator({ type: 'status', callsign: 'X', status: 'assigned' }))
-			.toBe('[STATUS → assigned]');
-	});
-
-	it('checkout', () => {
-		expect(getModeIndicator({ type: 'checkout', callsign: 'X' }))
-			.toBe('[CHECKOUT]');
-	});
-
-	it('note', () => {
-		expect(getModeIndicator({ type: 'note', callsign: 'X', text: 'foo' }))
-			.toBe('[NOTE]');
-	});
-
-	it('mission create', () => {
-		expect(getModeIndicator({ type: 'mission_create', title: 'Foo' }))
-			.toBe('[NEW MISSION]');
-	});
-
-	it('mission assign', () => {
-		expect(getModeIndicator({ type: 'mission_assign', callsign: 'X', missionTitle: 'Foo' }))
-			.toBe('[ASSIGN MISSION]');
-	});
-
-	it('location', () => {
-		expect(getModeIndicator({ type: 'location', callsign: 'X' }))
-			.toBe('[LOCATION]');
-	});
-
-	it('unknown returns empty string', () => {
-		expect(getModeIndicator({ type: 'unknown', raw: 'x' }))
-			.toBe('');
+	it('never shows brackets or all caps', () => {
+		for (const p of [ci(), ci('priority', 'marshal'), { type: 'checkout' as const, callsign: 'X' }]) {
+			expect(getModeIndicator(p)).not.toMatch(/[[\]]|[A-Z]{4,}/);
+		}
 	});
 });
 
@@ -550,7 +541,7 @@ describe('parseCommand: call', () => {
 	});
 
 	it('shows the intent', () => {
-		expect(getModeIndicator({ type: 'call', target: 'SAG 2' })).toBe('[CALL → SAG 2]');
+		expect(getModeIndicator({ type: 'call', target: 'SAG 2' })).toBe('Call → SAG 2');
 	});
 
 	it('suggests call after a callsign and as a first word', () => {

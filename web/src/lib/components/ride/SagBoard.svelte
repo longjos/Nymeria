@@ -34,6 +34,8 @@
 	let composerEditing = $state<SAGRequest | null>(null);
 	let composerReason = $state('');
 	let composerFocus = $state<'pickupMile' | null>(null);
+	/** The seed sender's close callback (the Missions ride hint), if any. */
+	let composerOnDone: ((saved: boolean) => void) | null = null;
 
 	// Command palette handoff (NetControlPanel's `case 'sag':`).
 	$effect(() => {
@@ -41,6 +43,7 @@
 		if (seed) {
 			composerEditing = null;
 			composerReason = seed.reason ?? '';
+			composerOnDone = seed.onDone ?? null;
 			composerOpen = true;
 			sagComposerSeed.set(null);
 		}
@@ -57,6 +60,7 @@
 		composerEditing = req;
 		composerReason = '';
 		composerFocus = seed.focusField ?? null;
+		composerOnDone = null;
 		composerOpen = true;
 	});
 
@@ -64,12 +68,14 @@
 		composerEditing = null;
 		composerReason = '';
 		composerFocus = null;
+		composerOnDone = null;
 		composerOpen = true;
 	}
 
 	function openEdit(r: SAGRequest): void {
 		composerEditing = r;
 		composerFocus = null;
+		composerOnDone = null;
 		composerOpen = true;
 	}
 
@@ -836,7 +842,12 @@
 		editing={composerEditing}
 		initialReason={composerReason}
 		focusField={composerFocus}
-		onClose={() => (composerOpen = false)}
+		onClose={(saved) => {
+			composerOpen = false;
+			const done = composerOnDone;
+			composerOnDone = null;
+			done?.(!!saved);
+		}}
 	/>
 {/if}
 

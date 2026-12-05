@@ -6,7 +6,8 @@ import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/env';
 import { api } from '#lib/api.js';
 import { wsClient } from './stations';
-import { activeNet, checkIns } from './netcontrol';
+import { activeNet, checkIns, attentionItems } from './netcontrol';
+import { mergeAttention } from '#lib/rosterOrder.js';
 import type { AttentionItem } from './netcontrol';
 import { currentUser, canAdmin } from './session';
 import { showToast, announce } from './toast';
@@ -179,6 +180,14 @@ export const wxWeatherAttentionItems = derived([checkIns, wxInAreaAlerts], ([$ci
 	}
 	return items;
 });
+
+/**
+ * The net's ONE "Needs attention" list: roster reasons plus weather, one item
+ * per station (lib/rosterOrder.ts mergeAttention). SitBoard lists it and the
+ * metrics bar's Attention count and filter read it, so they always agree.
+ * Lives here, not in netcontrol.ts, for the cyclic-import reason above.
+ */
+export const netAttentionItems = derived([attentionItems, wxWeatherAttentionItems], ([$a, $w]) => mergeAttention($a, $w));
 
 function isAckedNow(a: WxAlert): boolean {
 	return get(wxAcked).has(a.id) || !!a.ackedForNet;

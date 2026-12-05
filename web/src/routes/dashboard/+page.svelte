@@ -3,6 +3,7 @@
 	import { browser } from '$app/env';
 	import { page } from '$app/state';
 	import { api, loadSavedToken, setAuthToken } from '#lib/api.js';
+	import { isMissionClosed } from '#lib/missionMeta.js';
 	import { WSClient } from '#lib/ws.js';
 	import {
 		initSession, isLoggedIn, isPending, isDenied, isApproved,
@@ -24,6 +25,7 @@
 		tailgateClock, tgNow, phoneClock
 	} from '#lib/stores/tailgate.js';
 	import { buildPhoneBook, emptyPhoneBook, phoneCounts } from '#lib/tailgate/chip.js';
+	import { ageClock } from '#lib/stores/clock.js';
 
 	// --- Local state (not shared with main app stores) ---
 	let sessionReady = $state(false);
@@ -44,8 +46,10 @@
 	// reports, and the ride phase — the same inputs the main app's rail uses.
 	let courseState = $state<CourseState | null>(null);
 	let ridePhase = $state<RidePhaseID | null>(null);
-	/** Ages on the rail ("sweep 22m") tick without a data change. */
-	let nowMs = $state(Date.now());
+	/** Ages on the rail ("sweep 22m") tick without a data change. The shared
+	 * ageClock, so the rail and ResourceSummary's stale count agree and both
+	 * pause while the tab is hidden. */
+	let nowMs = $derived($ageClock);
 
 	let ws: WSClient | null = null;
 
@@ -68,7 +72,7 @@
 	let activeOps = $derived(checkIns.filter(ci => ci.status !== 'released'));
 	let opsWithPosition = $derived(activeOps.filter(ci => ci.lat != null && ci.lon != null));
 	let activeMissions = $derived(
-		missions.filter(m => m.status !== 'complete')
+		missions.filter(m => !isMissionClosed(m.status))
 			.sort((a, b) => {
 				const prio: Record<string, number> = { emergency: 0, priority: 1, welfare: 2, routine: 3 };
 				return (prio[a.priority] ?? 3) - (prio[b.priority] ?? 3);
@@ -118,10 +122,7 @@
 			sessionReady = true;
 		})();
 
-		const tick = setInterval(() => (nowMs = Date.now()), 15_000);
-
 		return () => {
-			clearInterval(tick);
 			ws?.disconnect();
 			ws = null;
 		};
