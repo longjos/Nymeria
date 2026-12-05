@@ -153,3 +153,24 @@ export function stationIdentity(ci: { callsign: string; tacticalCall?: string | 
 export function noteSeverityTextVar(severity: string | null | undefined): string {
 	return severity === 'urgent' || severity === 'priority' ? '--color-warning' : '--color-text-muted';
 }
+
+const NOTE_CATEGORY_NAMES: Record<string, string> = {
+	general: 'General',
+	medical: 'Medical',
+	logistical: 'Logistics',
+	tactical: 'Tactical',
+	weather: 'Weather',
+	resource: 'Resource',
+	hazard: 'Hazard',
+	comms: 'Comms'
+};
+
+/**
+ * A note's category as a word, on the note tags in a roster or mission row
+ * and in the note composer (missions review M10): "Logistics", not "Log",
+ * which reads as a log entry beside the Log note button.
+ */
+export function noteCategoryName(category: string | null | undefined): string {
+	if (!category) return 'General';
+	return Object.hasOwn(NOTE_CATEGORY_NAMES, category) ? NOTE_CATEGORY_NAMES[category] : category;
+}

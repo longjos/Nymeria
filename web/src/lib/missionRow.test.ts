@@ -36,7 +36,9 @@ import {
 	missionEditPatch,
 	resolveEditedLocation,
 	type EditPlace,
-	missionDraftExtras
+	missionDraftExtras,
+	missionTabCount,
+	liveMissionsByNeed
 } from './missionRow';
 import { checkInsByMission } from './missionMeta';
 import { GROUP_OPEN_STORAGE_KEY } from './rosterGroups';
@@ -787,5 +789,73 @@ describe('missionDraftExtras (M20: what More holds beyond the title)', () => {
 		['all of it', { priority: 'welfare', location: 'x', description: 'y', assignees: 1, links: 2 }, 6]
 	])('%s', (_, d, n) => {
 		expect(missionDraftExtras(d)).toBe(n);
+	});
+});
+
+describe('missionTabCount (M3: the Missions tab counts what is waiting for a station)', () => {
+	const counts = new Map([['w', 1], ['w-emerg', 2]]);
+	const count = (id: string) => counts.get(id) ?? 0;
+	const tab = (ms: NetMission[], now = NOW) => missionTabCount(ms, count, now);
+
+	it('counts only the missions that need a station', () => {
+		const t = tab([
+			mission('n1', { createdAt: ago(1 * MIN) }),
+			mission('n2', { priority: 'welfare', createdAt: ago(1 * MIN) }),
+			mission('w', { status: 'active' }),
+			mission('done', { status: 'complete', completedAt: ago(MIN) }),
+			mission('cx', { status: 'cancelled', completedAt: ago(MIN) })
+		]);
+		expect(t.count).toBe(2);
+		expect(t.tone).toBe('neutral');
+		expect(t.label).toBe('2 missions need a station');
+	});
+
+	it('is empty when everything has a station or is closed', () => {
+		expect(tab([mission('w', { status: 'active' }), mission('done', { status: 'complete' })])).toEqual({ count: 0, tone: 'neutral', label: '' });
+		expect(tab([])).toEqual({ count: 0, tone: 'neutral', label: '' });
+	});
+
+	it('a working emergency does not raise the alert: someone is on it', () => {
+		expect(tab([mission('w-emerg', { status: 'active', priority: 'emergency' }), mission('n', { createdAt: ago(MIN) })]).tone).toBe('neutral');
+	});
+
+	// The tone follows the late rule (LATE_AFTER_MS), inclusive at each threshold.
+	const cases: Array<[string, string, number, 'alert' | 'caution' | 'neutral']> = [
+		['emergency, just created', 'emergency', 0, 'alert'],
+		['priority, 4m59s', 'priority', 5 * MIN - 1000, 'neutral'],
+		['priority, exactly 5m', 'priority', 5 * MIN, 'caution'],
+		['welfare, 4m59s', 'welfare', 5 * MIN - 1000, 'neutral'],
+		['welfare, exactly 5m', 'welfare', 5 * MIN, 'caution'],
+		['routine, 14m59s', 'routine', 15 * MIN - 1000, 'neutral'],
+		['routine, exactly 15m', 'routine', 15 * MIN, 'caution']
+	];
+	it.each(cases)('%s', (_name, priority, waited, tone) => {
+		expect(tab([mission('n', { priority, createdAt: ago(waited) })]).tone).toBe(tone);
+	});
+
+	it('an emergency outranks a late row, and the label names it', () => {
+		const t = tab([mission('late', { createdAt: ago(30 * MIN) }), mission('e', { priority: 'emergency' })]);
+		expect(t).toEqual({ count: 2, tone: 'alert', label: '2 missions need a station, 1 an emergency' });
+		expect(tab([mission('late', { createdAt: ago(30 * MIN) })]).label).toBe('1 mission needs a station, 1 late');
+	});
+
+	it('waits from unassignedSince, so a mission that just lost its station gets its grace period', () => {
+		const m = mission('n', { createdAt: ago(60 * MIN), unassignedSince: ago(2 * MIN) });
+		expect(tab([m]).tone).toBe('neutral');
+		expect(tab([m], NOW + 13 * MIN).tone).toBe('caution');
+	});
+});
+
+describe('liveMissionsByNeed (M3: SitBoard lists the waiting missions first)', () => {
+	it('Needs a station first, then Working, each in the one mission order; closed left out', () => {
+		const counts = new Map([['w-emerg', 1], ['w-prio', 2]]);
+		const ms = [
+			mission('w-prio', { status: 'active', priority: 'priority', createdAt: ago(50 * MIN) }),
+			mission('n-routine', { createdAt: ago(30 * MIN) }),
+			mission('w-emerg', { status: 'active', priority: 'emergency', createdAt: ago(5 * MIN) }),
+			mission('done', { status: 'complete', completedAt: ago(MIN) }),
+			mission('n-welfare', { priority: 'welfare', createdAt: ago(1 * MIN) })
+		];
+		expect(liveMissionsByNeed(ms, (id) => counts.get(id) ?? 0).map((m) => m.id)).toEqual(['n-welfare', 'n-routine', 'w-emerg', 'w-prio']);
 	});
 });

@@ -17,7 +17,8 @@ import {
 	trafficLabel,
 	cssVar,
 	stationIdentity,
-	noteSeverityTextVar
+	noteSeverityTextVar,
+	noteCategoryName
 } from './rosterMeta';
 
 // Every custom property app.css defines on :root (the token sheet).
@@ -192,5 +193,28 @@ describe('noteSeverityTextVar: one rule for note severity words (roster, mission
 	])('%s → %s (never red: a note is not an alert)', (sev, want) => {
 		expect(noteSeverityTextVar(sev)).toBe(want);
 		expect(definedTokens.has(want)).toBe(true);
+	});
+});
+
+describe('noteCategoryName: a note tag spells its category (missions review M10)', () => {
+	it.each([
+		['general', 'General'],
+		['medical', 'Medical'],
+		['logistical', 'Logistics'],
+		['tactical', 'Tactical'],
+		['weather', 'Weather'],
+		['resource', 'Resource'],
+		['hazard', 'Hazard'],
+		['comms', 'Comms']
+	])('%s → %s', (cat, want) => {
+		expect(noteCategoryName(cat)).toBe(want);
+	});
+	it('never "Log", which reads as a log entry beside "Log note"', () => {
+		expect(noteCategoryName('logistical')).not.toBe('Log');
+	});
+	it('an unknown category is shown as stored; none is General', () => {
+		expect(noteCategoryName('triage')).toBe('triage');
+		expect(noteCategoryName(undefined)).toBe('General');
+		expect(noteCategoryName('')).toBe('General');
 	});
 });

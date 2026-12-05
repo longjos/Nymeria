@@ -46,10 +46,10 @@
 	import { staleClass, ageLabel, ageShort, isStaleCheckIn, staleLevel } from '#lib/staleness.js';
 	import { toggleRowOpen, type RowOpen, type RowSection } from '#lib/rosterRow.js';
 	import { ageClock } from '#lib/stores/clock.js';
-	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity } from '#lib/rosterMeta.js';
+	import { statusColor, statusLabel, statusTextColor, trafficLabel, stationIdentity, cssVar, noteSeverityTextVar, noteCategoryName } from '#lib/rosterMeta.js';
 	import { missionStatusMeta, checkInsByMission, isMissionClosed, missionCloseMessage, workedByLine } from '#lib/missionMeta.js';
-	import { openMissionCounts, holdPickerSections, type PickerSectionId } from '#lib/stationPicker.js';
-	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, missionJump, type MissionGroup, type MissionOpen, type MissionSection, missionEditPatch, resolveEditedLocation, MISSION_PRIORITIES, type MissionPriority, type MissionEditDraft, type EditPlace, missionDraftExtras } from '#lib/missionRow.js';
+	import { openMissionCounts, holdPickerSections, sagLegLabels, type PickerSectionId } from '#lib/stationPicker.js';
+	import { missionSections, visibleMissionOrder, missionSectionTone, metricOpensClosed, readMissionGroupOpen, writeMissionGroupOpen, toggleMissionOpen, missionJump, type MissionGroup, type MissionOpen, type MissionSection, missionEditPatch, resolveEditedLocation, MISSION_PRIORITIES, type MissionPriority, type MissionEditDraft, type EditPlace, missionDraftExtras, missionTabCount } from '#lib/missionRow.js';
 	import { timelineIcon, timelineFilters as buildTimelineFilters, timelineFilterMatches, timelineSummary, type TimelineFilter } from '#lib/timelineMeta.js';
 	import RosterIcon from './RosterIcon.svelte';
 	import { formatCoord } from '#lib/utils.js';
@@ -69,7 +69,7 @@
 	import LocationManager from './LocationManager.svelte';
 	import SituationBoard from './SituationBoard.svelte';
 	import SagPanel from './ride/SagPanel.svelte';
-	import { rideMode, rideOpenItems, rideProfile, sagComposerSeed } from '#lib/stores/ride.js';
+	import { rideMode, rideOpenItems, rideProfile, sagComposerSeed, sagBoard } from '#lib/stores/ride.js';
 	import WxWatchAreaSheet from './WxWatchAreaSheet.svelte';
 	import WxTierGlyph from './WxTierGlyph.svelte';
 	import { wxActiveWarningIn, wxUnackedWarningsIn, wxIsNcs, openWxAlert, weatherCheckInIds, wxClock, netAttentionItems } from '#lib/stores/wxAlerts.js';
@@ -2714,6 +2714,10 @@
 		missionGroupOpen = { ...missionGroupOpen, [id]: open };
 		if (remember) writeMissionGroupOpen(id, open, groupStorage());
 	}
+	/** The Missions tab's count (M3): missions that need a station, toned
+	 *  as the Needs a station header (red: an unassigned emergency; amber:
+	 *  one is late), ticking on ageClock so a row turning late shows here. */
+	let missionTab = $derived(missionTabCount($missions, missionStationCount, $ageClock));
 	/** The rows on screen, in order: where focus goes when a row leaves. */
 	let visibleMissions = $derived(visibleMissionOrder(missionGroupsView, isMissionGroupOpen));
 
@@ -3018,6 +3022,10 @@
 
 	/** Open missions per station, for the picker's "· 2 missions". */
 	let pickerMissionCounts = $derived(openMissionCounts($checkIns, $missions));
+	// Ride nets (M26): SAG vehicles on an active leg, marked in the station
+	// picker so a committed vehicle doesn't look free for a mission.
+	const NO_SAG_LEGS: ReadonlyMap<string, string> = new Map();
+	let pickerSagLegs = $derived($rideMode ? sagLegLabels($sagBoard?.requests ?? []) : NO_SAG_LEGS);
 
 	// The picker's sections are held from when it opens until it closes, so a
 	// picked station keeps its place while it turns Assigned. Held here, not in
@@ -3214,6 +3222,34 @@
 		currentTab = 'roster';
 	}
 
+	/** The ride hint's link: open the SAG composer, carrying over whatever was
+	 *  typed in the mission bar as the request's reason (the palette's
+	 *  `sag …` handoff), so a pickup started here isn't typed twice.
+	 *  The typed text stays in the mission bar until the request is actually
+	 *  created; on Cancel the operator lands back here with it intact and focus
+	 *  on the link, rather than on <body> with the text gone. */
+	let sagTabEl = $state<HTMLButtonElement | null>(null);
+	let rideLinkEl = $state<HTMLButtonElement | null>(null);
+	function newSagFromMissions() {
+		const reason = newMissionTitle.trim();
+		currentTab = 'sag';
+		sagComposerSeed.set({
+			...(reason ? { reason } : {}),
+			onDone: (saved) => {
+				if (saved) {
+					// Only clear what was handed over, not something typed since.
+					if (reason && newMissionTitle.trim() === reason) newMissionTitle = '';
+					void tick().then(() => sagTabEl?.focus());
+					return;
+				}
+				currentTab = 'missions';
+				announce(reason ? 'SAG request cancelled; your text is still in the mission bar' : 'SAG request cancelled');
+				void tick().then(() => rideLinkEl?.focus());
+			}
+		});
+		announce(reason ? 'Opened a new SAG request with what you typed' : 'Opened a new SAG request');
+	}
+
 	function showTab(tab: Tab) {
 		currentTab = tab;
 		rosterFilter = NO_FILTER;
@@ -3397,14 +3433,13 @@
 {#snippet noteComposerBody(kind: 'roster' | 'mission', onEscape: () => void)}
 	<div class="note-composer">
 		<div class="note-cat-row" role="group" aria-label="Note category">
-			{#each Object.entries(noteCategoryMeta) as [key, meta] (key)}
+			{#each Object.keys(noteCategoryMeta) as key (key)}
 				<button
 					class="note-cat-chip"
 					class:active={noteCategory === key}
 					aria-pressed={noteCategory === key}
-					style="--cat-color: {meta.color}"
 					onclick={() => { noteCategory = key as NoteCategory; }}
-				>{meta.label}</button>
+				>{noteCategoryName(key)}</button>
 			{/each}
 		</div>
 		<!-- svelte-ignore a11y_autofocus -->
@@ -3425,7 +3460,7 @@
 						class="note-sev-opt"
 						class:active={noteSeverity === key}
 						aria-pressed={noteSeverity === key}
-						style="--sev-color: {meta.color}"
+						style="--sev-color: {cssVar(noteSeverityTextVar(key))}"
 						onclick={() => { noteSeverity = key as NoteSeverity; }}
 					><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
 				{/each}
@@ -3838,7 +3873,7 @@
 					title={$netMetrics.missionsActive === 0 && $netMetrics.missionsDone > 0 ? 'Open the Missions tab on closed missions' : 'Open the Missions tab'}
 				>
 					<span class="metric-value">{$netMetrics.missionsActive}</span>
-					<span class="metric-label">Missions{#if $netMetrics.missionsDone > 0}<span class="metric-sub"> · {$netMetrics.missionsDone} closed</span>{/if}</span>
+					<span class="metric-label">Missions{#if $netMetrics.missionsDone > 0}<span class="metric-sub">{' '}· {$netMetrics.missionsDone} closed</span>{/if}</span>
 				</button>
 			</div>
 		{/if}
@@ -3866,7 +3901,7 @@
 				{#if sitBoardCount > 0}<span class="tab-count tab-count-alert" aria-label={sitBoardCountLabel}>{sitBoardCount}</span>{/if}
 			</button>
 			{#if $rideMode}
-				<button class="tab" role="tab" aria-selected={currentTab === 'sag'} class:active={currentTab === 'sag'} onclick={() => showTab('sag')}>
+				<button class="tab" role="tab" bind:this={sagTabEl} aria-selected={currentTab === 'sag'} class:active={currentTab === 'sag'} onclick={() => showTab('sag')}>
 					<span class="tab-label">SAG</span>
 					{#if $rideOpenItems.length > 0}<span class="tab-count" aria-label="{$rideOpenItems.length} open ride records">{$rideOpenItems.length}</span>{/if}
 				</button>
@@ -3881,7 +3916,8 @@
 			</button>
 			<button class="tab" role="tab" aria-selected={currentTab === 'missions'} class:active={currentTab === 'missions'} onclick={() => showTab('missions')}>
 				<span class="tab-label">Missions</span>
-				{#if openMissionCount > 0}<span class="tab-count">{openMissionCount}</span>{/if}
+				<!-- Missions waiting for a station, not all open ones (review M3). -->
+				{#if missionTab.count > 0}<span class="tab-count" class:tab-count-alert={missionTab.tone === 'alert'} class:tab-count-caution={missionTab.tone === 'caution'} aria-label={missionTab.label} title={missionTab.label}>{missionTab.count}</span>{/if}
 			</button>
 			<button class="tab" role="tab" aria-selected={currentTab === 'locations'} class:active={currentTab === 'locations'} onclick={() => showTab('locations')}>
 				<span class="tab-label">Locations</span>
@@ -4111,9 +4147,10 @@
 					{#if pinnedNotesOpen}
 						<div class="pinned-banner" id="roster-pinned-notes">
 							{#each $pinnedNotes as pn (pn.id)}
-								{@const pnCat = noteCategoryMeta[pn.category as NoteCategory]}
-								<div class="pinned-note" style="--note-border-color: {pnCat?.color ?? 'var(--color-tag-neutral)'}">
-									<span class="pinned-cat">{pnCat?.label ?? pn.category}</span>
+								<!-- Neutral edge (M10): a category is not an alarm, so medical
+								     is not red here any more than it is on the row. -->
+								<div class="pinned-note">
+									<span class="pinned-cat">{noteCategoryName(pn.category)}</span>
 									<span class="pinned-text">{pn.content}</span>
 									<span class="pinned-age">{timeAgo(pn.createdAt)}</span>
 									{#if $canOperate}
@@ -4168,6 +4205,7 @@
 						phoneHolder={phone && holder && holderDiffers(holder, ci) ? phone.holder : null}
 						phoneFallback={phone && $canOperate ? messageFallback($phoneBook.seats.find((x) => x.association.id === phone.id), phone) : null}
 						missions={(ci.missionIds ?? []).map((mid) => missionsById.get(mid)).filter((mm) => !!mm)}
+						sagLeg={pickerSagLegs.get(ci.id) ?? null}
 						assignable={assignableMissions}
 						missionStationCount={missionStationCount}
 						notes={$notesByCheckIn.get(ci.id) ?? NO_NOTES}
@@ -4618,6 +4656,7 @@
 									now={$ageClock}
 									warningIds={$weatherCheckInIds}
 									missionCounts={pickerMissionCounts}
+									sagLegs={pickerSagLegs}
 									emptyLabel="No stations checked in"
 									onSelect={(ci) => toggleMissionAssignee(ci.id)}
 								/>
@@ -4660,6 +4699,19 @@
 					</div>
 				{/if}
 
+				{#if $rideMode}
+					<!-- Ride nets (review M26, owner Q6): two job lists, one rule.
+					     A pickup logged here would get no seats, bibs or legs. Drawn
+					     after the More form so the form stays attached to the bar that
+					     opened it; Observers get the rule without the link. -->
+					<p class="mission-ride-hint">
+						<span>Rider pickups go in SAG.<span class="mission-ride-rest">{' '}Missions are for everything else.</span></span>
+						{#if $canOperate}
+							<button type="button" class="mission-ride-link" bind:this={rideLinkEl} onclick={newSagFromMissions}>New SAG request<span aria-hidden="true">›</span></button>
+						{/if}
+					</p>
+				{/if}
+
 				<!-- Mission list: one MissionCard per mission (review §3.2-§3.4), one
 				     expanded at a time (missionOpen), in sections by what the mission
 				     needs (M1) with sticky headers and counts, the roster's markup. -->
@@ -4676,6 +4728,7 @@
 						pickerHeld={pickerHeld?.missionId === m.id ? pickerHeld.held : undefined}
 						pickerFocusId={pickerFocus?.missionId === m.id ? pickerFocus.checkInId : undefined}
 						missionCounts={pickerMissionCounts}
+						sagLegs={pickerSagLegs}
 						warningIds={$weatherCheckInIds}
 						busyIds={rosterBusy}
 						notes={$notesByMission.get(m.id) ?? NO_NOTES}
@@ -4753,14 +4806,13 @@
 				{#if showNetWideComposer}
 					<div class="note-composer note-composer-top">
 						<div class="note-cat-row" role="group" aria-label="Note category">
-							{#each Object.entries(noteCategoryMeta) as [key, meta]}
+							{#each Object.keys(noteCategoryMeta) as key (key)}
 								<button
 									class="note-cat-chip"
 									class:active={noteCategory === key}
 									aria-pressed={noteCategory === key}
-									style="--cat-color: {meta.color}"
 									onclick={() => { noteCategory = key as NoteCategory; }}
-								>{meta.label}</button>
+								>{noteCategoryName(key)}</button>
 							{/each}
 						</div>
 						<textarea
@@ -4779,7 +4831,7 @@
 										class="note-sev-opt"
 										class:active={noteSeverity === key}
 										aria-pressed={noteSeverity === key}
-										style="--sev-color: {meta.color}"
+										style="--sev-color: {cssVar(noteSeverityTextVar(key))}"
 										onclick={() => { noteSeverity = key as NoteSeverity; }}
 									><span class="note-sev-dot" aria-hidden="true"></span>{meta.label}</button>
 								{/each}
@@ -4822,7 +4874,7 @@
 								<span class="tl-icon"><RosterIcon name={timelineIcon(evt.type, evt.summary)} size={14} /></span>
 								<div class="tl-content">
 									<div class="tl-note-header">
-										<span class="note-tag">{noteCategoryMeta[noteCat]?.label ?? noteCat}</span>
+										<span class="note-tag">{noteCategoryName(noteCat)}</span>
 									</div>
 									<span class="tl-summary">{evt.summary.replace(/^\[\w+\]\s*/, '')}</span>
 									<span class="tl-time">{timeAgo(evt.createdAt)}</span>
@@ -5676,6 +5728,13 @@
 		color: var(--color-on-status);
 		animation: tab-alert-pulse 2s ease-in-out infinite;
 	}
+	/* A late (amber) count: steady, no pulse; red stays for emergencies. */
+	.tab-count-caution,
+	.tab.active .tab-count-caution {
+		background: var(--color-warning);
+		/* Black on the amber fill: 9.78:1. */
+		color: var(--color-on-warning);
+	}
 	@keyframes tab-alert-pulse {
 		0%, 100% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0.55); }
 		50% { box-shadow: 0 0 0 4px rgba(231, 76, 60, 0); }
@@ -6106,15 +6165,8 @@
 		transition: background var(--duration-fast), border-color var(--duration-fast);
 	}
 
-	.note-cat-chip::before {
-		content: '';
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--cat-color);
-		flex-shrink: 0;
-	}
-
+	/* No colour dot: the word says the category, and red / green are
+	   reserved on this panel (missions review M10). */
 	.note-cat-chip:hover {
 		background: var(--color-raised-strong);
 		color: var(--color-text);
@@ -6541,6 +6593,49 @@
 
 	.mission-quick-error {
 		margin-top: var(--space-xs);
+	}
+
+	/* Ride nets: one muted line under the bar (§3.1 A′). Not sticky, so the
+	   group headers keep the bar's height to stick under. */
+	.mission-ride-hint {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		column-gap: var(--space-sm);
+		margin: 0;
+		padding: var(--space-xs) var(--space-md);
+		border-bottom: 1px solid var(--color-hairline);
+		color: var(--color-text-muted);
+		font-size: var(--roster-t-meta);
+		line-height: 1.4;
+	}
+	.mission-ride-link {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2xs);
+		min-height: var(--control-h-row);
+		padding: 0;
+		background: none;
+		border: none;
+		color: var(--color-text);
+		font: inherit;
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		cursor: pointer;
+	}
+	.mission-ride-link:hover { text-decoration-thickness: 2px; }
+	.mission-ride-link:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+		border-radius: var(--radius-sm);
+	}
+	@media (pointer: coarse) {
+		.mission-ride-link { min-height: var(--control-h-coarse); }
+	}
+	/* Phone widths: the rule's first half, so the link stays on its line. */
+	@media (max-width: 480px) {
+		.mission-ride-rest { display: none; }
 	}
 
 	.mission-more-count {
@@ -7170,7 +7265,7 @@
 		align-items: baseline;
 		gap: var(--space-sm);
 		padding: var(--space-sm) var(--space-md);
-		border-left: 3px solid var(--note-border-color, var(--color-control-border));
+		border-left: 3px solid var(--color-tag-neutral);
 		border-bottom: 1px solid var(--color-hairline);
 	}
 

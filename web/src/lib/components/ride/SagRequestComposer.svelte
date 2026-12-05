@@ -28,7 +28,8 @@
 		/** Put the caret straight in the pickup mile marker — the SAG map dock's
 		 *  "Add mile" path, where the caller is still on the air saying a number. */
 		focusField?: 'pickupMile' | null;
-		onClose: () => void;
+		/** `saved` is true only after a successful save; Cancel/Escape pass nothing. */
+		onClose: (saved?: boolean) => void;
 	} = $props();
 
 	interface SlotRow {
@@ -122,7 +123,7 @@
 				upsertSagRequest(created);
 				showToast(`SAG ${created.sequence} requested`, 'success');
 			}
-			onClose();
+			onClose(true);
 		} catch (e) {
 			error = e instanceof ApiError ? e.message : 'Failed to save the SAG request';
 		} finally {
@@ -167,7 +168,7 @@
 <RideDialog
 	title={editing ? `Edit SAG ${editing.sequence}` : 'New SAG request'}
 	titleId="src-title"
-	{onClose}
+	onClose={() => onClose()}
 	closeDisabled={submitting}
 >
 	{#snippet children()}
@@ -271,7 +272,7 @@
 		     a submit failure on a long form would otherwise land off-screen,
 		     below the fold the operator is not looking at. -->
 		{#if error}<p class="src-error src-error-inline">{error}</p>{/if}
-		<button class="src-btn src-cancel" onclick={onClose} disabled={submitting}>Cancel</button>
+		<button class="src-btn src-cancel" onclick={() => onClose()} disabled={submitting}>Cancel</button>
 		<button class="src-btn src-submit" disabled={!canSubmit} onclick={submit}>
 			{submitting ? 'Saving…' : editing ? 'Save changes' : 'Request SAG'}
 		</button>

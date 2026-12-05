@@ -38,6 +38,7 @@
 		now = Date.now(),
 		warningIds = NO_IDS,
 		missionCounts,
+		sagLegs,
 		held,
 		busyIds = NO_IDS,
 		onSelect,
@@ -62,6 +63,8 @@
 		warningIds?: ReadonlySet<string>;
 		/** Open missions per check-in id (stationPicker openMissionCounts). */
 		missionCounts?: ReadonlyMap<string, number>;
+		/** Bike-ride net: "On SAG request 1" per vehicle on an active leg (stationPicker sagLegLabels). */
+		sagLegs?: ReadonlyMap<string, string>;
 		/** Sections held by the parent across a remount; else held from this mount. */
 		held?: ReadonlyMap<string, PickerSectionId>;
 		/** Stations with a write in flight: shown busy. */
@@ -83,6 +86,7 @@
 			leadTactical,
 			warningIds,
 			missionCounts,
+			sagLegs,
 			held: held ?? ownHeld,
 			onMission: selectedOnMission ? new Set(selectedIds) : undefined
 		})
@@ -176,6 +180,7 @@
 					type="button"
 					class="assign-option"
 					class:dimmed={row.dimmed}
+					class:assign-option--sag={!!row.sag}
 					role="option"
 					aria-selected={selected}
 					aria-busy={busy}
@@ -202,7 +207,11 @@
 					</span>
 					<span class="assign-option-meta">
 						<span class="assign-option-status" style="--dot: {statusColor(ci.status)}; color: {statusTextColor(ci.status)}"><span class="assign-option-dot" aria-hidden="true"></span>{statusLabel(ci.status)}</span>
-						{#if count}<span class="assign-option-count">· {count}</span>{/if}
+						<!-- The SAG mark outranks the mission count, and dropping the count
+						     keeps the row on one line at desktop widths. -->
+						{#if count && !row.sag}<span class="assign-option-count">· {count}</span>{/if}
+						<!-- A SAG vehicle on a leg is committed, whatever its status says (review M26). -->
+						{#if row.sag}<span class="assign-option-sag">· {row.sag}</span>{/if}
 						{#if ci.lat != null}
 							<span class="assign-option-pos" title="Has a position"><RosterIcon name="mapPin" size={12} /><span class="sr-only">, has a position</span></span>
 						{/if}
@@ -366,6 +375,25 @@
 
 	.assign-option-count {
 		color: var(--color-text-muted);
+	}
+
+	/* A row with a SAG mark is the longest: when the name and the meta don't
+	   fit (a phone), the meta drops to its own line, right-aligned, rather
+	   than crushing the name. */
+	.assign-option--sag {
+		flex-wrap: wrap;
+		row-gap: 0;
+		padding-block: var(--space-2xs);
+	}
+	.assign-option--sag .assign-option-meta {
+		margin-left: auto;
+	}
+
+	/* Committed to a SAG leg: full text colour, so it reads before the
+	   Available word beside it. Not amber: it is a fact, not a warning. */
+	.assign-option-sag {
+		color: var(--color-text);
+		font-weight: 600;
 	}
 
 	.assign-option-pos {

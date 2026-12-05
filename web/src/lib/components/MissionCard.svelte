@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	import type { Annotation, MissionStatus, NetCheckIn, NetMission, NetNote, NoteCategory, NoteSeverity, OperatorStatus } from '#lib/types.js';
+	import type { Annotation, MissionStatus, NetCheckIn, NetMission, NetNote, NoteSeverity, OperatorStatus } from '#lib/types.js';
 	import type { MissionSection, MissionPriority, MissionEditDraft, EditPlace, ResolvedPlace } from '#lib/missionRow.js';
 	import type { PickerSectionId } from '#lib/stationPicker.js';
 
@@ -53,14 +53,14 @@
 	import OperatorPicker from './OperatorPicker.svelte';
 	import { menuNav, topLayer } from '#lib/popover.js';
 	import { timeAgo, formatCoord } from '#lib/utils.js';
-	import { noteCategoryMeta, severityMeta } from '#lib/stores/commandpalette.js';
+	import { severityMeta } from '#lib/stores/commandpalette.js';
 	import { categoryMeta } from '#lib/annotationMeta.js';
 	import { isW3WLocation, extractWords, w3wSuffix } from '#lib/w3w.js';
 	import { extractGeocode, formatMGRSGroups, geocodeNearSuffix } from '#lib/geocodes.js';
 	import { ageShort, staleLevel } from '#lib/staleness.js';
 	import { MISSION_STATUSES, missionStatusMeta, isMissionClosed } from '#lib/missionMeta.js';
 	import {
-		cssVar, trafficLabel, stationIdentity, statusColor, statusLabel, statusTextColor, noteSeverityTextVar, STALE_META,
+		cssVar, trafficLabel, stationIdentity, statusColor, statusLabel, statusTextColor, noteSeverityTextVar, noteCategoryName, STALE_META,
 		ROSTER_STATUSES
 	} from '#lib/rosterMeta.js';
 	import {
@@ -79,6 +79,7 @@
 		pickerHeld,
 		pickerFocusId,
 		missionCounts,
+		sagLegs,
 		warningIds,
 		busyIds,
 		notes = [],
@@ -111,6 +112,8 @@
 		pickerFocusId?: string;
 		/** Open missions per check-in id, shown on picker rows. */
 		missionCounts?: ReadonlyMap<string, number>;
+		/** Bike-ride net: vehicles on an active SAG leg, marked on picker rows (stationPicker sagLegLabels). */
+		sagLegs?: ReadonlyMap<string, string>;
 		/** Check-in ids inside an NWS warning (the picker's Needs attention). */
 		warningIds?: ReadonlySet<string>;
 		/** Busy keys (check-in ids): a station's status pill or pick in flight. */
@@ -818,6 +821,7 @@
 							{now}
 							{warningIds}
 							{missionCounts}
+							{sagLegs}
 							held={pickerHeld}
 							{busyIds}
 							onSelect={(ci) => actions.pick(ci)}
@@ -899,7 +903,7 @@
 					{#each notes as n (n.id)}
 						<li class="mc-x-note">
 							<span class="mc-x-note-meta">
-								<span class="mc-tag">{noteCategoryMeta[n.category as NoteCategory]?.label ?? n.category}</span>
+								<span class="mc-tag">{noteCategoryName(n.category)}</span>
 								{#if n.severity && n.severity !== 'info'}
 									<span class="mc-tag" style="color: {severityTone(n.severity)}">{severityMeta[n.severity as NoteSeverity]?.label ?? n.severity}</span>
 								{/if}

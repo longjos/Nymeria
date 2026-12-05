@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	import type { NetCheckIn, NetMission, NetNote, NoteCategory, NoteSeverity, OperatorStatus, TrafficType, StationCategory } from '#lib/types.js';
+	import type { NetCheckIn, NetMission, NetNote, NoteSeverity, OperatorStatus, TrafficType, StationCategory } from '#lib/types.js';
 	import type { RowSection, RowMenuId } from '#lib/rosterRow.js';
 
 	/** What a row asks its roster to do. Writes return once the request settles. */
@@ -54,12 +54,12 @@
 	import type { MessageFallback } from '#lib/tailgate/fallback.js';
 	import { menuNav, topLayer } from '#lib/popover.js';
 	import { timeAgo } from '#lib/utils.js';
-	import { noteCategoryMeta, severityMeta } from '#lib/stores/commandpalette.js';
+	import { severityMeta } from '#lib/stores/commandpalette.js';
 	import { stationCategoryMeta } from '#lib/stationCategoryMeta.js';
 	import { ageShort, staleLevel } from '#lib/staleness.js';
 	import {
 		ROSTER_STATUSES, TRAFFIC_TYPES, STALE_META, cssVar, statusColor, statusLabel, statusTextColor,
-		trafficMeta, trafficLabel, trafficColor, stationIdentity, noteSeverityTextVar
+		trafficMeta, trafficLabel, trafficColor, stationIdentity, noteSeverityTextVar, noteCategoryName
 	} from '#lib/rosterMeta.js';
 	import {
 		rowEdge, rowWhy, splitRollCall, missionLine, rowMenuItems, phoneRoleRedundant, placeMenu, categoryTag,
@@ -76,6 +76,7 @@
 		phoneHolder = null,
 		phoneFallback = null,
 		missions = [],
+		sagLeg = null,
 		assignable = [],
 		missionStationCount,
 		notes = [],
@@ -105,6 +106,10 @@
 		phoneFallback?: MessageFallback | null;
 		/** This station's missions (resolved, in assignment order). */
 		missions?: NetMission[];
+		/** Bike-ride net: "On SAG request 1" while this vehicle is on an active
+		 *  SAG leg (stationPicker sagLegLabels, review M26), so the row says what
+		 *  the vehicle is actually doing, not only its mission. */
+		sagLeg?: string | null;
 		/** Missions the picker offers (not complete). */
 		assignable?: NetMission[];
 		/** Stations on a mission, for the picker's "Needs a station". */
@@ -480,6 +485,9 @@
 				{#if phone}
 					<PhoneChip chip={phone} size="sm" showRole={phoneShowRole} />
 				{/if}
+				{#if sagLeg}
+					<span class="rr-sag">{sagLeg}</span>
+				{/if}
 				{#if missionText}
 					<!-- Opens the first mission on the Missions tab (M21); the
 					     expanded row lists every one. Observers too: it only navigates. -->
@@ -632,7 +640,7 @@
 						{#each notes as n (n.id)}
 							<li class="rr-x-note">
 								<span class="rr-x-note-meta">
-									<span class="rr-tag">{noteCategoryMeta[n.category as NoteCategory]?.label ?? n.category}</span>
+									<span class="rr-tag">{noteCategoryName(n.category)}</span>
 									{#if n.severity && n.severity !== 'info'}
 										<span class="rr-tag" style="color: {severityTone(n.severity)}">{severityMeta[n.severity as NoteSeverity]?.label ?? n.severity}</span>
 									{/if}
@@ -1011,6 +1019,14 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		min-width: 0;
+	}
+
+	.rr-sag {
+		flex-shrink: 0;
+		white-space: nowrap;
+		font-size: var(--roster-t-body);
+		font-weight: 600;
+		color: var(--color-text);
 	}
 
 	.rr-more {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { NetMission } from '#lib/types.js';
 	import { trafficColor, trafficMeta, cssVar } from '#lib/rosterMeta.js';
-	import { sortMissions, missionWhy, MISSION_WHY_TEXT_VAR, NEEDS_A_STATION } from '#lib/missionRow.js';
+	import { sortMissions, liveMissionsByNeed, missionWhy, MISSION_WHY_TEXT_VAR, NEEDS_A_STATION } from '#lib/missionRow.js';
 	import { ageClock } from '#lib/stores/clock.js';
 
 	/**
@@ -30,8 +30,13 @@
 	} = $props();
 
 
-	// The one mission order (lib/missionRow.ts): priority, oldest first, id.
-	const rows = $derived(sortMissions(missions.filter((m) => !excludeIds.includes(m.id))));
+	// The one mission order (lib/missionRow.ts): waiting missions first, as on
+	// the Situation board (liveMissionsByNeed, M30), then priority, oldest
+	// first, id. Without station counts there is no "waiting", so plain order.
+	const rows = $derived.by(() => {
+		const live = missions.filter((m) => !excludeIds.includes(m.id));
+		return stationCount ? liveMissionsByNeed(live, stationCount) : sortMissions(live);
+	});
 
 	let activeIndex = $state(0);
 	let rowEls = $state<Array<HTMLButtonElement | undefined>>([]);

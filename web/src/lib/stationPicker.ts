@@ -13,7 +13,7 @@
 // goes where its status puts it. The hold is against the picker's own picks,
 // not against trouble: a station that goes Missing, stale or into a warning
 // moves to Needs attention at once. Pure, with the clock and warnings injected.
-import type { NetCheckIn, NetMission } from './types';
+import type { NetCheckIn, NetMission, SAGRequest } from './types';
 import { compareRosterRows, rosterGroupOf } from './rosterGroups';
 import { stationIdentity, type StationIdentity } from './rosterMeta';
 import { isMissionClosed } from './missionMeta';
@@ -46,6 +46,8 @@ export interface PickerOptions {
 	/** Stations already on the mission being picked for: its own mission is
 	 *  in their count, so the row counts only the others. */
 	onMission?: ReadonlySet<string>;
+	/** Bike-ride net: vehicles on an active SAG leg (sagLegLabels). */
+	sagLegs?: ReadonlyMap<string, string>;
 }
 
 export interface PickerRow {
@@ -53,6 +55,8 @@ export interface PickerRow {
 	identity: StationIdentity;
 	/** Open missions it is on, apart from the one being picked for (onMission). */
 	missions: number;
+	/** "On SAG request 1" for a vehicle on an active leg; '' otherwise. */
+	sag: string;
 	/** In Needs attention: drawn quieter, still pickable. */
 	dimmed: boolean;
 }
@@ -100,6 +104,7 @@ export function pickerSections(candidates: readonly NetCheckIn[], o: PickerOptio
 				ci,
 				identity: stationIdentity(ci, o.leadTactical),
 				missions: Math.max(0, (o.missionCounts?.get(ci.id) ?? 0) - (o.onMission?.has(ci.id) ? 1 : 0)),
+				sag: o.sagLegs?.get(ci.id) ?? '',
 				dimmed: meta.id === 'attention'
 			}))
 		});
@@ -127,4 +132,32 @@ export function openMissionCounts(checkIns: readonly NetCheckIn[], missions: rea
 /** "1 mission", "2 missions" ("1 other mission" with other); empty for none. */
 export function missionCountLabel(n: number, other = false): string {
 	return n <= 0 ? '' : `${n} ${other ? 'other ' : ''}mission${n === 1 ? '' : 's'}`;
+}
+
+/** Leg statuses that commit a vehicle (internal/ride: Capacity's activeLegStatuses). */
+export const ACTIVE_SAG_LEG_STATUSES: ReadonlySet<string> = new Set(['dispatched', 'enroute', 'onscene', 'loaded']);
+
+/**
+ * Ride nets (review M26): which SAG vehicles are on an active leg, as
+ * "On SAG request 1" ("On SAG requests 1, 3"), keyed by the vehicle's
+ * check-in id. Read from the requests' legs, the same rule the server's
+ * vehicle capacity uses, so the mission picker never offers a committed
+ * vehicle as if it were free. Vehicles with no active leg are left out.
+ */
+export function sagLegLabels(requests: readonly Pick<SAGRequest, 'sequence' | 'legs'>[]): Map<string, string> {
+	const seqs = new Map<string, Set<number>>();
+	for (const r of requests) {
+		for (const leg of r.legs ?? []) {
+			if (!ACTIVE_SAG_LEG_STATUSES.has(leg.status)) continue;
+			const set = seqs.get(leg.vehicleCheckInId) ?? new Set<number>();
+			set.add(r.sequence);
+			seqs.set(leg.vehicleCheckInId, set);
+		}
+	}
+	const out = new Map<string, string>();
+	for (const [id, set] of seqs) {
+		const list = [...set].sort((a, b) => a - b);
+		out.set(id, `On SAG request${list.length === 1 ? '' : 's'} ${list.join(', ')}`);
+	}
+	return out;
 }

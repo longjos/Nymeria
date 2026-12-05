@@ -17,7 +17,7 @@
 	import { canOperate } from '#lib/stores/session.js';
 	import { attentionItemTone, attentionTone } from '#lib/rosterOrder.js';
 	import { stationIdentity, trafficColor, trafficLabel, cssVar } from '#lib/rosterMeta.js';
-	import { missionWhy, MISSION_WHY_TEXT_VAR, NEEDS_A_STATION } from '#lib/missionRow.js';
+	import { missionWhy, MISSION_WHY_TEXT_VAR, NEEDS_A_STATION, liveMissionsByNeed, missionTabCount } from '#lib/missionRow.js';
 	import { missionElapsed, checkInsByMission } from '#lib/missionMeta.js';
 	import { timelineIcon, timelineSummary } from '#lib/timelineMeta.js';
 	import RouteProgressBar from './RouteProgressBar.svelte';
@@ -57,6 +57,12 @@
 	let activeCount = $derived($checkIns.filter((ci) => ci.status !== 'released').length);
 	// One pass over the roster for every mission row (review F29).
 	let opsByMission = $derived(checkInsByMission($checkIns));
+	const stationsOn = (id: string) => opsByMission.get(id)?.length ?? 0;
+	// The waiting missions first (review M3): Needs a station, then Working,
+	// each in the one mission order. Reorders only on assign / unassign / close.
+	let sbMissions = $derived(liveMissionsByNeed($activeMissions, stationsOn));
+	// "2 need a station" beside the heading, in the Missions tab count's tone.
+	let sbWaiting = $derived(missionTabCount($activeMissions, stationsOn, $ageClock));
 
 	async function handleAttentionAction(item: AttentionItem) {
 		if (!$activeNet) return;
@@ -187,9 +193,12 @@
 				<RosterIcon name="flag" size={14} />
 				Active missions
 				<span class="sb-count">{$activeMissions.length}</span>
+				{#if sbWaiting.count > 0}
+					<span class="sb-waiting sb-waiting--{sbWaiting.tone}" title={sbWaiting.label}>· {sbWaiting.count} need{sbWaiting.count === 1 ? 's' : ''} a station</span>
+				{/if}
 			</h3>
 			<div class="sb-items">
-				{#each $activeMissions as mission (mission.id)}
+				{#each sbMissions as mission (mission.id)}
 					{@const ops = opsByMission.get(mission.id) ?? []}
 					<button class="mission-item" onclick={() => handleMissionClick(mission)}>
 						<span class="mission-prio-dot" style="background: {trafficColor(mission.priority)}" title="{trafficLabel(mission.priority)} priority"></span>
@@ -554,6 +563,16 @@
 	.mission-op-alt {
 		color: var(--color-text-muted);
 	}
+
+	/* The waiting count beside the heading: sentence case, the why line's tones. */
+	.sb-waiting {
+		text-transform: none;
+		letter-spacing: normal;
+		font-weight: 600;
+		color: var(--color-text-muted);
+	}
+	.sb-waiting--caution { color: var(--color-warning); }
+	.sb-waiting--alert { color: var(--color-error-text); }
 
 	.mission-warning {
 		display: inline-flex;

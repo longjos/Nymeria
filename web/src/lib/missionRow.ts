@@ -172,6 +172,41 @@ export function missionSectionTone(
 	return tone;
 }
 
+/**
+ * The Missions tab's count (M3): how many missions need a station, so an NCS
+ * on the Roster or SitBoard sees a job waiting. Its tone is the Needs a
+ * station header's (missionSectionTone): red with an unassigned emergency,
+ * amber once one is late, neutral otherwise. `label` is the count's
+ * accessible name; '' (and no count drawn) when nothing waits.
+ */
+export function missionTabCount(
+	missions: readonly NetMission[],
+	stationCount: (id: string) => number,
+	now: number
+): { count: number; tone: 'alert' | 'caution' | 'neutral'; label: string } {
+	let count = 0;
+	let alert = 0;
+	let late = 0;
+	for (const m of missions) {
+		const level = waitLevel(m, stationCount(m.id), now);
+		if (level === 'none') continue;
+		count++;
+		if (level === 'alert') alert++;
+		else if (level === 'late') late++;
+	}
+	if (count === 0) return { count: 0, tone: 'neutral', label: '' };
+	const head = `${count} mission${count === 1 ? ' needs' : 's need'} a station`;
+	if (alert > 0) return { count, tone: 'alert', label: `${head}, ${alert === 1 ? '1 an emergency' : `${alert} emergencies`}` };
+	if (late > 0) return { count, tone: 'caution', label: `${head}, ${late} late` };
+	return { count, tone: 'neutral', label: head };
+}
+
+/** Live missions with the waiting ones first (SitBoard, M3): Needs a station, then Working; closed left out. */
+export function liveMissionsByNeed<T extends NetMission>(missions: readonly T[], stationCount: (id: string) => number): T[] {
+	const g = groupMissions(missions, stationCount);
+	return [...g.needs, ...g.working];
+}
+
 /** The Missions metric opens Closed when there is nothing open to show and something closed. */
 export function metricOpensClosed(missions: readonly Pick<NetMission, 'status'>[]): boolean {
 	return missions.length > 0 && missions.every((m) => isMissionClosed(m.status));
