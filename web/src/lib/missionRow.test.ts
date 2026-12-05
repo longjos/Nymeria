@@ -383,15 +383,20 @@ describe('missionAge (M9: the age says what it measures)', () => {
 		expect(missionAge(m, NOW, hhmm)).toEqual({ text: 'took 45m', title: `Done ${hhmm(ago(15 * MIN))} · took 45m` });
 	});
 
-	it('cancelled says Cancelled', () => {
-		const m = mission('a', { status: 'cancelled', createdAt: ago(130 * MIN), completedAt: ago(10 * MIN) });
-		expect(missionAge(m, NOW, hhmm)).toEqual({ text: 'took 2h', title: `Cancelled ${hhmm(ago(10 * MIN))} · took 2h` });
+	it('cancelled: how long until it was called off, never "took"', () => {
+		const m = mission('a', { status: 'cancelled', createdAt: ago(84 * MIN), completedAt: ago(10 * MIN) });
+		expect(missionAge(m, NOW, hhmm)).toEqual({
+			text: 'cancelled after 1h 14m', title: `Cancelled ${hhmm(ago(10 * MIN))} · after 1h 14m`
+		});
 	});
 
-	it('closed with no close time: no "took", just the word', () => {
-		const m = mission('a', { status: 'complete', createdAt: ago(60 * MIN) });
-		expect(missionAge(m, NOW, hhmm)).toEqual({ text: 'Done', title: 'Done' });
-	});
+	it.each(['complete', 'cancelled'] as const)(
+		'%s with no close time: nothing, so the row does not repeat the status pill',
+		(status) => {
+			const m = mission('a', { status, createdAt: ago(60 * MIN) });
+			expect(missionAge(m, NOW, hhmm)).toEqual({ text: '', title: '' });
+		}
+	);
 
 	it('an unparseable created time shows nothing rather than "0m"', () => {
 		expect(missionAge(mission('a', { createdAt: 'nope' }), NOW, hhmm)).toEqual({ text: '', title: '' });

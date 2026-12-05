@@ -1004,7 +1004,7 @@
 
 	/* A control focused inside a card taller than the list is scrolled to on
 	   its own: it clears the sticky group header too. */
-	.mc :is(button, a[href], input, select, textarea, [tabindex]) {
+	.mc :is(button, input, select, textarea, [tabindex]) {
 		scroll-margin-top: calc(var(--roster-cmd-height, 0px) + var(--roster-group-height, 0px) + var(--space-sm));
 	}
 

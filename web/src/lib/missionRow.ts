@@ -396,8 +396,9 @@ function localTime(iso: string): string {
 
 /**
  * The row's age and what it means (M9). Live: time since created ("3h 8m"),
- * titled with the created time. Closed: how long it took ("took 45m"),
- * titled "Done 14:02 · took 45m". `fmt` formats a clock time (tests pass a
+ * titled with the created time. Done: how long it took ("took 45m"),
+ * titled "Done 14:02 · took 45m"; Cancelled: "cancelled after 1h 14m".
+ * Closed with no close time: nothing (the pill already names the status). `fmt` formats a clock time (tests pass a
  * fixed one; the default is local HH:MM).
  */
 export function missionAge(
@@ -407,11 +408,16 @@ export function missionAge(
 ): { text: string; title: string } {
 	const start = Date.parse(m.createdAt);
 	if (isMissionClosed(m.status)) {
-		const word = missionStatusMeta(m.status).label;
+		// The status pill already names the state, so with no close time
+		// there is nothing more to say (a legacy cancel never stamped one).
 		const end = m.completedAt ? Date.parse(m.completedAt) : NaN;
-		if (!Number.isFinite(end) || !Number.isFinite(start)) return { text: word, title: word };
-		const took = `took ${duration(Math.max(0, Math.floor((end - start) / MIN)))}`;
-		return { text: took, title: `${word} ${fmt(m.completedAt!)} · ${took}` };
+		if (!Number.isFinite(end) || !Number.isFinite(start)) return { text: '', title: '' };
+		const word = missionStatusMeta(m.status).label;
+		const span = duration(Math.max(0, Math.floor((end - start) / MIN)));
+		const at = `${word} ${fmt(m.completedAt!)}`;
+		// A cancelled job was not done, so it did not "take" anything.
+		if (m.status === 'cancelled') return { text: `cancelled after ${span}`, title: `${at} · after ${span}` };
+		return { text: `took ${span}`, title: `${at} · took ${span}` };
 	}
 	if (!Number.isFinite(start)) return { text: '', title: '' };
 	return { text: duration(minutesSince(m.createdAt, now)), title: `Created ${fmt(m.createdAt)}` };

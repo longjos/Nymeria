@@ -2311,7 +2311,10 @@
 	type MissionFocus = 'status' | 'assign' | 'priority' | 'more' | { pick: string };
 	// `from`: the control outside the row the write came from (the quick-create
 	// input). Focus may move off it, as it may off <body>.
-	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean; from?: HTMLElement | null };
+	// `reclaim`: a row whose title focus was parked on by an earlier landing
+	// (the neighbour a close moved to). Undo takes focus back from that title,
+	// or from the toast that carried the Undo, to the restored row.
+	type MissionFollow = { id: string; until: (m: NetMission) => boolean; focus: MissionFocus; neighbourId: string | null; leave: boolean; from?: HTMLElement | null; reclaim?: string | null };
 	let missionFollow = $state<MissionFollow | null>(null);
 	let missionFollowTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -2323,10 +2326,10 @@
 		id: string,
 		until: (m: NetMission) => boolean,
 		focus: MissionFocus,
-		opts: { leave?: boolean; neighbourId?: string | null; from?: HTMLElement | null } = {}
+		opts: { leave?: boolean; neighbourId?: string | null; from?: HTMLElement | null; reclaim?: string | null } = {}
 	) {
 		const neighbourId = opts.neighbourId !== undefined ? opts.neighbourId : missionLandingNeighbour(visibleMissions, id);
-		const f: MissionFollow = { id, until, focus, neighbourId, leave: opts.leave ?? false, from: opts.from };
+		const f: MissionFollow = { id, until, focus, neighbourId, leave: opts.leave ?? false, from: opts.from, reclaim: opts.reclaim };
 		missionFollow = f;
 		if (missionFollowTimer) clearTimeout(missionFollowTimer);
 		// The change arrives over the socket; if it never does, still land.
@@ -2406,7 +2409,9 @@
 		void tick().then(() => {
 			const a = document.activeElement;
 			const card = missionCardEl(f.id);
-			const free = !a || a === document.body || (card != null && card.contains(a)) || (f.from != null && a === f.from);
+			const parked = f.reclaim != null && a instanceof HTMLElement &&
+				(a.closest('.toast-container') != null || a === missionCardEl(f.reclaim)?.querySelector('.mc-title'));
+			const free = !a || a === document.body || (card != null && card.contains(a)) || (f.from != null && a === f.from) || parked;
 			const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 			const behavior: ScrollBehavior = reduce ? 'auto' : 'smooth';
 			if (card && !f.leave) {
@@ -2476,7 +2481,7 @@
 				const released = res.released ?? [];
 				showToast(missionCloseMessage(m.title, status, res.releasedCount ?? 0), 'success', 8000, {
 					label: 'Undo',
-					run: () => void undoMissionClose(m, prior, released)
+					run: () => void undoMissionClose(m, prior, released, neighbourId)
 				});
 			}
 		});
@@ -2487,12 +2492,12 @@
 	 * statuses. Planned when Undo is pressed, from the roster as it is then,
 	 * so a station someone has moved since keeps its new status.
 	 */
-	function undoMissionClose(m: NetMission, prior: NetMission['status'], released: ReleasedStation[]): Promise<unknown> | undefined {
+	function undoMissionClose(m: NetMission, prior: NetMission['status'], released: ReleasedStation[], neighbourId: string | null = null): Promise<unknown> | undefined {
 		const net = $activeNet;
 		if (!net) return;
 		const title = m.title;
 		const plan = closeUndoPlan(m.id, prior, released, $checkIns);
-		return undoOrSayBusy(title, (): unknown => undoMissionClose(m, prior, released), {
+		return undoOrSayBusy(title, (): unknown => undoMissionClose(m, prior, released, neighbourId), {
 			key: [missionKey(plan.missionId), ...plan.assign],
 			what: `reopen "${title}"`,
 			run: () =>
@@ -2508,7 +2513,9 @@
 					res.failed.length > 0 ? 'error' : 'success',
 					res.failed.length > 0 ? ROSTER_ERROR_TOAST_MS : 3000
 				);
-				followMission(plan.missionId, (x) => !isMissionClosed(x.status), 'status');
+				// Back to the restored row's pill, even from the neighbour the
+				// close parked focus on.
+				followMission(plan.missionId, (x) => !isMissionClosed(x.status), 'status', { reclaim: neighbourId });
 			}
 		});
 	}
